@@ -7,11 +7,14 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { PapelUsuario, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { randomInt } from 'node:crypto';
 import { Role } from '../../common/enums/role.enum';
 import { toPapelUsuario, toRole } from '../../common/mappers/role.mapper';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { PrismaService } from '../../database/prisma.service';
+import { EmailSender } from '../notifications/emailSender';
+import { renderVerificationCode } from '../notifications/templates/verificationCode';
 import { AuthResponseDto, UserResponseDto } from './dto/authResponse.dto';
 import { CodeSentDto } from './dto/codeSent.dto';
 import { LoginDto } from './dto/login.dto';
@@ -78,6 +81,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly emailSender: EmailSender,
   ) {}
 
   async requestProfessorSignupCode(
@@ -256,11 +260,11 @@ export class AuthService {
     return `${purpose}:${role}:${email.trim().toLowerCase()}`;
   }
 
-  private sendCode(
+  private async sendCode(
     purpose: CodePurpose,
     role: AccessRoleParam,
     email: string,
-  ): CodeSentDto {
+  ): Promise<CodeSentDto> {
     const key = this.codeKey(purpose, role, email);
     const now = Date.now();
     const pending = this.codes.get(key);
@@ -272,15 +276,30 @@ export class AuthService {
         `Espere ${waitSeconds} segundos para pedir outro código.`,
       );
     }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    // O código é um segredo: `Math.random()` é previsível, `randomInt` não.
+    const code = String(randomInt(100000, 1000000));
     this.codes.set(key, {
       code,
       sentAt: now,
       expiresAt: now + CODE_TTL_MS,
       attempts: 0,
     });
+    const sentTo = email.trim();
+    const message = renderVerificationCode({
+      code,
+      purpose,
+      expiresInMinutes: CODE_TTL_MS / 60_000,
+    });
+    try {
+      await this.emailSender.send({ to: sentTo, ...message });
+    } catch (error) {
+      // Sem e-mail entregue, o código não serve a ninguém; apagar evita
+      // prender o usuário na espera de reenvio sem ele ter recebido nada.
+      this.codes.delete(key);
+      throw error;
+    }
     return {
-      sentTo: email.trim(),
+      sentTo,
       demoCode: code,
       resendIn: CODE_RESEND_SECONDS,
     };
