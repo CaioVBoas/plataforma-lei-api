@@ -101,6 +101,37 @@ describe('MailService', () => {
     ).toThrow(/SMTP_PORT/);
   });
 
+  it('SMTP ativo define prazos de 10 s para não prender a requisição', () => {
+    build({
+      MAIL_ENABLED: 'true',
+      SMTP_HOST: 'smtp.x.com',
+      MAIL_FROM: 'a@x.com',
+    });
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 10_000,
+      }),
+    );
+  });
+
+  it('avisa no log quando sobe em produção com o envio desligado', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    build({ NODE_ENV: 'production' });
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('MAIL_ENABLED'));
+  });
+
+  it('não avisa fora de produção com o envio desligado', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    build({ NODE_ENV: 'development' });
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('sem SMTP_USER não envia o bloco auth', () => {
     build({
       MAIL_ENABLED: 'true',
