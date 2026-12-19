@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PapelUsuario, Prisma, TipoParceiro } from '@prisma/client';
@@ -50,6 +51,16 @@ describe('AuthService', () => {
     send: jest.fn<Promise<void>, [SendMailOptions]>(),
   };
 
+  // Variáveis de ambiente que o service lê; cada teste ajusta o que precisa.
+  let env: Record<string, string>;
+  const config = { get: jest.fn((key: string) => env[key]) };
+
+  // O código que o usuário leria no último e-mail enviado.
+  const emailedCode = () => {
+    const [message] = emailSender.send.mock.calls.at(-1) ?? [];
+    return /\b\d{6}\b/.exec(message?.text ?? '')?.[0] ?? '';
+  };
+
   // Planta um código pendente no service, como se tivesse sido pedido antes.
   const seedCode = (
     purpose: 'cadastro' | 'senha',
@@ -79,6 +90,7 @@ describe('AuthService', () => {
     prisma.$transaction.mockImplementation((callback) => callback(tx));
     jwt.sign.mockReturnValue('token-assinado');
     emailSender.send.mockResolvedValue(undefined);
+    env = {};
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -86,6 +98,7 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
         { provide: EmailSender, useValue: emailSender },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
 
@@ -586,7 +599,7 @@ describe('AuthService', () => {
 
       const sent = await service.requestProfessorSignupCode(dto);
       expect(sent.sentTo).toBe('novo@cin.ufpe.br');
-      expect(sent.demoCode).toMatch(/^\d{6}$/);
+      expect(emailedCode()).toMatch(/^\d{6}$/);
 
       await expect(
         service.registerProfessor({ ...dto, code: '000000' }),
@@ -594,7 +607,7 @@ describe('AuthService', () => {
 
       const auth = await service.registerProfessor({
         ...dto,
-        code: sent.demoCode,
+        code: emailedCode(),
       });
       expect(auth.user.email).toBe('novo@cin.ufpe.br');
     });
@@ -606,7 +619,7 @@ describe('AuthService', () => {
       });
       prisma.user.update.mockResolvedValue({ id: 5 });
 
-      const sent = await service.requestPasswordReset({
+      await service.requestPasswordReset({
         role: 'docente',
         email: 'paola@cin.ufpe.br',
       });
@@ -614,12 +627,99 @@ describe('AuthService', () => {
       await service.resetPassword({
         role: 'docente',
         email: 'paola@cin.ufpe.br',
-        code: sent.demoCode,
+        code: emailedCode(),
         password: 'novaSenha123',
         confirm: 'novaSenha123',
       });
 
       expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    });
+
+    describe('demoCode na resposta', () => {
+      const dto = {
+        email: 'novo@cin.ufpe.br',
+        password: 'senhaSegura123',
+        name: 'Novo Docente',
+        department: 'Centro de Informática',
+      };
+
+      beforeEach(() => {
+        prisma.user.findUnique.mockResolvedValue(null);
+      });
+
+      const requestAndReadResponse = async () => {
+        const sent = await service.requestProfessorSignupCode(dto);
+        return { sent, emailed: emailedCode() };
+      };
+
+      it('não devolve o código por padrão', async () => {
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent).not.toHaveProperty('demoCode');
+        expect(JSON.stringify(sent)).not.toMatch(/\d{6}/);
+      });
+
+      it.each(['false', '', 'TRUE1', '1'])(
+        'não devolve o código com EXPOSE_DEMO_CODE=%j',
+        async (value) => {
+          env = { EXPOSE_DEMO_CODE: value };
+
+          const { sent } = await requestAndReadResponse();
+
+          expect(sent).not.toHaveProperty('demoCode');
+        },
+      );
+
+      it('devolve o código, igual ao do e-mail, com EXPOSE_DEMO_CODE=true fora de produção', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true', NODE_ENV: 'development' };
+
+        const { sent, emailed } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
+        expect(sent.demoCode).toBe(emailed);
+      });
+
+      it('aceita EXPOSE_DEMO_CODE com espaços e caixa diferente', async () => {
+        env = { EXPOSE_DEMO_CODE: ' True ' };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
+      });
+
+      it('NÃO devolve o código em produção, mesmo com EXPOSE_DEMO_CODE=true', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true', NODE_ENV: 'production' };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent).not.toHaveProperty('demoCode');
+      });
+
+      it('vale para os três fluxos', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true' };
+        prisma.partner.findFirst.mockResolvedValue(null);
+
+        const partner = await service.requestPartnerSignupCode({
+          email: 'contato@ongverde.org',
+          password: 'senhaSegura123',
+          name: 'ONG Verde Recife',
+          type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+          location: 'Recife',
+          focalName: 'Ana',
+          focalRole: 'Coordenadora',
+        });
+        prisma.user.findUnique.mockResolvedValue({
+          id: 5,
+          role: PapelUsuario.DOCENTE,
+        });
+        const reset = await service.requestPasswordReset({
+          role: 'docente',
+          email: 'paola@cin.ufpe.br',
+        });
+
+        expect(partner.demoCode).toMatch(/^\d{6}$/);
+        expect(reset.demoCode).toMatch(/^\d{6}$/);
+      });
     });
 
     describe('envio por e-mail', () => {

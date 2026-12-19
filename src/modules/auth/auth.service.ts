@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PapelUsuario, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
@@ -82,6 +83,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly emailSender: EmailSender,
+    private readonly config: ConfigService,
   ) {}
 
   async requestProfessorSignupCode(
@@ -300,9 +302,21 @@ export class AuthService {
     }
     return {
       sentTo,
-      demoCode: code,
+      ...(this.exposeDemoCode() ? { demoCode: code } : {}),
       resendIn: CODE_RESEND_SECONDS,
     };
+  }
+
+  /**
+   * Só o desenvolvimento local devolve o código na resposta, e só quando
+   * pedido por variável explícita. Em produção nunca: a trava de `NODE_ENV`
+   * vale mesmo que `EXPOSE_DEMO_CODE` seja deixada ligada por engano.
+   */
+  private exposeDemoCode(): boolean {
+    const requested =
+      this.config.get<string>('EXPOSE_DEMO_CODE')?.trim().toLowerCase() ===
+      'true';
+    return requested && this.config.get<string>('NODE_ENV') !== 'production';
   }
 
   /**
