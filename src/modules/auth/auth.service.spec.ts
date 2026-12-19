@@ -44,6 +44,22 @@ describe('AuthService', () => {
 
   const jwt = { sign: jest.fn<string, [Record<string, unknown>]>() };
 
+  // Planta um código pendente no service, como se tivesse sido pedido antes.
+  const seedCode = (
+    purpose: 'cadastro' | 'senha',
+    role: 'docente' | 'organizacao',
+    email: string,
+    code = '123456',
+  ) => {
+    const now = Date.now();
+    service['codes'].set(`${purpose}:${role}:${email.trim().toLowerCase()}`, {
+      code,
+      sentAt: now,
+      expiresAt: now + 10 * 60 * 1000,
+      attempts: 0,
+    });
+  };
+
   const uniqueViolation = (target: string[]) =>
     new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
       code: 'P2002',
@@ -179,9 +195,11 @@ describe('AuthService', () => {
       password: 'senhaSegura123',
       name: 'João Pereira',
       department: 'Centro de Informática',
+      code: '123456',
     };
 
     beforeEach(() => {
+      seedCode('cadastro', 'docente', dto.email);
       tx.user.create.mockResolvedValue({
         id: 2,
         email: dto.email,
@@ -218,6 +236,44 @@ describe('AuthService', () => {
       expect(result.user.role).toBe(Role.PROFESSOR);
       expect(result.user.name).toBe(dto.name);
     });
+
+    it.each([
+      ['ausente', undefined],
+      ['em branco', '   '],
+    ])('recusa o cadastro com código %s e não cria nada', async (_, code) => {
+      await expect(service.registerProfessor({ ...dto, code })).rejects.toThrow(
+        BadRequestException,
+      );
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa código errado e não cria nada', async () => {
+      await expect(
+        service.registerProfessor({ ...dto, code: '000000' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa cadastro sem ter pedido código antes', async () => {
+      await expect(
+        service.registerProfessor({
+          ...dto,
+          email: 'outro@cin.ufpe.br',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('o código vale uma vez só', async () => {
+      await service.registerProfessor(dto);
+
+      await expect(service.registerProfessor(dto)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 
   describe('registerPartner', () => {
@@ -229,9 +285,11 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      code: '123456',
     };
 
     beforeEach(() => {
+      seedCode('cadastro', 'organizacao', dto.email);
       tx.user.create.mockResolvedValue({
         id: 3,
         email: dto.email,
@@ -271,6 +329,25 @@ describe('AuthService', () => {
       const result = await service.registerPartner(dto);
 
       expect(result.user.role).toBe(Role.ORGANIZATION);
+    });
+
+    it.each([
+      ['ausente', undefined],
+      ['em branco', '   '],
+    ])('recusa o cadastro com código %s e não cria nada', async (_, code) => {
+      await expect(service.registerPartner({ ...dto, code })).rejects.toThrow(
+        BadRequestException,
+      );
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa código errado e não cria nada', async () => {
+      await expect(
+        service.registerPartner({ ...dto, code: '000000' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 

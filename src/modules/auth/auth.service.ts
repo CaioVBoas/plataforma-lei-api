@@ -141,9 +141,12 @@ export class AuthService {
 
   async registerProfessor(dto: RegisterProfessorDto): Promise<AuthResponseDto> {
     checkPasswordRules(dto.password);
-    if (dto.code !== undefined) {
-      this.verifyCode('cadastro', 'docente', dto.email, dto.code);
-    }
+    this.verifyCode(
+      'cadastro',
+      'docente',
+      dto.email,
+      this.requireCode(dto.code),
+    );
     return this.register(dto, Role.PROFESSOR, (tx, userId) =>
       tx.professor.create({
         data: { userId, name: dto.name, department: dto.department },
@@ -154,9 +157,12 @@ export class AuthService {
 
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
     checkPasswordRules(dto.password);
-    if (dto.code !== undefined) {
-      this.verifyCode('cadastro', 'organizacao', dto.email, dto.code);
-    }
+    this.verifyCode(
+      'cadastro',
+      'organizacao',
+      dto.email,
+      this.requireCode(dto.code),
+    );
     return this.register(dto, Role.ORGANIZATION, async (tx, userId) => {
       if (tx.partner.findFirst) {
         const orphaned = await tx.partner.findFirst({
@@ -278,6 +284,19 @@ export class AuthService {
       demoCode: code,
       resendIn: CODE_RESEND_SECONDS,
     };
+  }
+
+  /**
+   * O código é obrigatório no cadastro. Aceitá-lo como opcional deixava criar
+   * conta com o e-mail de outra pessoa, bastando omitir o campo.
+   */
+  private requireCode(code: string | undefined): string {
+    if (code === undefined || code.trim() === '') {
+      throw new BadRequestException(
+        'Digite os 6 números do código enviado ao e-mail.',
+      );
+    }
+    return code;
   }
 
   private verifyCode(
