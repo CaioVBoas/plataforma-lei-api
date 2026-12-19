@@ -11,6 +11,16 @@ describe('renderBaseLayout', () => {
     expect(html).toContain('<p>corpo</p>');
   });
 
+  it('traz o cabeçalho L.E.I. com o vermelho da marca', () => {
+    const { html } = renderBaseLayout({
+      title: 't',
+      bodyHtml: '',
+      bodyText: '',
+    });
+    expect(html).toContain('L.E.I.');
+    expect(html).toContain('#db1e2f');
+  });
+
   it('escapa o título', () => {
     const { html } = renderBaseLayout({
       title: '<b>&"x"</b>',
