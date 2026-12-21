@@ -10,7 +10,7 @@ COPY package*.json ./
 COPY prisma ./prisma/
 COPY prisma.config.ts ./
 
-# Instala dependências completas (incluindo Nest CLI, TypeScript e Prisma CLI)
+# Instala dependências completas (incluindo Nest CLI e TypeScript, necessários só no build)
 RUN npm ci
 
 # Gera o Prisma Client (usa URL dummy apenas para satisfazer o schema/config em tempo de build)
@@ -32,9 +32,15 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Copia apenas os artefatos necessários para execução e migrations
-COPY --from=builder --chown=node:node /app/package*.json ./
-COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+# Só dependências de produção (o CLI do Prisma está em "dependencies" porque o entrypoint
+# roda `prisma migrate deploy`). Isso deixa de fora Nest CLI, TypeScript, Jest, ESLint etc.
+COPY package*.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+# Prisma Client já gerado no builder (evita gerar de novo na imagem final)
+COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+
+# Artefatos compilados e arquivos necessários para as migrations/seed
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --from=builder --chown=node:node /app/prisma ./prisma
 COPY --from=builder --chown=node:node /app/prisma.config.ts ./

@@ -17,6 +17,12 @@ services:
       - /srv/plataforma-lei/db/pgdata:/var/lib/postgresql/data
     networks:
       - plataforma_lei_net
+    # Rotação de logs: sem isso o json-file cresce sem limite no disco da VM
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-plataforma_lei_db}']
       interval: 10s

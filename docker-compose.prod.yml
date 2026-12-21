@@ -21,6 +21,12 @@ services:
       - '127.0.0.1:${API_PORT:-3000}:3000'
     networks:
       - plataforma_lei_net
+    # Rotação de logs: sem isso o json-file cresce sem limite no disco da VM
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
 
 networks:
   plataforma_lei_net:
