@@ -12,9 +12,33 @@ jobs:
     name: Lint, Test & Build (Node 22)
     runs-on: ubuntu-latest
 
+    # Postgres descartável só para testar as migrations (ver scripts/ci-migrations.sh).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      CI_PG_URL: postgresql://postgres:postgres@localhost:5432
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 2 commits: o pai (HEAD^1) é a base da comparação das migrations.
+          fetch-depth: 2
+
+      - name: Verificar histórico de migrations (nenhuma antiga alterada)
+        run: bash scripts/ci-migrations.sh historico
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -38,6 +62,12 @@ jobs:
 
       - name: Build NestJS application
         run: npm run build
+
+      - name: Migrations do zero, drift e seed
+        run: bash scripts/ci-migrations.sh zero
+
+      - name: Migrations em upgrade sobre dados existentes
+        run: bash scripts/ci-migrations.sh upgrade
 
       - name: Validate Docker image build
         run: docker build -t plataforma-lei-api:ci .

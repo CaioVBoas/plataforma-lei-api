@@ -284,7 +284,7 @@ model Demand {
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
-  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
   reservedByProfessor Professor?         @relation("DemandReservation", fields: [reservedByProfessorId], references: [id])
   skills              DemandSkill[]
   references          Reference[]
