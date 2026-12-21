@@ -1,0 +1,234 @@
+name: CD - Deploy API (VM do CIn)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Item 12: um deploy de cada vez. Execuções novas esperam na fila; nunca cancelam um deploy em andamento.
+concurrency:
+  group: deploy-production-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  build-and-push:
+    name: Build & Push Docker Image (GHCR)
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set lowercase image name
+        id: image_meta
+        run: |
+          echo "image_lc=$(echo '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image_meta.outputs.image_lc }}:latest
+            ${{ steps.image_meta.outputs.image_lc }}:sha-${{ github.sha }}
+
+  deploy-cin-vm:
+    name: Deploy to CIn VM (/srv/plataforma-lei/api)
+    needs: build-and-push
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # O compose novo vai para uma área de staging: só é instalado no passo seguinte,
+      # depois do pull da imagem e do backup. Assim um deploy que falha antes da troca
+      # não altera o docker-compose.prod.yml que está valendo na VM.
+      - name: Upload docker-compose.prod.yml to staging area on VM
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT || 22 }}
+          source: 'docker-compose.prod.yml'
+          target: ${{ secrets.VM_API_DIR || '/srv/plataforma-lei/api' }}/.incoming
+
+      - name: Pull image and restart only API container on CIn VM
+        uses: appleboy/ssh-action@v1.1.0
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT || 22 }}
+          # O padrão é 10 min: mataria o script no meio de um rollback
+          command_timeout: 30m
+          script: |
+            # Compatível com sh/dash e bash. Sem "set -e": cada falha é tratada explicitamente,
+            # porque algumas precisam disparar rollback em vez de abortar o script.
+            set -u
+
+            APP_DIR="${{ secrets.VM_API_DIR || '/srv/plataforma-lei/api' }}"
+            IMAGE="$(echo '${{ env.REGISTRY }}/${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+            NEW_IMAGE="$IMAGE:sha-${{ github.sha }}"
+            CONTAINER=plataforma_lei_api
+            IMAGE_VAR=API_IMAGE
+            COMPOSE=docker-compose.prod.yml
+            STAGED=.incoming/docker-compose.prod.yml
+            BACKUP_DIR=/srv/plataforma-lei/db/backups
+            # Segundos que o "up --wait" espera o container ficar healthy. Precisa ser maior que os
+            # ~95 s que o HEALTHCHECK do Dockerfile (30 s x 3 tentativas) leva para marcar unhealthy.
+            WAIT=120
+
+            PREV_ID=""
+            BACKUP_FILE=""
+            HAD_PREV_COMPOSE=0
+
+            # Grava IMAGE_VAR=<imagem> no .env do diretório (de forma atômica), para que um
+            # "docker compose up -d" manual na VM mantenha a versão deployada. Preserva as demais
+            # linhas, o modo e o dono do arquivo. Não imprime o conteúdo.
+            persist_image() {
+              envf="$APP_DIR/.env"
+              tmp="$(mktemp "$APP_DIR/.env.tmp.XXXXXX")" || return 1
+              if [ -f "$envf" ]; then
+                cp -p "$envf" "$tmp" || { rm -f "$tmp"; return 1; }
+                LC_ALL=C sed "/^$IMAGE_VAR=/d" "$envf" > "$tmp" || { rm -f "$tmp"; return 1; }
+                # arquivo sem quebra de linha no final: evita colar a nova linha na última
+                if [ -s "$tmp" ] && [ -n "$(tail -c1 "$tmp")" ]; then echo >> "$tmp"; fi
+              fi
+              printf '%s=%s\n' "$IMAGE_VAR" "$NEW_IMAGE" >> "$tmp" || { rm -f "$tmp"; return 1; }
+              mv -f "$tmp" "$envf" || { rm -f "$tmp"; return 1; }
+            }
+
+            # Remove imagens antigas deste repositório, mantendo a atual e a anterior.
+            # Qualquer falha aqui é ignorada: não pode derrubar um deploy que deu certo.
+            cleanup_images() {
+              docker image ls "$IMAGE" --format '{{.Tag}}' 2>/dev/null | while read -r tag; do
+                [ "$tag" = "<none>" ] && continue
+                tid="$(docker image inspect -f '{{.Id}}' "$IMAGE:$tag" 2>/dev/null)" || continue
+                if [ "$tid" != "$NEW_ID" ] && [ "$tid" != "$PREV_ID" ]; then
+                  docker rmi "$IMAGE:$tag" >/dev/null 2>&1 && echo "   removida $IMAGE:$tag"
+                fi
+              done
+              return 0
+            }
+
+            # Volta para a versão que estava rodando antes e SEMPRE termina com erro.
+            rollback() {
+              echo "❌ $1"
+              docker logs --tail=80 "$CONTAINER" 2>&1
+              if [ -z "$PREV_ID" ]; then
+                echo "⚠️ Primeiro deploy: não havia container anterior, então não há versão para a qual voltar."
+                exit 1
+              fi
+              # Restaura o compose anterior junto com a imagem
+              if [ "$HAD_PREV_COMPOSE" = "1" ]; then mv -f "$COMPOSE.prev" "$COMPOSE"; fi
+              echo "↩️ Voltando para a versão anterior ($PREV_ID)..."
+              if API_IMAGE="$PREV_ID" docker compose -f "$COMPOSE" up -d --remove-orphans --wait --wait-timeout "$WAIT"; then
+                echo "✅ A versão anterior voltou a ficar saudável."
+              else
+                echo "🚨 A versão anterior TAMBÉM não ficou saudável. Intervenção manual necessária."
+              fi
+              echo "⚠️ As migrations já aplicadas NÃO foram desfeitas. Se o schema mudou, restaure o dump deste deploy (ver docs/deploy.md): $BACKUP_FILE"
+              exit 1
+            }
+
+            cd "$APP_DIR" || { echo "❌ Diretório $APP_DIR não existe"; exit 1; }
+            if [ ! -f "$STAGED" ]; then
+              echo "❌ $APP_DIR/$STAGED não encontrado (o passo de upload do compose falhou?)"
+              exit 1
+            fi
+            docker network inspect plataforma_lei_net >/dev/null 2>&1 || docker network create plataforma_lei_net || exit 1
+
+            # Registra o que está rodando AGORA (alvo do rollback), pelo ID da imagem do container:
+            # a tag "latest" já pode apontar para outro build.
+            if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+              PREV_ID="$(docker image inspect -f '{{.Id}}' "$(docker container inspect -f '{{.Image}}' "$CONTAINER")")"
+              echo "ℹ️ Em execução: $PREV_ID"
+            else
+              echo "ℹ️ Nenhum container $CONTAINER encontrado: primeiro deploy (não haverá rollback)."
+            fi
+
+            # 1) Baixa e valida a nova versão. Falhar aqui não altera nada na VM.
+            echo "⬇️ Baixando $NEW_IMAGE..."
+            if ! docker pull "$NEW_IMAGE"; then
+              echo "❌ Falha ao baixar $NEW_IMAGE. Nada foi alterado na VM."
+              echo "   Se o pacote no GHCR é privado: torne-o público (GitHub > Packages > plataforma-lei-api > Package settings > Change visibility > Public)"
+              echo "   ou faça um 'docker login ghcr.io' único na VM com um PAT com read:packages."
+              exit 1
+            fi
+            NEW_ID="$(docker image inspect -f '{{.Id}}' "$NEW_IMAGE")" || exit 1
+            if ! API_IMAGE="$NEW_IMAGE" docker compose --project-directory "$APP_DIR" -f "$STAGED" config -q; then
+              echo "❌ O novo docker-compose.prod.yml é inválido (ou faltam variáveis no .env). Nada foi alterado."
+              exit 1
+            fi
+
+            # 2) Backup do banco antes das migrations (se falhar, o deploy aborta sem tocar no serviço)
+            echo "💾 Gerando backup do banco antes das migrations..."
+            mkdir -p "$BACKUP_DIR"
+            BACKUP_FILE="$BACKUP_DIR/pre-deploy-$(date +%Y%m%d-%H%M%S)-$(echo "${{ github.sha }}" | cut -c1-7).dump"
+            # umask 077: o dump tem dados pessoais e não pode ficar legível por outros usuários.
+            # Grava em .tmp e só renomeia após sucesso; se o pg_dump falhar, o deploy aborta aqui.
+            (umask 077 && docker exec plataforma_lei_postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$BACKUP_FILE.tmp") || { rm -f "$BACKUP_FILE.tmp"; echo "❌ Falha ao gerar o backup. Deploy abortado."; exit 1; }
+            mv "$BACKUP_FILE.tmp" "$BACKUP_FILE" || exit 1
+            echo "✅ Backup salvo em $BACKUP_FILE"
+            # mantém os 10 backups mais recentes
+            ls -1t "$BACKUP_DIR"/pre-deploy-*.dump | tail -n +11 | xargs -r rm --
+
+            # 3) Migrations com a imagem nova ANTES de trocar o container. Uma migration que falha fica
+            # registrada no banco como falha (P3009) e travaria também a versão anterior no rollback;
+            # por isso aqui a versão atual segue no ar e o deploy para. RUN_SEED=false: nunca roda seed.
+            echo "🗄️ Aplicando migrations com a imagem nova (a versão atual continua no ar)..."
+            if ! API_IMAGE="$NEW_IMAGE" docker compose --project-directory "$APP_DIR" -f "$STAGED" run --rm -T --no-deps -e RUN_SEED=false api true; then
+              echo "❌ A migration falhou. A versão atual continua no ar e não foi alterada."
+              echo "   NÃO reinicie a API até reparar a migration (docs/deploy.md: 'Migration que falhou'). Dump deste deploy: $BACKUP_FILE"
+              exit 1
+            fi
+
+            # 4) Troca: instala o compose novo (guardando o anterior) e sobe a nova imagem
+            echo "🔁 Trocando para $NEW_IMAGE..."
+            if [ -f "$COMPOSE" ]; then
+              cp -p "$COMPOSE" "$COMPOSE.prev" || { echo "❌ Não consegui guardar o compose anterior. Nada foi alterado."; exit 1; }
+              HAD_PREV_COMPOSE=1
+            fi
+            mv -f "$STAGED" "$COMPOSE" || { echo "❌ Não consegui instalar o novo compose."; exit 1; }
+            # --wait espera o status healthy do próprio container (e falha se ele parar ou ficar unhealthy)
+            if ! API_IMAGE="$NEW_IMAGE" docker compose -f "$COMPOSE" up -d --remove-orphans --wait --wait-timeout "$WAIT"; then
+              rollback "$NEW_IMAGE não subiu saudável."
+            fi
+            echo "✅ $NEW_IMAGE saudável."
+
+            # 5) Pós-sucesso (nada aqui desfaz o deploy)
+            if persist_image; then
+              echo "📌 $IMAGE_VAR gravado no .env: um 'docker compose up -d' manual mantém esta versão."
+            else
+              echo "⚠️ Não consegui gravar o .env. Grave manualmente: $IMAGE_VAR=$NEW_IMAGE"
+            fi
+            # Re-deploy do mesmo commit: a imagem anterior é a própria nova, então não há o que limpar
+            if [ "$PREV_ID" != "$NEW_ID" ]; then
+              echo "🧹 Removendo imagens antigas de $IMAGE (mantendo a atual e a anterior)..."
+              cleanup_images
+            fi
+            exit 0
