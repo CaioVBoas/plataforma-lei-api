@@ -18,6 +18,10 @@ docker compose up --build -d
 - **Swagger / OpenAPI**: `http://localhost:3000/docs` (direto na API); atrás do Nginx: `/api/docs`
 
 > Caso queira popular o banco com dados iniciais de demonstração na subida do container, defina `RUN_SEED=true` no `.env` ou execute `npx prisma db seed`.
+>
+> O seed é bloqueado quando `APP_ENV=production` (o entrypoint ignora `RUN_SEED` com um aviso e a API sobe normalmente; `npx prisma db seed` falha antes de gravar). Localmente use `APP_ENV=development` (padrão do `.env.example`). `JWT_SECRET` é obrigatório: sem ele a API não sobe (o `docker-compose.yml` local já traz um valor de desenvolvimento).
+>
+> O `/health` consulta o banco: responde `200` com `database: "up"` ou `503` com `database: "down"`.
 
 ---
 
@@ -67,9 +71,28 @@ Para garantir que **nenhum deploy automatizado da API ou do Frontend possa apaga
      cd /srv/plataforma-lei/db
      # Copie docker-compose.db.yml e crie o .env com POSTGRES_PASSWORD
      docker compose -f docker-compose.db.yml up -d
+     # Diretório de backups pré-deploy (configuração única): troque <usuario-ssh> pelo usuário do secret VM_USER
+     mkdir -p /srv/plataforma-lei/db/backups
+     chown <usuario-ssh> /srv/plataforma-lei/db/backups && chmod 700 /srv/plataforma-lei/db/backups
      ```
+   - A cada deploy, antes das migrations, é gerado um dump em `/srv/plataforma-lei/db/backups/pre-deploy-<data>-<sha>.dump` (os 10 mais recentes são mantidos). Se o dump falhar, o deploy é abortado.
+   - Para restaurar um dump (tudo o que foi gravado depois dele deixa de aparecer no sistema). O banco atual é renomeado, não apagado:
+     ```bash
+     # 1. Conferir se o dump está íntegro; se der erro, pare aqui
+     docker exec -i plataforma_lei_postgres pg_restore --list < arquivo.dump > /dev/null && echo "dump ok"
+     # 2. Parar a API
+     docker stop plataforma_lei_api
+     # 3. Guardar o banco atual com outro nome e criar um vazio
+     docker exec plataforma_lei_postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"${POSTGRES_DB}_antes_restore\"" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+     # 4. Restaurar
+     docker exec -i plataforma_lei_postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error' < arquivo.dump
+     # 5. Subir a API na versão anterior ao deploy com problema (a `latest` reaplicaria a migration)
+     cd /srv/plataforma-lei/api
+     API_IMAGE=ghcr.io/caiovboas/plataforma-lei-api:sha-<commit-anterior> docker compose -f docker-compose.prod.yml up -d
+     ```
+     Depois de validar o sistema, apague o banco `<nome>_antes_restore`.
 2. **`/srv/plataforma-lei/api/` (API NestJS — Alvo do CD deste repositório)**:
-   - Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`).
+   - Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`); o compose define `APP_ENV=production`, que bloqueia o seed.
    - Atualizado automaticamente via GitHub Actions (`.github/workflows/deploy.yml`) a cada push na `main`.
 3. **`/srv/plataforma-lei/web/` (Frontend Nginx + React — Alvo do CD do repositório web)**:
    - Contém apenas o `docker-compose.prod.yml` do frontend, servindo a SPA na porta `80` e fazendo *reverse proxy* de `/api/*` para `http://plataforma_lei_api:3000/`.

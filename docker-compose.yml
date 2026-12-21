@@ -31,6 +31,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-plataforma_lei_db}?schema=public
       JWT_SECRET: ${JWT_SECRET:-chave-secreta-para-desenvolvimento-local-mude-em-producao}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173,http://localhost:8080}
+      APP_ENV: ${APP_ENV:-development}
       RUN_SEED: ${RUN_SEED:-false}
     ports:
       - '${PORT:-3000}:3000'

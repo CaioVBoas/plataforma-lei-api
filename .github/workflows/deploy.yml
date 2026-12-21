@@ -79,6 +79,17 @@ jobs:
             set -e
             API_DIR="${{ secrets.VM_API_DIR || '/srv/plataforma-lei/api' }}"
             cd "$API_DIR"
+            echo "💾 Gerando backup do banco antes das migrations..."
+            BACKUP_DIR=/srv/plataforma-lei/db/backups
+            mkdir -p "$BACKUP_DIR"
+            BACKUP_FILE="$BACKUP_DIR/pre-deploy-$(date +%Y%m%d-%H%M%S)-$(echo "${{ github.sha }}" | cut -c1-7).dump"
+            # umask 077: o dump tem dados pessoais e não pode ficar legível por outros usuários.
+            # Grava em .tmp e só renomeia após sucesso; se o pg_dump falhar, o deploy aborta aqui.
+            (umask 077 && docker exec plataforma_lei_postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$BACKUP_FILE.tmp") || { rm -f "$BACKUP_FILE.tmp"; echo "❌ Falha ao gerar o backup. Deploy abortado."; exit 1; }
+            mv "$BACKUP_FILE.tmp" "$BACKUP_FILE"
+            echo "✅ Backup salvo em $BACKUP_FILE"
+            # mantém os 10 backups mais recentes
+            ls -1t "$BACKUP_DIR"/pre-deploy-*.dump | tail -n +11 | xargs -r rm --
             docker network inspect plataforma_lei_net >/dev/null 2>&1 || docker network create plataforma_lei_net
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || true
             docker compose -f docker-compose.prod.yml pull
