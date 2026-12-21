@@ -17,7 +17,7 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
       RUN_SEED: ${RUN_SEED:-false}
     ports:
-      - '${API_PORT:-3000}:3000'
+      - '127.0.0.1:${API_PORT:-3000}:3000'
     networks:
       - plataforma_lei_net
 

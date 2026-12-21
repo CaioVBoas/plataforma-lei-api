@@ -10,8 +10,13 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
   build-and-push:
     name: Build & Push Docker Image (GHCR)
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,6 +50,7 @@ jobs:
   deploy-cin-vm:
     name: Deploy to CIn VM (/srv/plataforma-lei/api)
     needs: build-and-push
+    if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: production
 
@@ -52,22 +58,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check VM SSH Secrets configuration
-        id: check_secrets
-        env:
-          VM_HOST: ${{ secrets.VM_HOST }}
-          VM_USER: ${{ secrets.VM_USER }}
-          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
-        run: |
-          if [ -z "$VM_HOST" ] || [ -z "$VM_USER" ] || [ -z "$VM_SSH_KEY" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "⚠️ Secrets VM_HOST, VM_USER ou VM_SSH_KEY ainda não configurados. Pulando etapa SSH na VM do CIn." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Copy docker-compose.prod.yml to isolated API directory on VM
-        if: steps.check_secrets.outputs.configured == 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VM_HOST }}
@@ -78,7 +69,6 @@ jobs:
           target: ${{ secrets.VM_API_DIR || '/srv/plataforma-lei/api' }}
 
       - name: Pull image and restart only API container on CIn VM
-        if: steps.check_secrets.outputs.configured == 'true'
         uses: appleboy/ssh-action@v1.1.0
         with:
           host: ${{ secrets.VM_HOST }}

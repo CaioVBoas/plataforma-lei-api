@@ -15,7 +15,7 @@ docker compose up --build -d
 
 - **API**: `http://localhost:3000`
 - **Healthcheck**: `http://localhost:3000/health`
-- **Swagger / OpenAPI**: `http://localhost:3000/api/docs`
+- **Swagger / OpenAPI**: `http://localhost:3000/docs` (direto na API); atrás do Nginx: `/api/docs`
 
 > Caso queira popular o banco com dados iniciais de demonstração na subida do container, defina `RUN_SEED=true` no `.env` ou execute `npx prisma db seed`.
 
