@@ -151,7 +151,7 @@ jobs:
               else
                 echo "🚨 A versão anterior TAMBÉM não ficou saudável. Intervenção manual necessária."
               fi
-              echo "⚠️ As migrations já aplicadas NÃO foram desfeitas. Se o schema mudou, restaure o dump deste deploy (ver README): $BACKUP_FILE"
+              echo "⚠️ As migrations já aplicadas NÃO foram desfeitas. Se o schema mudou, restaure o dump deste deploy (ver docs/deploy.md): $BACKUP_FILE"
               exit 1
             }
 
@@ -203,7 +203,7 @@ jobs:
             echo "🗄️ Aplicando migrations com a imagem nova (a versão atual continua no ar)..."
             if ! API_IMAGE="$NEW_IMAGE" docker compose --project-directory "$APP_DIR" -f "$STAGED" run --rm -T --no-deps -e RUN_SEED=false api true; then
               echo "❌ A migration falhou. A versão atual continua no ar e não foi alterada."
-              echo "   NÃO reinicie a API até reparar a migration (README: 'Migration que falhou'). Dump deste deploy: $BACKUP_FILE"
+              echo "   NÃO reinicie a API até reparar a migration (docs/deploy.md: 'Migration que falhou'). Dump deste deploy: $BACKUP_FILE"
               exit 1
             fi
 

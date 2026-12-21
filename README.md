@@ -1,41 +1,50 @@
-# Plataforma LEI — API (Backend NestJS + Prisma + PostgreSQL)
+# Plataforma LEI: API
 
-API RESTful do **Laboratório de Experiências Inovadoras (L.E.I. — CIn/UFPE)** responsável pela gestão de usuários (Docentes e Organizações Parceiras), Calendário Acadêmico, Disciplinas, Cardápio de Demandas, Triagem, Reservas e Ciclo de Vida de Projetos em 6 etapas.
+API da plataforma do [**Laboratório de Extensão Inovadora (LEI)**](https://lei.cin.ufpe.br), uma iniciativa do Centro de Informática (CIn) da UFPE coordenada pelos professores Kiev Gama e Cristiano Araújo.
 
----
+O LEI liga o CIn a outros departamentos da UFPE, a organizações da sociedade civil (ONGs/OSCs) e ao setor público, transformando desafios reais em aprendizado aplicado. A motivação é a curricularização da extensão, exigida pelo MEC. O fluxo: um parceiro traz uma demanda, o laboratório a combina com uma disciplina da graduação e o projeto pode continuar como projeto de extensão.
 
-## 1. Execução Rápida com Docker Compose (Stack Completa Local)
+Este repositório é o backend. O frontend fica em [plataforma-lei-web](https://github.com/CaioVBoas/plataforma-lei-web).
 
-Para subir o PostgreSQL e a API já compilada (com aplicação automática de migrations no entrypoint):
+**Neste README:** [Como rodar](#como-rodar) · [Variáveis de ambiente](#variáveis-de-ambiente) · [Testes e qualidade](#testes-e-qualidade) · [Arquitetura](#arquitetura) · [Glossário](#glossário-do-domínio) · [Documentação da API](#documentação-da-api) · [Deploy](#deploy) · [Como contribuir](#como-contribuir)
+
+## Como rodar
+
+Pré-requisitos: Docker (com Docker Compose) e, para desenvolver, Node.js 22, a versão usada no CI e na imagem.
+
+Nos dois modos, comece criando o seu `.env`:
 
 ```bash
 cp .env.example .env
+```
+
+### Opção A: tudo no Docker
+
+Bom para quem só precisa da API no ar, por exemplo para trabalhar no frontend.
+
+```bash
 docker compose up --build -d
 ```
 
-- **API**: `http://localhost:3000`
-- **Healthcheck**: `http://localhost:3000/health`
-- **Swagger / OpenAPI**: `http://localhost:3000/docs` (direto na API); atrás do Nginx: `/api/docs`
-
-> Caso queira popular o banco com dados iniciais de demonstração na subida do container, defina `RUN_SEED=true` no `.env` ou execute `npx prisma db seed`.
->
-> O seed é bloqueado quando `APP_ENV=production` (o entrypoint ignora `RUN_SEED` com um aviso e a API sobe normalmente; `npx prisma db seed` falha antes de gravar). Localmente use `APP_ENV=development` (padrão do `.env.example`). `JWT_SECRET` é obrigatório: sem ele a API não sobe (o `docker-compose.yml` local já traz um valor de desenvolvimento).
->
-> O `/health` consulta o banco: responde `200` com `database: "up"` ou `503` com `database: "down"`.
-
----
-
-## 2. Desenvolvimento Local (Node.js no Host + Banco no Docker)
+Sobe o PostgreSQL e a API. As migrations são aplicadas a cada início do container. Para subir já com os dados de demonstração:
 
 ```bash
-# 1. Subir apenas o container do PostgreSQL
+RUN_SEED=true docker compose up --build -d
+```
+
+### Opção B: API no host, banco no Docker
+
+Bom para desenvolver a API, com recarga automática.
+
+```bash
+# 1. Subir apenas o PostgreSQL
 docker compose up -d postgres
 
 # 2. Instalar dependências e gerar o Prisma Client
 npm install
 npx prisma generate
 
-# 3. Aplicar migrations e seed inicial
+# 3. Aplicar as migrations e o seed
 npx prisma migrate deploy
 npx prisma db seed
 
@@ -43,88 +52,170 @@ npx prisma db seed
 npm run start:dev
 ```
 
----
+### Conferir se funcionou
 
-## 3. Scripts Disponíveis
+- API: `http://localhost:3000`
+- Swagger: `http://localhost:3000/docs`
+- Saúde: `http://localhost:3000/health` responde `200` com `database: "up"`, ou `503` com `database: "down"`
 
-| Script | Descrição |
+As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker compose stop api`. Se a porta 5432 já estiver ocupada, defina `POSTGRES_PORT` no `.env` e ajuste a porta em `DATABASE_URL`.
+
+### Contas de demonstração (somente desenvolvimento)
+
+O seed cria um semestre, uma disciplina, uma demanda publicada e duas contas, ambas com a senha `Senha123!`:
+
+| Papel | E-mail |
 | --- | --- |
-| `npm run start:dev` | Inicia a API em modo watch |
-| `npm run build` | Compila a aplicação para `dist/` |
-| `npm run start:prod` | Executa o build de produção (`node dist/src/main.js`) |
-| `npm run lint:check` | Valida regras do ESLint + Prettier (usado no CI) |
-| `npm run lint` | Corrige problemas de lint automaticamente |
-| `npm test` | Executa a suíte de testes unitários com Jest |
+| Docente | `paola.accioly@ufpe.br` |
+| Organização | `renata.vasconcelos@exemplo.org.br` |
 
----
+Para entrar, use o Swagger ou:
 
-## 4. Arquitetura de Deploy na VM do CIn (Isolamento Físico de Diretórios)
+```bash
+curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{"email":"paola.accioly@ufpe.br","password":"Senha123!"}'
+```
 
-Para garantir que **nenhum deploy automatizado da API ou do Frontend possa apagar ou afetar o banco de dados**, a infraestrutura na VM do CIn é dividida em **3 diretórios independentes**, comunicando-se pela rede Docker externa `plataforma_lei_net`:
+A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-1. **`/srv/plataforma-lei/db/` (Banco de Dados — Isolado do CI/CD)**:
-   - Contém `docker-compose.db.yml` e o diretório persistente `/srv/plataforma-lei/db/pgdata`.
-   - Inicializado uma única vez na VM:
-     ```bash
-     docker network create plataforma_lei_net
-     mkdir -p /srv/plataforma-lei/db/pgdata
-     cd /srv/plataforma-lei/db
-     # Copie docker-compose.db.yml e crie o .env com POSTGRES_PASSWORD
-     docker compose -f docker-compose.db.yml up -d
-     # Diretório de backups pré-deploy (configuração única): troque <usuario-ssh> pelo usuário do secret VM_USER
-     mkdir -p /srv/plataforma-lei/db/backups
-     chown <usuario-ssh> /srv/plataforma-lei/db/backups && chmod 700 /srv/plataforma-lei/db/backups
-     ```
-   - A cada deploy, antes das migrations, é gerado um dump em `/srv/plataforma-lei/db/backups/pre-deploy-<data>-<sha>.dump` (os 10 mais recentes são mantidos). Se o dump falhar, o deploy é abortado.
-   - Para restaurar um dump (tudo o que foi gravado depois dele deixa de aparecer no sistema). O banco atual é renomeado, não apagado:
-     ```bash
-     # 1. Conferir se o dump está íntegro; se der erro, pare aqui
-     docker exec -i plataforma_lei_postgres pg_restore --list < arquivo.dump > /dev/null && echo "dump ok"
-     # 2. Parar a API
-     docker stop plataforma_lei_api
-     # 3. Guardar o banco atual com outro nome e criar um vazio
-     docker exec plataforma_lei_postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" RENAME TO \"${POSTGRES_DB}_antes_restore\"" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
-     # 4. Restaurar
-     docker exec -i plataforma_lei_postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error' < arquivo.dump
-     # 5. Subir a API na versão anterior ao deploy com problema (a `latest` reaplicaria a migration)
-     cd /srv/plataforma-lei/api
-     API_IMAGE=ghcr.io/caiovboas/plataforma-lei-api:sha-<commit-anterior> docker compose -f docker-compose.prod.yml up -d
-     # 6. Gravar essa mesma versão no .env (linha API_IMAGE=...), senão um próximo `up -d` manual volta para a versão antiga do .env
-     ```
-     Depois de validar o sistema, apague o banco `<nome>_antes_restore`.
-2. **`/srv/plataforma-lei/api/` (API NestJS — Alvo do CD deste repositório)**:
-   - Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`); o compose define `APP_ENV=production`, que bloqueia o seed.
-   - Atualizado automaticamente via GitHub Actions (`.github/workflows/deploy.yml`) a cada push na `main`.
-   - **Versão deployada:** o deploy sobe a tag imutável `sha-<commit>` (nunca `latest`). Depois de saudável, grava `API_IMAGE=...` no `.env` do diretório; assim um `docker compose -f docker-compose.prod.yml up -d` manual na VM mantém a versão em produção. Uma versão que falhou nunca é gravada.
-   - **Ordem do deploy:** baixa a imagem nova → backup do banco → aplica as migrations com a imagem nova (um `docker compose run` descartável, com o seed desligado) → troca o compose e o container → espera o status *healthy* do próprio container (`docker compose up -d --wait`, até 120 s). Se o pull, o backup ou a migration falharem, o serviço e os arquivos em execução não são tocados e a versão atual continua no ar. Requer Docker Compose **v2.17.0 ou mais novo** (primeira versão com `--wait-timeout`; confira com `docker compose version`).
-   - **Rollback automático:** se a versão nova não ficar saudável (ou o `up` falhar), o script volta para a imagem que **estava rodando antes** (lida do container, não da `latest`) junto com o `docker-compose.prod.yml` anterior (guardado em `docker-compose.prod.yml.prev`), confere se ela ficou saudável e termina com erro. No primeiro deploy não há versão anterior, e o script avisa isso. O rollback não desfaz migrations já aplicadas: se o schema mudou, restaure o dump do deploy (caminho impresso no log), como descrito acima.
-   - **Migration que falhou:** o deploy para antes da troca e imprime o caminho do dump. A migration fica marcada como falha no banco (erro `P3009`), e **enquanto isso a API não pode ser reiniciada** (nem pela VM, nem por `restart: always` após um reboot), porque o `migrate deploy` do entrypoint se recusa a subir. Para reparar: (1) inspecione o banco e desfaça à mão o que a migration aplicou pela metade (ou restaure o dump); (2) marque a migration como revertida e só então suba a API:
-     ```bash
-     cd /srv/plataforma-lei/api
-     docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint npx api prisma migrate resolve --rolled-back <nome-da-migration>
-     ```
-     Se você restaurou o dump, pule esse comando: o registro da falha não existe mais (ele retornaria `P3011`).
+> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: adotar uma demanda (`POST /projects/adopt`) responde `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+>
+> ```bash
+> docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
+> ```
+>
+> Depois, como docente, reserve (`POST /demands/1/reserve`) e adote com `{"demandId":1,"courseId":1}`.
 
-     No **primeiro deploy** ainda não há versão no ar nem compose instalado. Acrescente `API_IMAGE=<imagem do deploy que falhou>` antes do comando e troque `-f docker-compose.prod.yml` por `--project-directory . -f .incoming/docker-compose.prod.yml`.
+## Variáveis de ambiente
 
-     Depois, conforme a causa (não edite a migration no código: o CI barra alterações em migrations já mergeadas):
-     - **Dados que a migration não aceita** (ex.: valores nulos ou duplicados): ajuste os dados e rode o deploy de novo.
-     - **SQL errado:** aplique à mão no banco o SQL correto, que deixe o schema igual ao `schema.prisma`. Em vez de `--rolled-back`, marque a migration como aplicada, usando a imagem do deploy que falhou, e rode o deploy de novo:
-       ```bash
-       API_IMAGE=ghcr.io/caiovboas/plataforma-lei-api:sha-<commit-que-falhou> docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint npx api prisma migrate resolve --applied <nome-da-migration>
-       ```
-   - **Imagens:** após um deploy bem-sucedido, as imagens antigas deste repositório são removidas, mantendo a atual e a anterior.
-   - **Visibilidade do pacote (configuração única):** a VM faz o `pull` sem login. Depois do primeiro push, torne o pacote público: *GitHub → perfil/organização → Packages → plataforma-lei-api → Package settings → Change visibility → Public* (repita para `plataforma-lei-web`). Se preferir manter privado, faça na VM um `docker login ghcr.io` único com um PAT com `read:packages`.
-   - Os logs dos containers são rotacionados (`json-file`, 3 arquivos de 10 MB). O `docker-compose.db.yml` nunca é tocado pelo CD: para aplicar a rotação no banco, copie o arquivo atualizado para `/srv/plataforma-lei/db/` à mão e rode `docker compose -f docker-compose.db.yml up -d`, o que recria o container e **reinicia o banco por alguns segundos** (faça fora do horário de uso).
-3. **`/srv/plataforma-lei/web/` (Frontend Nginx + React — Alvo do CD do repositório web)**:
-   - Contém apenas o `docker-compose.prod.yml` do frontend, servindo a SPA na porta `80` e fazendo *reverse proxy* de `/api/*` para `http://plataforma_lei_api:3000/`.
+O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
 
-### Secrets Necessários no GitHub (`Settings > Secrets and variables > Actions`)
+| Variável | Para que serve | Obrigatória? | Padrão |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Conexão com o PostgreSQL (API, migrations e seed) | Sim. No Docker local, o compose a monta com as variáveis `POSTGRES_*` | nenhum |
+| `JWT_SECRET` | Assina os tokens de login | Sim: vazia ou ausente, a API não sobe | nenhum no código; o compose local usa um valor de desenvolvimento |
+| `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
+| `PORT` | Porta da API (no Docker local, a porta publicada no host) | Não | `3000` |
+| `APP_ENV` | `production` bloqueia o seed | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
+| `RUN_SEED` | `true` roda o seed ao iniciar o container (só no Docker) | Não | `false` |
+| `POSTGRES_USER` | Usuário do container do banco | Não | `postgres` |
+| `POSTGRES_PASSWORD` | Senha do container do banco | Só em produção | `postgres` no compose local |
+| `POSTGRES_DB` | Nome do banco | Não | `plataforma_lei_db` |
+| `POSTGRES_PORT` | Porta do banco no host (compose local) | Não | `5432` |
 
-| Secret | Descrição |
+`API_IMAGE` e `API_PORT` só existem na VM: veja [docs/deploy.md](docs/deploy.md).
+
+## Testes e qualidade
+
+| Comando | O que faz |
 | --- | --- |
-| `VM_HOST` | Endereço IP ou hostname da VM do CIn |
-| `VM_USER` | Usuário SSH na VM do CIn |
-| `VM_SSH_KEY` | Chave privada SSH para conexão na VM |
-| `VM_SSH_PORT` | *(Opcional)* Porta SSH (padrão `22`) |
-| `VM_API_DIR` | *(Opcional)* Caminho do diretório da API na VM (padrão `/srv/plataforma-lei/api`) |
+| `npm test` | Testes unitários (Jest); não precisam de banco |
+| `npm run test:watch` | Testes unitários em modo watch |
+| `npm run test:cov` | Testes com relatório em `coverage/` |
+| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
+| `npm run lint` | O mesmo, corrigindo o que for possível |
+| `npm run build` | Compila para `dist/` |
+| `npm run start:prod` | Executa o que foi compilado |
+
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+
+### Mudando o banco
+
+1. Edite `prisma/schema.prisma`.
+2. Gere a migration com o banco no ar: `npx prisma migrate dev --name <descricao>`.
+3. Atualize o Prisma Client: `npx prisma generate` (o `migrate dev` não faz isso).
+4. Faça commit do schema e da pasta criada em `prisma/migrations/`.
+
+**Nunca edite, renomeie ou apague uma migration já mergeada**: o CI barra. Para corrigir, crie uma nova. Não existe migration de "down" no Prisma.
+
+O CI testa as migrations com [`scripts/ci-migrations.sh`](scripts/ci-migrations.sh). Para rodar localmente, faça commit das mudanças e suba o banco da opção B (se você mudou `POSTGRES_PORT`, ajuste a porta abaixo):
+
+```bash
+git fetch origin
+export CI_PG_URL=postgresql://postgres:postgres@localhost:5432
+export BASE_REF=$(git merge-base origin/develop HEAD)
+
+bash scripts/ci-migrations.sh historico  # nenhuma migration antiga mudou
+bash scripts/ci-migrations.sh zero       # tudo num banco vazio, schema sem diferenças e seed
+bash scripts/ci-migrations.sh upgrade    # migrations novas sobre um banco com dados
+```
+
+O script usa bancos próprios (`cimig_zero` e `cimig_upgrade`) e não toca no seu banco de desenvolvimento.
+
+## Arquitetura
+
+- **NestJS 11 + TypeScript**: framework HTTP, organizado em módulos
+- **Prisma 7 + PostgreSQL 16**: schema, migrations e acesso ao banco
+- **Passport JWT + bcryptjs**: login por token Bearer (validade de 1 dia) e hash de senha
+- **class-validator**: validação dos DTOs; campos desconhecidos são recusados
+- **Swagger**: documentação gerada a partir dos controllers
+- **Jest, ESLint e Prettier**: testes e estilo
+
+```text
+prisma/          schema, migrations e seed
+scripts/         checagem de migrations do CI
+src/
+  main.ts        CORS, validação global e Swagger
+  common/        o que os módulos compartilham: decorators, mappers, exceções, validações
+  database/      PrismaService
+  modules/       um diretório por módulo de negócio
+test/            teste e2e
+```
+
+### Módulos
+
+Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (estudante).
+
+| Módulo | Prefixo | Responsabilidade | Acesso |
+| --- | --- | --- | --- |
+| `auth` | `/auth` | Cadastro, login e recuperação de senha por código | Público; `/auth/me` exige login |
+| `account` | `/account` | Dados, senha e exclusão da conta do docente | `PROFESSOR` |
+| `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
+| `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
+| `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
+| `demands` | `/demands` | Cardápio, reserva, aviso de liberação e perguntas | `PROFESSOR` |
+| `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
+| `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
+| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
+| `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
+
+`GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
+
+O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+
+## Glossário do domínio
+
+| Termo | Significado | No código |
+| --- | --- | --- |
+| **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
+| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
+| **Cardápio** | Demandas publicadas que ainda não viraram projeto, inclusive as reservadas | `GET /demands/menu` |
+| **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
+| **Reserva** | Separa uma demanda para um docente por 7 dias, com até 2 reservas ativas por docente | `demands.service.ts` |
+| **Projeto** | Demanda reservada que o docente adotou em uma disciplina. Cada demanda gera no máximo um projeto | `Project` |
+| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
+| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
+
+O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.
+
+## Documentação da API
+
+O Swagger lista todas as rotas em `http://localhost:3000/docs` (atrás do Nginx, em `/api/docs`). Para testar uma rota protegida, faça `POST /auth/login`, copie o `accessToken` e cole em **Authorize**.
+
+## Deploy
+
+Um push na `main` roda o CI, publica a imagem no GHCR e, se `DEPLOY_ENABLED` for `true`, atualiza a API na VM do CIn. O deploy faz backup do banco antes das migrations e volta sozinho para a versão anterior se a nova não ficar saudável. O banco roda em uma stack separada, que o CD nunca recria.
+
+O passo a passo está em [docs/deploy.md](docs/deploy.md). Se você chegou aqui por uma mensagem do deploy:
+
+- **Migration que falhou**: [como reparar](docs/deploy.md#migration-que-falhou). Não reinicie a API antes disso.
+- **Restaurar o dump do deploy**: [como restaurar](docs/deploy.md#restaurar-um-dump).
+
+## Como contribuir
+
+1. Crie uma branch por issue a partir da `develop`, com o código do Jira no nome (ex.: `PLEI-42`).
+2. Faça commits no padrão `tipo(escopo): descrição (PLEI-XX)`. Exemplo: `feat(demands): filtrar por nível (PLEI-42)`. Tipos usados: `feat`, `fix`, `chore`, `refactor`, `docs`, `ci`.
+3. Antes de enviar, rode `npm run lint:check`, `npm test` e `npm run build`.
+4. Abra o PR para a `develop`. A `main` é a versão que vai para produção.
