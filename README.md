@@ -1,98 +1,221 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Plataforma LEI: API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+API da plataforma do [**Laboratório de Extensão Inovadora (LEI)**](https://lei.cin.ufpe.br), uma iniciativa do Centro de Informática (CIn) da UFPE coordenada pelos professores Kiev Gama e Cristiano Araújo.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+O LEI liga o CIn a outros departamentos da UFPE, a organizações da sociedade civil (ONGs/OSCs) e ao setor público, transformando desafios reais em aprendizado aplicado. A motivação é a curricularização da extensão, exigida pelo MEC. O fluxo: um parceiro traz uma demanda, o laboratório a combina com uma disciplina da graduação e o projeto pode continuar como projeto de extensão.
 
-## Description
+Este repositório é o backend. O frontend fica em [plataforma-lei-web](https://github.com/CaioVBoas/plataforma-lei-web).
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+**Neste README:** [Como rodar](#como-rodar) · [Variáveis de ambiente](#variáveis-de-ambiente) · [Testes e qualidade](#testes-e-qualidade) · [Arquitetura](#arquitetura) · [Glossário](#glossário-do-domínio) · [Documentação da API](#documentação-da-api) · [Deploy](#deploy) · [Como contribuir](#como-contribuir)
 
-## Project setup
+## Como rodar
+
+Pré-requisitos: Docker (com Docker Compose) e, para desenvolver, Node.js 22, a versão usada no CI e na imagem.
+
+Nos dois modos, comece criando o seu `.env`:
 
 ```bash
-$ npm install
+cp .env.example .env
 ```
 
-## Compile and run the project
+### Opção A: tudo no Docker
+
+Bom para quem só precisa da API no ar, por exemplo para trabalhar no frontend.
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+docker compose up --build -d
 ```
 
-## Run tests
+Sobe o PostgreSQL e a API. As migrations são aplicadas a cada início do container. Para subir já com os dados de demonstração:
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+RUN_SEED=true docker compose up --build -d
 ```
 
-## Deployment
+### Opção B: API no host, banco no Docker
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Bom para desenvolver a API, com recarga automática.
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+# 1. Subir apenas o PostgreSQL
+docker compose up -d postgres
+
+# 2. Instalar dependências e gerar o Prisma Client
+npm install
+npx prisma generate
+
+# 3. Aplicar as migrations e o seed
+npx prisma migrate deploy
+npx prisma db seed
+
+# 4. Iniciar a API em modo watch
+npm run start:dev
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+### Conferir se funcionou
 
-## Resources
+- API: `http://localhost:3000`
+- Swagger: `http://localhost:3000/docs`
+- Saúde: `http://localhost:3000/health` responde `200` com `database: "up"`, ou `503` com `database: "down"`
 
-Check out a few resources that may come in handy when working with NestJS:
+As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker compose stop api`. Se a porta 5432 já estiver ocupada, defina `POSTGRES_PORT` no `.env` e ajuste a porta em `DATABASE_URL`.
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+### Contas de demonstração (somente desenvolvimento)
 
-## Support
+O seed cria um semestre, uma disciplina, uma demanda publicada e duas contas, ambas com a senha `Senha123!`:
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+| Papel | E-mail |
+| --- | --- |
+| Docente | `paola.accioly@ufpe.br` |
+| Organização | `renata.vasconcelos@exemplo.org.br` |
 
-## Stay in touch
+Para entrar, use o Swagger ou:
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+```bash
+curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{"email":"paola.accioly@ufpe.br","password":"Senha123!"}'
+```
 
-## License
+A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: adotar uma demanda (`POST /projects/adopt`) responde `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+>
+> ```bash
+> docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
+> ```
+>
+> Depois, como docente, reserve (`POST /demands/1/reserve`) e adote com `{"demandId":1,"courseId":1}`.
+
+## Variáveis de ambiente
+
+O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
+
+| Variável | Para que serve | Obrigatória? | Padrão |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Conexão com o PostgreSQL (API, migrations e seed) | Sim. No Docker local, o compose a monta com as variáveis `POSTGRES_*` | nenhum |
+| `JWT_SECRET` | Assina os tokens de login | Sim: vazia ou ausente, a API não sobe | nenhum no código; o compose local usa um valor de desenvolvimento |
+| `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
+| `PORT` | Porta da API (no Docker local, a porta publicada no host) | Não | `3000` |
+| `APP_ENV` | `production` bloqueia o seed | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
+| `RUN_SEED` | `true` roda o seed ao iniciar o container (só no Docker) | Não | `false` |
+| `POSTGRES_USER` | Usuário do container do banco | Não | `postgres` |
+| `POSTGRES_PASSWORD` | Senha do container do banco | Só em produção | `postgres` no compose local |
+| `POSTGRES_DB` | Nome do banco | Não | `plataforma_lei_db` |
+| `POSTGRES_PORT` | Porta do banco no host (compose local) | Não | `5432` |
+
+`API_IMAGE` e `API_PORT` só existem na VM: veja [docs/deploy.md](docs/deploy.md).
+
+## Testes e qualidade
+
+| Comando | O que faz |
+| --- | --- |
+| `npm test` | Testes unitários (Jest); não precisam de banco |
+| `npm run test:watch` | Testes unitários em modo watch |
+| `npm run test:cov` | Testes com relatório em `coverage/` |
+| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
+| `npm run lint` | O mesmo, corrigindo o que for possível |
+| `npm run build` | Compila para `dist/` |
+| `npm run start:prod` | Executa o que foi compilado |
+
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+
+### Mudando o banco
+
+1. Edite `prisma/schema.prisma`.
+2. Gere a migration com o banco no ar: `npx prisma migrate dev --name <descricao>`.
+3. Atualize o Prisma Client: `npx prisma generate` (o `migrate dev` não faz isso).
+4. Faça commit do schema e da pasta criada em `prisma/migrations/`.
+
+**Nunca edite, renomeie ou apague uma migration já mergeada**: o CI barra. Para corrigir, crie uma nova. Não existe migration de "down" no Prisma.
+
+O CI testa as migrations com [`scripts/ci-migrations.sh`](scripts/ci-migrations.sh). Para rodar localmente, faça commit das mudanças e suba o banco da opção B (se você mudou `POSTGRES_PORT`, ajuste a porta abaixo):
+
+```bash
+git fetch origin
+export CI_PG_URL=postgresql://postgres:postgres@localhost:5432
+export BASE_REF=$(git merge-base origin/develop HEAD)
+
+bash scripts/ci-migrations.sh historico  # nenhuma migration antiga mudou
+bash scripts/ci-migrations.sh zero       # tudo num banco vazio, schema sem diferenças e seed
+bash scripts/ci-migrations.sh upgrade    # migrations novas sobre um banco com dados
+```
+
+O script usa bancos próprios (`cimig_zero` e `cimig_upgrade`) e não toca no seu banco de desenvolvimento.
+
+## Arquitetura
+
+- **NestJS 11 + TypeScript**: framework HTTP, organizado em módulos
+- **Prisma 7 + PostgreSQL 16**: schema, migrations e acesso ao banco
+- **Passport JWT + bcryptjs**: login por token Bearer (validade de 1 dia) e hash de senha
+- **class-validator**: validação dos DTOs; campos desconhecidos são recusados
+- **Swagger**: documentação gerada a partir dos controllers
+- **Jest, ESLint e Prettier**: testes e estilo
+
+```text
+prisma/          schema, migrations e seed
+scripts/         checagem de migrations do CI
+src/
+  main.ts        CORS, validação global e Swagger
+  common/        o que os módulos compartilham: decorators, mappers, exceções, validações
+  database/      PrismaService
+  modules/       um diretório por módulo de negócio
+test/            teste e2e
+```
+
+### Módulos
+
+Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (estudante).
+
+| Módulo | Prefixo | Responsabilidade | Acesso |
+| --- | --- | --- | --- |
+| `auth` | `/auth` | Cadastro, login e recuperação de senha por código | Público; `/auth/me` exige login |
+| `account` | `/account` | Dados, senha e exclusão da conta do docente | `PROFESSOR` |
+| `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
+| `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
+| `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
+| `demands` | `/demands` | Cardápio, reserva, aviso de liberação e perguntas | `PROFESSOR` |
+| `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
+| `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
+| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
+| `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
+
+`GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
+
+O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+
+## Glossário do domínio
+
+| Termo | Significado | No código |
+| --- | --- | --- |
+| **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
+| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
+| **Cardápio** | Demandas publicadas que ainda não viraram projeto, inclusive as reservadas | `GET /demands/menu` |
+| **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
+| **Reserva** | Separa uma demanda para um docente por 7 dias, com até 2 reservas ativas por docente | `demands.service.ts` |
+| **Projeto** | Demanda reservada que o docente adotou em uma disciplina. Cada demanda gera no máximo um projeto | `Project` |
+| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
+| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
+
+O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.
+
+## Documentação da API
+
+O Swagger lista todas as rotas em `http://localhost:3000/docs` (atrás do Nginx, em `/api/docs`). Para testar uma rota protegida, faça `POST /auth/login`, copie o `accessToken` e cole em **Authorize**.
+
+## Deploy
+
+Um push na `main` roda o CI, publica a imagem no GHCR e, se `DEPLOY_ENABLED` for `true`, atualiza a API na VM do CIn. O deploy faz backup do banco antes das migrations e volta sozinho para a versão anterior se a nova não ficar saudável. O banco roda em uma stack separada, que o CD nunca recria.
+
+O passo a passo está em [docs/deploy.md](docs/deploy.md). Se você chegou aqui por uma mensagem do deploy:
+
+- **Migration que falhou**: [como reparar](docs/deploy.md#migration-que-falhou). Não reinicie a API antes disso.
+- **Restaurar o dump do deploy**: [como restaurar](docs/deploy.md#restaurar-um-dump).
+
+## Como contribuir
+
+1. Crie uma branch por issue a partir da `develop`, com o código do Jira no nome (ex.: `PLEI-42`).
+2. Faça commits no padrão `tipo(escopo): descrição (PLEI-XX)`. Exemplo: `feat(demands): filtrar por nível (PLEI-42)`. Tipos usados: `feat`, `fix`, `chore`, `refactor`, `docs`, `ci`.
+3. Antes de enviar, rode `npm run lint:check`, `npm test` e `npm run build`.
+4. Abra o PR para a `develop`. A `main` é a versão que vai para produção.

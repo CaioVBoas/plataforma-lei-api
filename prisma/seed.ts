@@ -9,6 +9,12 @@ const prisma = new PrismaClient({
 });
 
 async function main() {
+  // Segunda barreira (a primeira é o docker-entrypoint.sh): o seed grava contas
+  // com senha conhecida e nunca pode rodar contra o banco de produção.
+  if (process.env.APP_ENV === 'production') {
+    throw new Error('Seed bloqueado em produção (APP_ENV=production).');
+  }
+
   console.log('Iniciando seed do banco de dados...');
 
   // 1. Calendário Acadêmico Oficial (2026.2)
