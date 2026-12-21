@@ -95,8 +95,14 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `JWT_SECRET` | Assina os tokens de login | Sim: vazia ou ausente, a API não sobe | nenhum no código; o compose local usa um valor de desenvolvimento |
 | `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
 | `PORT` | Porta da API (no Docker local, a porta publicada no host) | Não | `3000` |
-| `APP_ENV` | `production` bloqueia o seed | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
+| `APP_ENV` | `production` bloqueia o seed e o `EXPOSE_DEMO_CODE` | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
 | `RUN_SEED` | `true` roda o seed ao iniciar o container (só no Docker) | Não | `false` |
+| `MAIL_ENABLED` | `true` envia e-mails por SMTP; senão, eles só aparecem no log | Em produção, sim: o código de cadastro e de senha só chega por e-mail | `false` |
+| `SMTP_HOST` | Servidor SMTP | Com `MAIL_ENABLED=true` | nenhum |
+| `SMTP_PORT` | Porta SMTP (`465` usa conexão segura) | Não | `587` |
+| `SMTP_USER` / `SMTP_PASS` | Login no SMTP (`SMTP_PASS` é obrigatória se houver `SMTP_USER`) | Não | sem login |
+| `MAIL_FROM` | Remetente dos e-mails | Com `MAIL_ENABLED=true` | `no-reply@localhost` no modo log |
+| `EXPOSE_DEMO_CODE` | `true` devolve o código de verificação na resposta, para testar sem e-mail | Não. Ignorada com `APP_ENV=production` | `true` no `.env.example`; `false` no compose local |
 | `POSTGRES_USER` | Usuário do container do banco | Não | `postgres` |
 | `POSTGRES_PASSWORD` | Senha do container do banco | Só em produção | `postgres` no compose local |
 | `POSTGRES_DB` | Nome do banco | Não | `plataforma_lei_db` |

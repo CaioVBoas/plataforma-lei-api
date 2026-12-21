@@ -119,7 +119,7 @@ describe('MailService', () => {
   it('avisa no log quando sobe em produção com o envio desligado', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
-    build({ NODE_ENV: 'production' });
+    build({ APP_ENV: 'production' });
 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('MAIL_ENABLED'));
   });
@@ -127,7 +127,15 @@ describe('MailService', () => {
   it('não avisa fora de produção com o envio desligado', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
 
-    build({ NODE_ENV: 'development' });
+    build({ APP_ENV: 'development' });
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('não avisa no Docker local, onde a imagem fixa NODE_ENV=production', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    build({ NODE_ENV: 'production', APP_ENV: 'development' });
 
     expect(warn).not.toHaveBeenCalled();
   });

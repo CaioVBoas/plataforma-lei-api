@@ -309,14 +309,16 @@ export class AuthService {
 
   /**
    * Só o desenvolvimento local devolve o código na resposta, e só quando
-   * pedido por variável explícita. Em produção nunca: a trava de `NODE_ENV`
+   * pedido por variável explícita. Em produção nunca: a trava de `APP_ENV`
    * vale mesmo que `EXPOSE_DEMO_CODE` seja deixada ligada por engano.
+   * `NODE_ENV` não serve aqui: a imagem Docker o fixa em `production` até no
+   * ambiente local.
    */
   private exposeDemoCode(): boolean {
     const requested =
       this.config.get<string>('EXPOSE_DEMO_CODE')?.trim().toLowerCase() ===
       'true';
-    return requested && this.config.get<string>('NODE_ENV') !== 'production';
+    return requested && this.config.get<string>('APP_ENV') !== 'production';
   }
 
   /**

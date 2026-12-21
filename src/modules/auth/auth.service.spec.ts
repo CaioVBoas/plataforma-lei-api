@@ -671,7 +671,7 @@ describe('AuthService', () => {
       );
 
       it('devolve o código, igual ao do e-mail, com EXPOSE_DEMO_CODE=true fora de produção', async () => {
-        env = { EXPOSE_DEMO_CODE: 'true', NODE_ENV: 'development' };
+        env = { EXPOSE_DEMO_CODE: 'true', APP_ENV: 'development' };
 
         const { sent, emailed } = await requestAndReadResponse();
 
@@ -688,11 +688,23 @@ describe('AuthService', () => {
       });
 
       it('NÃO devolve o código em produção, mesmo com EXPOSE_DEMO_CODE=true', async () => {
-        env = { EXPOSE_DEMO_CODE: 'true', NODE_ENV: 'production' };
+        env = { EXPOSE_DEMO_CODE: 'true', APP_ENV: 'production' };
 
         const { sent } = await requestAndReadResponse();
 
         expect(sent).not.toHaveProperty('demoCode');
+      });
+
+      it('devolve o código no Docker local, onde a imagem fixa NODE_ENV=production', async () => {
+        env = {
+          EXPOSE_DEMO_CODE: 'true',
+          NODE_ENV: 'production',
+          APP_ENV: 'development',
+        };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
       });
 
       it('vale para os três fluxos', async () => {

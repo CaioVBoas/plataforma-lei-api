@@ -33,6 +33,15 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173,http://localhost:8080}
       APP_ENV: ${APP_ENV:-development}
       RUN_SEED: ${RUN_SEED:-false}
+      # E-mail: sem MAIL_ENABLED=true, os e-mails só aparecem no log
+      MAIL_ENABLED: ${MAIL_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      # Só local: devolve o código de verificação na resposta (ignorado com APP_ENV=production)
+      EXPOSE_DEMO_CODE: ${EXPOSE_DEMO_CODE:-false}
     ports:
       - '${PORT:-3000}:3000'
 

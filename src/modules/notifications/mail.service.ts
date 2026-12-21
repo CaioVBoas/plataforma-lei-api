@@ -34,7 +34,8 @@ export class MailService implements EmailSender {
 
     if (this.logOnly) {
       this.transporter = createTransport({ jsonTransport: true });
-      if (config.get<string>('NODE_ENV') === 'production') {
+      // APP_ENV, não NODE_ENV: a imagem Docker fixa NODE_ENV=production até no local.
+      if (config.get<string>('APP_ENV') === 'production') {
         this.logger.warn(
           'MAIL_ENABLED não é "true" em produção: nenhum e-mail será enviado.',
         );
