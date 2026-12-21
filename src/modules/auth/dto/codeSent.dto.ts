@@ -1,15 +1,15 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CodeSentDto {
   @ApiProperty({ example: 'maria.silva@cin.ufpe.br' })
   sentTo: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: '123456',
     description:
-      'Código de verificação retornado para uso em ambiente sem SMTP',
+      'Só vem no ambiente local, com EXPOSE_DEMO_CODE=true. Nunca em produção: o código chega só por e-mail.',
   })
-  demoCode: string;
+  demoCode?: string;
 
   @ApiProperty({ example: 30 })
   resendIn: number;

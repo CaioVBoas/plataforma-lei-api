@@ -50,7 +50,7 @@ Depois de validar o sistema, apague o banco `<nome>_antes_restore`.
 
 ## API (`/srv/plataforma-lei/api/`)
 
-- Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL` e, opcional, `API_PORT`, a porta em `127.0.0.1`, padrão `3000`); o compose define `APP_ENV=production`, que bloqueia o seed.
+- Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, as de e-mail `MAIL_ENABLED=true`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` e, opcional, `API_PORT`, a porta em `127.0.0.1`, padrão `3000`); o compose define `APP_ENV=production`, que bloqueia o seed e o `EXPOSE_DEMO_CODE`. **Sem as variáveis de e-mail, ninguém consegue se cadastrar como docente ou organização nem redefinir a senha**: o código só chega por e-mail (a API avisa no log ao subir).
 - Atualizado automaticamente via GitHub Actions (`.github/workflows/deploy.yml`) a cada push na `main`.
 - O job de deploy só roda se a variável de repositório `DEPLOY_ENABLED` for `true` (`Settings > Secrets and variables > Actions > Variables`) e usa o environment `production`. Sem a variável, o workflow só testa e publica a imagem no GHCR.
 - **Versão deployada:** o deploy sobe a tag imutável `sha-<commit>` (nunca `latest`). Depois de saudável, grava `API_IMAGE=...` no `.env` do diretório; assim um `docker compose -f docker-compose.prod.yml up -d` manual na VM mantém a versão em produção. Uma versão que falhou nunca é gravada.

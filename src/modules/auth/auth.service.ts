@@ -4,14 +4,18 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PapelUsuario, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { randomInt } from 'node:crypto';
 import { Role } from '../../common/enums/role.enum';
 import { toPapelUsuario, toRole } from '../../common/mappers/role.mapper';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { PrismaService } from '../../database/prisma.service';
+import { EmailSender } from '../notifications/emailSender';
+import { renderVerificationCode } from '../notifications/templates/verificationCode';
 import { AuthResponseDto, UserResponseDto } from './dto/authResponse.dto';
 import { CodeSentDto } from './dto/codeSent.dto';
 import { LoginDto } from './dto/login.dto';
@@ -78,6 +82,8 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly emailSender: EmailSender,
+    private readonly config: ConfigService,
   ) {}
 
   async requestProfessorSignupCode(
@@ -141,9 +147,12 @@ export class AuthService {
 
   async registerProfessor(dto: RegisterProfessorDto): Promise<AuthResponseDto> {
     checkPasswordRules(dto.password);
-    if (dto.code !== undefined) {
-      this.verifyCode('cadastro', 'docente', dto.email, dto.code);
-    }
+    this.verifyCode(
+      'cadastro',
+      'docente',
+      dto.email,
+      this.requireCode(dto.code),
+    );
     return this.register(dto, Role.PROFESSOR, (tx, userId) =>
       tx.professor.create({
         data: { userId, name: dto.name, department: dto.department },
@@ -154,9 +163,12 @@ export class AuthService {
 
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
     checkPasswordRules(dto.password);
-    if (dto.code !== undefined) {
-      this.verifyCode('cadastro', 'organizacao', dto.email, dto.code);
-    }
+    this.verifyCode(
+      'cadastro',
+      'organizacao',
+      dto.email,
+      this.requireCode(dto.code),
+    );
     return this.register(dto, Role.ORGANIZATION, async (tx, userId) => {
       if (tx.partner.findFirst) {
         const orphaned = await tx.partner.findFirst({
@@ -250,11 +262,11 @@ export class AuthService {
     return `${purpose}:${role}:${email.trim().toLowerCase()}`;
   }
 
-  private sendCode(
+  private async sendCode(
     purpose: CodePurpose,
     role: AccessRoleParam,
     email: string,
-  ): CodeSentDto {
+  ): Promise<CodeSentDto> {
     const key = this.codeKey(purpose, role, email);
     const now = Date.now();
     const pending = this.codes.get(key);
@@ -266,18 +278,60 @@ export class AuthService {
         `Espere ${waitSeconds} segundos para pedir outro código.`,
       );
     }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    // O código é um segredo: `Math.random()` é previsível, `randomInt` não.
+    const code = String(randomInt(100000, 1000000));
     this.codes.set(key, {
       code,
       sentAt: now,
       expiresAt: now + CODE_TTL_MS,
       attempts: 0,
     });
+    const sentTo = email.trim();
+    const message = renderVerificationCode({
+      code,
+      purpose,
+      expiresInMinutes: CODE_TTL_MS / 60_000,
+    });
+    try {
+      await this.emailSender.send({ to: sentTo, ...message });
+    } catch (error) {
+      // Sem e-mail entregue, o código não serve a ninguém; apagar evita
+      // prender o usuário na espera de reenvio sem ele ter recebido nada.
+      this.codes.delete(key);
+      throw error;
+    }
     return {
-      sentTo: email.trim(),
-      demoCode: code,
+      sentTo,
+      ...(this.exposeDemoCode() ? { demoCode: code } : {}),
       resendIn: CODE_RESEND_SECONDS,
     };
+  }
+
+  /**
+   * Só o desenvolvimento local devolve o código na resposta, e só quando
+   * pedido por variável explícita. Em produção nunca: a trava de `APP_ENV`
+   * vale mesmo que `EXPOSE_DEMO_CODE` seja deixada ligada por engano.
+   * `NODE_ENV` não serve aqui: a imagem Docker o fixa em `production` até no
+   * ambiente local.
+   */
+  private exposeDemoCode(): boolean {
+    const requested =
+      this.config.get<string>('EXPOSE_DEMO_CODE')?.trim().toLowerCase() ===
+      'true';
+    return requested && this.config.get<string>('APP_ENV') !== 'production';
+  }
+
+  /**
+   * O código é obrigatório no cadastro. Aceitá-lo como opcional deixava criar
+   * conta com o e-mail de outra pessoa, bastando omitir o campo.
+   */
+  private requireCode(code: string | undefined): string {
+    if (code === undefined || code.trim() === '') {
+      throw new BadRequestException(
+        'Digite os 6 números do código enviado ao e-mail.',
+      );
+    }
+    return code;
   }
 
   private verifyCode(

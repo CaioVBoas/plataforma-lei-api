@@ -1,14 +1,17 @@
 import {
   BadRequestException,
   ConflictException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PapelUsuario, Prisma, TipoParceiro } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { Role } from '../../common/enums/role.enum';
 import { PrismaService } from '../../database/prisma.service';
+import { EmailSender, SendMailOptions } from '../notifications/emailSender';
 import { AuthService } from './auth.service';
 
 describe('AuthService', () => {
@@ -44,6 +47,36 @@ describe('AuthService', () => {
 
   const jwt = { sign: jest.fn<string, [Record<string, unknown>]>() };
 
+  const emailSender = {
+    send: jest.fn<Promise<void>, [SendMailOptions]>(),
+  };
+
+  // Variáveis de ambiente que o service lê; cada teste ajusta o que precisa.
+  let env: Record<string, string>;
+  const config = { get: jest.fn((key: string) => env[key]) };
+
+  // O código que o usuário leria no último e-mail enviado.
+  const emailedCode = () => {
+    const [message] = emailSender.send.mock.calls.at(-1) ?? [];
+    return /\b\d{6}\b/.exec(message?.text ?? '')?.[0] ?? '';
+  };
+
+  // Planta um código pendente no service, como se tivesse sido pedido antes.
+  const seedCode = (
+    purpose: 'cadastro' | 'senha',
+    role: 'docente' | 'organizacao',
+    email: string,
+    code = '123456',
+  ) => {
+    const now = Date.now();
+    service['codes'].set(`${purpose}:${role}:${email.trim().toLowerCase()}`, {
+      code,
+      sentAt: now,
+      expiresAt: now + 10 * 60 * 1000,
+      attempts: 0,
+    });
+  };
+
   const uniqueViolation = (target: string[]) =>
     new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
       code: 'P2002',
@@ -56,12 +89,16 @@ describe('AuthService', () => {
 
     prisma.$transaction.mockImplementation((callback) => callback(tx));
     jwt.sign.mockReturnValue('token-assinado');
+    emailSender.send.mockResolvedValue(undefined);
+    env = {};
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
+        { provide: EmailSender, useValue: emailSender },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
 
@@ -179,9 +216,11 @@ describe('AuthService', () => {
       password: 'senhaSegura123',
       name: 'João Pereira',
       department: 'Centro de Informática',
+      code: '123456',
     };
 
     beforeEach(() => {
+      seedCode('cadastro', 'docente', dto.email);
       tx.user.create.mockResolvedValue({
         id: 2,
         email: dto.email,
@@ -218,6 +257,44 @@ describe('AuthService', () => {
       expect(result.user.role).toBe(Role.PROFESSOR);
       expect(result.user.name).toBe(dto.name);
     });
+
+    it.each([
+      ['ausente', undefined],
+      ['em branco', '   '],
+    ])('recusa o cadastro com código %s e não cria nada', async (_, code) => {
+      await expect(service.registerProfessor({ ...dto, code })).rejects.toThrow(
+        BadRequestException,
+      );
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa código errado e não cria nada', async () => {
+      await expect(
+        service.registerProfessor({ ...dto, code: '000000' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa cadastro sem ter pedido código antes', async () => {
+      await expect(
+        service.registerProfessor({
+          ...dto,
+          email: 'outro@cin.ufpe.br',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('o código vale uma vez só', async () => {
+      await service.registerProfessor(dto);
+
+      await expect(service.registerProfessor(dto)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 
   describe('registerPartner', () => {
@@ -229,9 +306,11 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      code: '123456',
     };
 
     beforeEach(() => {
+      seedCode('cadastro', 'organizacao', dto.email);
       tx.user.create.mockResolvedValue({
         id: 3,
         email: dto.email,
@@ -271,6 +350,25 @@ describe('AuthService', () => {
       const result = await service.registerPartner(dto);
 
       expect(result.user.role).toBe(Role.ORGANIZATION);
+    });
+
+    it.each([
+      ['ausente', undefined],
+      ['em branco', '   '],
+    ])('recusa o cadastro com código %s e não cria nada', async (_, code) => {
+      await expect(service.registerPartner({ ...dto, code })).rejects.toThrow(
+        BadRequestException,
+      );
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('recusa código errado e não cria nada', async () => {
+      await expect(
+        service.registerPartner({ ...dto, code: '000000' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 
@@ -501,7 +599,7 @@ describe('AuthService', () => {
 
       const sent = await service.requestProfessorSignupCode(dto);
       expect(sent.sentTo).toBe('novo@cin.ufpe.br');
-      expect(sent.demoCode).toMatch(/^\d{6}$/);
+      expect(emailedCode()).toMatch(/^\d{6}$/);
 
       await expect(
         service.registerProfessor({ ...dto, code: '000000' }),
@@ -509,7 +607,7 @@ describe('AuthService', () => {
 
       const auth = await service.registerProfessor({
         ...dto,
-        code: sent.demoCode,
+        code: emailedCode(),
       });
       expect(auth.user.email).toBe('novo@cin.ufpe.br');
     });
@@ -521,7 +619,7 @@ describe('AuthService', () => {
       });
       prisma.user.update.mockResolvedValue({ id: 5 });
 
-      const sent = await service.requestPasswordReset({
+      await service.requestPasswordReset({
         role: 'docente',
         email: 'paola@cin.ufpe.br',
       });
@@ -529,12 +627,252 @@ describe('AuthService', () => {
       await service.resetPassword({
         role: 'docente',
         email: 'paola@cin.ufpe.br',
-        code: sent.demoCode,
+        code: emailedCode(),
         password: 'novaSenha123',
         confirm: 'novaSenha123',
       });
 
       expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    });
+
+    describe('demoCode na resposta', () => {
+      const dto = {
+        email: 'novo@cin.ufpe.br',
+        password: 'senhaSegura123',
+        name: 'Novo Docente',
+        department: 'Centro de Informática',
+      };
+
+      beforeEach(() => {
+        prisma.user.findUnique.mockResolvedValue(null);
+      });
+
+      const requestAndReadResponse = async () => {
+        const sent = await service.requestProfessorSignupCode(dto);
+        return { sent, emailed: emailedCode() };
+      };
+
+      it('não devolve o código por padrão', async () => {
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent).not.toHaveProperty('demoCode');
+        expect(JSON.stringify(sent)).not.toMatch(/\d{6}/);
+      });
+
+      it.each(['false', '', 'TRUE1', '1'])(
+        'não devolve o código com EXPOSE_DEMO_CODE=%j',
+        async (value) => {
+          env = { EXPOSE_DEMO_CODE: value };
+
+          const { sent } = await requestAndReadResponse();
+
+          expect(sent).not.toHaveProperty('demoCode');
+        },
+      );
+
+      it('devolve o código, igual ao do e-mail, com EXPOSE_DEMO_CODE=true fora de produção', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true', APP_ENV: 'development' };
+
+        const { sent, emailed } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
+        expect(sent.demoCode).toBe(emailed);
+      });
+
+      it('aceita EXPOSE_DEMO_CODE com espaços e caixa diferente', async () => {
+        env = { EXPOSE_DEMO_CODE: ' True ' };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
+      });
+
+      it('NÃO devolve o código em produção, mesmo com EXPOSE_DEMO_CODE=true', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true', APP_ENV: 'production' };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent).not.toHaveProperty('demoCode');
+      });
+
+      it('devolve o código no Docker local, onde a imagem fixa NODE_ENV=production', async () => {
+        env = {
+          EXPOSE_DEMO_CODE: 'true',
+          NODE_ENV: 'production',
+          APP_ENV: 'development',
+        };
+
+        const { sent } = await requestAndReadResponse();
+
+        expect(sent.demoCode).toMatch(/^\d{6}$/);
+      });
+
+      it('vale para os três fluxos', async () => {
+        env = { EXPOSE_DEMO_CODE: 'true' };
+        prisma.partner.findFirst.mockResolvedValue(null);
+
+        const partner = await service.requestPartnerSignupCode({
+          email: 'contato@ongverde.org',
+          password: 'senhaSegura123',
+          name: 'ONG Verde Recife',
+          type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+          location: 'Recife',
+          focalName: 'Ana',
+          focalRole: 'Coordenadora',
+        });
+        prisma.user.findUnique.mockResolvedValue({
+          id: 5,
+          role: PapelUsuario.DOCENTE,
+        });
+        const reset = await service.requestPasswordReset({
+          role: 'docente',
+          email: 'paola@cin.ufpe.br',
+        });
+
+        expect(partner.demoCode).toMatch(/^\d{6}$/);
+        expect(reset.demoCode).toMatch(/^\d{6}$/);
+      });
+    });
+
+    describe('envio por e-mail', () => {
+      // O código que o usuário lê no e-mail, não o que a API devolve.
+      const codeSentByEmail = () => {
+        const [message] = emailSender.send.mock.calls[0];
+        return /\b\d{6}\b/.exec(message.text)?.[0] ?? '';
+      };
+
+      const professorDto = {
+        email: ' novo@cin.ufpe.br ',
+        password: 'senhaSegura123',
+        name: 'Novo Docente',
+        department: 'Centro de Informática',
+      };
+
+      const partnerDto = {
+        email: 'contato@ongverde.org',
+        password: 'senhaSegura123',
+        name: 'ONG Verde Recife',
+        type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+        location: 'Boa Viagem, Recife',
+        focalName: 'Ana Souza',
+        focalRole: 'Coordenadora de projetos',
+      };
+
+      beforeEach(() => {
+        prisma.user.findUnique.mockResolvedValue(null);
+        prisma.partner.findFirst.mockResolvedValue(null);
+        tx.user.create.mockResolvedValue({
+          id: 10,
+          email: 'novo@cin.ufpe.br',
+          role: PapelUsuario.DOCENTE,
+        });
+        tx.professor.create.mockResolvedValue({ name: 'Novo Docente' });
+        tx.partner.create.mockResolvedValue({ name: 'ONG Verde Recife' });
+      });
+
+      it('cadastro de docente: envia ao e-mail informado, sem espaços', async () => {
+        await service.requestProfessorSignupCode(professorDto);
+
+        expect(emailSender.send).toHaveBeenCalledTimes(1);
+        expect(emailSender.send.mock.calls[0][0].to).toBe('novo@cin.ufpe.br');
+      });
+
+      it('o código enviado por e-mail é o que o cadastro aceita', async () => {
+        await service.requestProfessorSignupCode(professorDto);
+
+        const auth = await service.registerProfessor({
+          ...professorDto,
+          code: codeSentByEmail(),
+        });
+
+        expect(auth.user.email).toBe('novo@cin.ufpe.br');
+      });
+
+      it('cadastro de organização: envia o código e ele é aceito', async () => {
+        await service.requestPartnerSignupCode(partnerDto);
+
+        expect(emailSender.send.mock.calls[0][0].to).toBe(partnerDto.email);
+        await expect(
+          service.registerPartner({ ...partnerDto, code: codeSentByEmail() }),
+        ).resolves.toBeDefined();
+      });
+
+      it('recuperação de senha: envia o código e ele troca a senha', async () => {
+        prisma.user.findUnique.mockResolvedValue({
+          id: 5,
+          role: PapelUsuario.DOCENTE,
+        });
+        prisma.user.update.mockResolvedValue({ id: 5 });
+
+        await service.requestPasswordReset({
+          role: 'docente',
+          email: 'paola@cin.ufpe.br',
+        });
+
+        expect(emailSender.send.mock.calls[0][0].to).toBe('paola@cin.ufpe.br');
+        await service.resetPassword({
+          role: 'docente',
+          email: 'paola@cin.ufpe.br',
+          code: codeSentByEmail(),
+          password: 'novaSenha123',
+          confirm: 'novaSenha123',
+        });
+        expect(prisma.user.update).toHaveBeenCalledTimes(1);
+      });
+
+      it('o assunto não carrega o código', async () => {
+        await service.requestProfessorSignupCode(professorDto);
+
+        expect(emailSender.send.mock.calls[0][0].subject).not.toContain(
+          codeSentByEmail(),
+        );
+      });
+
+      it('não envia e-mail quando o cadastro é recusado', async () => {
+        prisma.user.findUnique.mockResolvedValue({ id: 1 });
+
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow(ConflictException);
+
+        expect(emailSender.send).not.toHaveBeenCalled();
+      });
+
+      it('falha de envio vira 503 e o usuário pode tentar de novo na hora', async () => {
+        emailSender.send.mockRejectedValueOnce(
+          new ServiceUnavailableException('Não foi possível enviar.'),
+        );
+
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow(ServiceUnavailableException);
+
+        // Sem o código apagado, esta chamada falharia com "Espere 30 segundos".
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).resolves.toMatchObject({ sentTo: 'novo@cin.ufpe.br' });
+        expect(emailSender.send).toHaveBeenCalledTimes(2);
+      });
+
+      it('o código de um envio que falhou não vale', async () => {
+        emailSender.send.mockRejectedValueOnce(new Error('smtp fora'));
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow();
+
+        await expect(
+          service.registerProfessor({ ...professorDto, code: '123456' }),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('respeita a espera de 30 segundos entre envios bem-sucedidos', async () => {
+        await service.requestProfessorSignupCode(professorDto);
+
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow(BadRequestException);
+        expect(emailSender.send).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

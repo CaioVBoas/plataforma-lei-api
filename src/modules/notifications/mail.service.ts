@@ -5,20 +5,18 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport, Transporter } from 'nodemailer';
+import { EmailSender, SendMailOptions } from './emailSender';
 
-export interface SendMailOptions {
-  to: string | string[];
-  subject: string;
-  html: string;
-  text: string;
-}
+export type { SendMailOptions } from './emailSender';
 
 const DEFAULT_SMTP_PORT = 587;
 const SECURE_SMTP_PORT = 465;
 const DEFAULT_FROM = 'no-reply@localhost';
+// Sem prazo, um SMTP travado prenderia a requisição do usuário indefinidamente.
+const SMTP_TIMEOUT_MS = 10_000;
 
 @Injectable()
-export class MailService {
+export class MailService implements EmailSender {
   private readonly logger = new Logger(MailService.name);
   private readonly transporter: Transporter;
   private readonly from: string;
@@ -36,6 +34,12 @@ export class MailService {
 
     if (this.logOnly) {
       this.transporter = createTransport({ jsonTransport: true });
+      // APP_ENV, não NODE_ENV: a imagem Docker fixa NODE_ENV=production até no local.
+      if (config.get<string>('APP_ENV') === 'production') {
+        this.logger.warn(
+          'MAIL_ENABLED não é "true" em produção: nenhum e-mail será enviado.',
+        );
+      }
       return;
     }
 
@@ -62,6 +66,9 @@ export class MailService {
       host,
       port,
       secure: port === SECURE_SMTP_PORT,
+      connectionTimeout: SMTP_TIMEOUT_MS,
+      greetingTimeout: SMTP_TIMEOUT_MS,
+      socketTimeout: SMTP_TIMEOUT_MS,
       ...(user ? { auth: { user, pass: this.smtpPass } } : {}),
     });
   }
