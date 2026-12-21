@@ -188,7 +188,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
-O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+O código de verificação (cadastro de docente e organização, e recuperação de senha) é enviado por e-mail. Para testar sem e-mail, `EXPOSE_DEMO_CODE=true` também o devolve na resposta, no campo `demoCode`; com `APP_ENV=production`, isso é ignorado.
 
 ## Glossário do domínio
 
