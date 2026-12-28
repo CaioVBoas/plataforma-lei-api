@@ -1,40 +1,141 @@
-import { EtapaProjeto, NivelCurso, Prisma } from '@prisma/client';
+import {
+  EstagioProjeto,
+  EtapaProjeto,
+  NivelCurso,
+  ParteProjeto,
+  Prisma,
+} from '@prisma/client';
+import { STEP_ORDER, toEtapa } from './projects.steps';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export type ProjectAction = 'accept' | 'refuse' | 'withdraw' | 'register';
+
+interface Transition {
+  from: EstagioProjeto[];
+  to: EstagioProjeto;
+}
+
+const TRANSITIONS: Record<
+  ProjectAction,
+  Partial<Record<ParteProjeto, Transition>>
+> = {
+  accept: {
+    [ParteProjeto.ORGANIZACAO]: {
+      from: [EstagioProjeto.ENVIADA],
+      to: EstagioProjeto.EM_NEGOCIACAO,
+    },
+  },
+  refuse: {
+    [ParteProjeto.ORGANIZACAO]: {
+      from: [EstagioProjeto.ENVIADA],
+      to: EstagioProjeto.RECUSADA,
+    },
+  },
+  withdraw: {
+    [ParteProjeto.DOCENTE]: {
+      from: [EstagioProjeto.ENVIADA, EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+    [ParteProjeto.ORGANIZACAO]: {
+      from: [EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+  },
+  register: {
+    [ParteProjeto.DOCENTE]: {
+      from: [EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.REGISTRADA,
+    },
+  },
+};
+
+/** Estágio depois da ação, ou `null` quando ela não vale para quem pede. */
+export function nextStage(
+  stage: EstagioProjeto,
+  action: ProjectAction,
+  by: ParteProjeto,
+): EstagioProjeto | null {
+  const transition = TRANSITIONS[action][by];
+  return transition?.from.includes(stage) ? transition.to : null;
+}
+
+/** Registrado no SIGAA. Quem apaga ou solta projetos decide só por aqui. */
+export function isRegistered({ stage }: { stage: EstagioProjeto }): boolean {
+  return stage === EstagioProjeto.REGISTRADA;
+}
+
+/** Estágios em que a organização aceitou a turma e ninguém desistiu. */
+const LINKED_STAGES: EstagioProjeto[] = [
+  EstagioProjeto.EM_NEGOCIACAO,
+  EstagioProjeto.REGISTRADA,
+];
+
+export const LINKED_PROJECT = {
+  stage: { in: LINKED_STAGES },
+} satisfies Prisma.ProjectWhereInput;
+
+/** O vínculo libera o contato de um lado para o outro. */
+export function isLinked({ stage }: { stage: EstagioProjeto }): boolean {
+  return LINKED_STAGES.includes(stage);
+}
+
 export const CLOSED_PROJECT = {
+  stage: EstagioProjeto.REGISTRADA,
   milestones: {
     some: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
   },
 } satisfies Prisma.ProjectWhereInput;
 
-export const OPEN_PROJECT = {
+/** Projetos que ocupam uma turma no limite da organização. */
+export const COUNTING_PROJECT = {
+  ...LINKED_PROJECT,
   NOT: CLOSED_PROJECT,
 } satisfies Prisma.ProjectWhereInput;
 
 interface ProjectProgress {
+  stage: EstagioProjeto;
   milestones: { step: EtapaProjeto; doneAt: Date | null }[];
 }
 
-/** Em aberto é o projeto sem o encerramento concluído. */
-export function isProjectOpen({ milestones }: ProjectProgress): boolean {
-  return !milestones.some(
-    (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt,
+export function isClosed(project: ProjectProgress): boolean {
+  return (
+    isRegistered(project) &&
+    project.milestones.some(
+      (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt,
+    )
   );
 }
 
-/**
- * Diz se a demanda publicada está no cardápio e pode ser levada. Até o
- * PLEI-74, um projeto em aberto basta para tirá-la de lá.
- */
-export function isDemandAvailable(projects: ProjectProgress[]): boolean {
-  return !projects.some(isProjectOpen);
+/** Mesma regra de `COUNTING_PROJECT`, para projetos já carregados. */
+export function countsTowardLimit(project: ProjectProgress): boolean {
+  return isLinked(project) && !isClosed(project);
 }
 
-/** A mesma regra de `isDemandAvailable`, para o banco filtrar. */
-export const AVAILABLE_DEMAND = {
-  projects: { none: OPEN_PROJECT },
-} satisfies Prisma.DemandWhereInput;
+/** O que `hasSeat` precisa saber da organização. */
+export const PARTNER_LOAD = {
+  classLimit: true,
+  demands: {
+    select: {
+      id: true,
+      _count: { select: { projects: { where: COUNTING_PROJECT } } },
+    },
+  },
+} satisfies Prisma.PartnerSelect;
+
+export interface PartnerLoad {
+  classLimit: number | null;
+  demands: { id: number; _count: { projects: number } }[];
+}
+
+/**
+ * Diz se a organização pode receber mais uma turma na demanda. Até o PLEI-74,
+ * vale uma turma por demanda.
+ */
+export function hasSeat(partner: PartnerLoad, demandId: number): boolean {
+  const demand = partner.demands.find(({ id }) => id === demandId);
+  return !demand?._count.projects;
+}
 
 interface ProjectAge {
   id: number;
@@ -183,3 +284,28 @@ export const WORKLOAD_TEMPLATE: {
     participants: 'Docente e estudantes',
   },
 ];
+
+/** Tudo o que o projeto ganha quando a organização aceita a proposta. */
+export function buildAcceptedProject(
+  now: Date,
+  calendar: CalendarDates & { startsAt: Date },
+  demand: PlanSourceDemand,
+  course: PlanSourceCourse,
+  teams: number,
+) {
+  const dates = computeMilestoneDates(now, calendar);
+  return {
+    startDate: calendar.startsAt,
+    endDate: calendar.endsAt,
+    milestones: {
+      create: STEP_ORDER.map(toEtapa).map((step) => ({
+        step,
+        dueAt: dates[step],
+      })),
+    },
+    proposalSections: {
+      create: buildInitialPlanSections(demand, course, teams),
+    },
+    workloads: { create: WORKLOAD_TEMPLATE },
+  } satisfies Prisma.ProjectUpdateInput;
+}

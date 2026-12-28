@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EtapaProjeto, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
@@ -13,6 +13,7 @@ import {
   ChangePasswordDto,
   DeleteAccountDto,
 } from '../auth/dto/accessAccount.dto';
+import { isRegistered } from '../projects/projects.rules';
 import { AccountDto } from './dto/account.dto';
 import { UpdateAccountDto } from './dto/updateAccount.dto';
 
@@ -119,10 +120,7 @@ export class AccountService {
         courses: {
           select: {
             projects: {
-              select: {
-                id: true,
-                milestones: { select: { step: true, doneAt: true } },
-              },
+              select: { id: true, stage: true },
             },
           },
         },
@@ -142,14 +140,10 @@ export class AccountService {
     }
 
     const allProjects = professor.courses.flatMap((course) => course.projects);
-    const preSigaaProjects = allProjects.filter(
-      (project) =>
-        !project.milestones.some(
-          (milestone) =>
-            milestone.step === EtapaProjeto.SIGAA && milestone.doneAt !== null,
-        ),
+    const unregistered = allProjects.filter(
+      (project) => !isRegistered(project),
     );
-    const hasSigaaProjects = allProjects.length > preSigaaProjects.length;
+    const hasRegistered = allProjects.length > unregistered.length;
 
     await this.prisma.$transaction(async (tx) => {
       await tx.demandQuestion.updateMany({
@@ -157,11 +151,11 @@ export class AccountService {
         data: { authorId: null },
       });
 
-      for (const project of preSigaaProjects) {
+      for (const project of unregistered) {
         await tx.project.delete({ where: { id: project.id } });
       }
 
-      if (hasSigaaProjects) {
+      if (hasRegistered) {
         await tx.user.update({
           where: { id: professor.userId },
           data: {

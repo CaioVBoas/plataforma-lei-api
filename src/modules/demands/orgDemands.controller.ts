@@ -29,7 +29,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Listar resumo das demandas da organização parceira',
     description:
-      'Cada demanda traz `projects` e `projectIds`, do mais recente ao mais antigo, com os encerrados. `stage` é `in-project` enquanto houver projeto em aberto.',
+      'Cada demanda traz `projects` e `projectIds`, do mais recente ao mais antigo, com os encerrados. `stage` é `in-project` enquanto houver turma trabalhando nela. `proposals` são as propostas esperando resposta, sem o contato do docente, e `onMenu` diz se a demanda ainda recebe propostas.',
   })
   async getDemands(@CurrentUser() user: { userId: string }) {
     return this.orgDemandsService.listDemands(user.userId);
@@ -46,7 +46,8 @@ export class OrgDemandsController {
   @Get(':id')
   @ApiOperation({
     summary: 'Obter detalhe da demanda da organização parceira',
-    description: 'Demanda publicada traz todos os seus projetos em `projects`.',
+    description:
+      'Demanda publicada traz todos os seus projetos em `projects`, as propostas esperando resposta em `proposals` e `onMenu`.',
   })
   async getDemand(
     @CurrentUser() user: { userId: string },

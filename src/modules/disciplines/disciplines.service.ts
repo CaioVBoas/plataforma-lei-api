@@ -10,7 +10,7 @@ import {
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
 import { PrismaService } from '../../database/prisma.service';
-import { OPEN_PROJECT } from '../projects/projects.rules';
+import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 import { UpdateDisciplineDto } from './dto/updateDiscipline.dto';
@@ -33,7 +33,7 @@ const COURSE_SELECT = {
       professor: { select: { name: true, user: { select: { email: true } } } },
     },
   },
-  _count: { select: { projects: { where: OPEN_PROJECT } } },
+  _count: { select: { projects: { where: COUNTING_PROJECT } } },
 } satisfies Prisma.CourseSelect;
 
 type CourseRow = Prisma.CourseGetPayload<{ select: typeof COURSE_SELECT }>;
@@ -155,13 +155,13 @@ export class DisciplinesService {
       );
     }
 
-    // Conta todos os projetos, inclusive os encerrados: eles são o histórico.
+    // Conta tudo, até proposta recusada e projeto encerrado: são o histórico.
     const projects = await this.prisma.project.count({
       where: { courseId: id },
     });
     if (projects > 0) {
       throw new ConflictException(
-        'Esta disciplina tem projetos. Ela fica guardada com o histórico deles.',
+        'Esta disciplina tem propostas ou projetos. Ela fica guardada com o histórico deles.',
       );
     }
     await this.prisma.course.delete({ where: { id } });

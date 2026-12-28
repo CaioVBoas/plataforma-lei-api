@@ -9,6 +9,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { NivelCurso, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { DisciplinesService } from './disciplines.service';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 
@@ -105,7 +106,7 @@ describe('DisciplinesService', () => {
       });
     });
 
-    it('lista principal ou co-docente e conta só projetos sem encerramento concluído', async () => {
+    it('lista principal ou co-docente e conta só projetos que ocupam a turma', async () => {
       prisma.course.findMany.mockResolvedValue([]);
 
       await service.list('7');
@@ -114,13 +115,9 @@ describe('DisciplinesService', () => {
       expect(args.where).toEqual({
         OR: [{ professorId: 1 }, { coTeachers: { some: { professorId: 1 } } }],
       });
-      expect(args.select._count.select.projects.where).toEqual({
-        NOT: {
-          milestones: {
-            some: { step: 'ENCERRAMENTO', doneAt: { not: null } },
-          },
-        },
-      });
+      expect(args.select._count.select.projects.where).toEqual(
+        COUNTING_PROJECT,
+      );
     });
 
     it('isCurrent é false quando o semestre não é o corrente', async () => {

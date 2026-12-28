@@ -4,18 +4,15 @@ import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import {
   byMostRecent,
-  isDemandAvailable,
-  isProjectOpen,
+  CLOSED_PROJECT,
+  LINKED_PROJECT,
 } from '../projects/projects.rules';
+import { findDemandIdsWithSeat } from '../projects/projects.workflow';
 import {
   OrganizationDetailDto,
   OrganizationDto,
   OrganizationSummaryDto,
 } from './dto/organization.dto';
-
-const PROGRESS_SELECT = {
-  select: { step: true, doneAt: true },
-} satisfies Prisma.Project$milestonesArgs;
 
 /**
  * Seleção do perfil público. `focalName`, `focalRole`, `phone`, `channel` e o
@@ -36,12 +33,13 @@ const PUBLIC_SELECT = {
   onSiteVisit: true,
   demands: {
     select: {
+      id: true,
       stage: true,
       projects: {
+        where: CLOSED_PROJECT,
         select: {
           id: true,
           createdAt: true,
-          milestones: PROGRESS_SELECT,
           title: true,
           outcomeSummary: true,
           course: {
@@ -68,12 +66,12 @@ export class OrganizationsService {
       select: PUBLIC_SELECT,
       orderBy: { name: 'asc' },
     });
+    const withSeat = await findDemandIdsWithSeat(this.prisma);
     return partners.map((partner) => ({
       ...this.toDto(partner),
       openDemands: partner.demands.filter(
         (demand) =>
-          demand.stage === EtapaSubmissao.PUBLICADA &&
-          isDemandAvailable(demand.projects),
+          demand.stage === EtapaSubmissao.PUBLICADA && withSeat.has(demand.id),
       ).length,
     }));
   }
@@ -89,19 +87,17 @@ export class OrganizationsService {
       throw new NotFoundException('Organização não encontrada.');
     }
 
-    const [published, projects] = await Promise.all([
+    const [published, projects, withSeat] = await Promise.all([
       this.prisma.demand.findMany({
         where: { partnerId: id, stage: EtapaSubmissao.PUBLICADA },
-        select: {
-          id: true,
-          title: true,
-          projects: { select: { milestones: PROGRESS_SELECT } },
-        },
+        select: { id: true, title: true },
         orderBy: { id: 'asc' },
       }),
-      // Principal ou co-docente da disciplina do projeto.
+      // Principal ou co-docente da disciplina do projeto. Proposta sem aceite
+      // não é vínculo.
       this.prisma.project.findMany({
         where: {
+          ...LINKED_PROJECT,
           demand: { partnerId: id },
           course: {
             OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
@@ -114,12 +110,13 @@ export class OrganizationsService {
         },
         orderBy: { id: 'asc' },
       }),
+      findDemandIdsWithSeat(this.prisma, { id }),
     ]);
 
     const detail: OrganizationDetailDto = {
       organization: this.toDto(partner),
       openDemands: published
-        .filter((demand) => isDemandAvailable(demand.projects))
+        .filter((demand) => withSeat.has(demand.id))
         .map((demand) => ({ id: String(demand.id), title: demand.title })),
       myProjects: projects.map((project) => ({
         id: String(project.id),
@@ -181,7 +178,6 @@ export class OrganizationsService {
       onSiteVisit: partner.onSiteVisit ?? '',
       history: partner.demands
         .flatMap((demand) => demand.projects)
-        .filter((project) => !isProjectOpen(project))
         .sort(byMostRecent)
         .map((project) => ({
           title: project.title,

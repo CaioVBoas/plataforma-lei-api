@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import {
+  EstagioProjeto,
   EtapaSubmissao,
   EtapaProjeto,
   NivelCurso,
@@ -24,7 +25,14 @@ import {
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
-import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
+import {
+  countsTowardLimit,
+  hasSeat,
+  isLinked,
+  PARTNER_LOAD,
+  PartnerLoad,
+} from '../projects/projects.rules';
+import { StageFields, toStageFields } from '../projects/projects.stages';
 import { SaveDraftDto } from './dto/saveDraft.dto';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
@@ -78,6 +86,9 @@ export interface OrgDemandSummary {
   unanswered: number;
   projectIds: string[];
   projects: OrgProjectSummary[];
+  /** Só em demanda publicada: se ainda há lugar para mais uma turma. */
+  onMenu?: boolean;
+  proposals: OrgProposalSummary[];
   review?: SubmissionReview;
   archived?: boolean;
 }
@@ -115,7 +126,8 @@ export interface DemandView {
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
-  status: 'open' | 'in-project';
+  /** `full`: fora do cardápio, sem lugar para mais turmas. */
+  status: 'open' | 'full';
   watching: boolean;
   references: ReferenceData[];
   questions: QuestionView[];
@@ -132,7 +144,19 @@ export interface ProjectOutcomeView {
   adoption: 'in-use' | 'partial' | 'not-used';
 }
 
-export interface OrgProjectSummary {
+/** Proposta esperando resposta. O contato do docente só vem depois do aceite. */
+export interface OrgProposalSummary {
+  id: string;
+  demandId: string;
+  teacherName: string;
+  disciplineName: string;
+  semester: string;
+  teams: number;
+  message?: string;
+  createdAt: string;
+}
+
+export interface OrgProjectSummary extends StageFields {
   id: string;
   demandId: string;
   title: string;
@@ -140,6 +164,7 @@ export interface OrgProjectSummary {
   semester: string;
   teams: number;
   teacherName: string;
+  createdAt: string;
   milestones: MilestoneView[];
   outcome?: ProjectOutcomeView;
 }
@@ -151,6 +176,8 @@ export type OrgDemandDetail =
       stage: OrgDemandStage;
       demand: DemandView;
       projects: OrgProjectSummary[];
+      onMenu: boolean;
+      proposals: OrgProposalSummary[];
     };
 
 /** Projetos da demanda como a organização os vê, do mais recente ao mais antigo. */
@@ -213,7 +240,10 @@ export class OrgDemandsService {
       orderBy: { updatedAt: 'desc' },
     });
 
-    const summaries = demands.map((demand) => this.toOrgDemandSummary(demand));
+    const partnerLoad = await this.getLoad(partner.id);
+    const summaries = demands.map((demand) =>
+      this.toOrgDemandSummary(demand, partnerLoad),
+    );
 
     return summaries.sort((a, b) => b.date.localeCompare(a.date));
   }
@@ -235,11 +265,11 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        projects: { include: { milestones: true } },
       },
     });
 
-    const mapped = demands.map((d) => this.toPublishedDemand(d));
+    const partnerLoad = await this.getLoad(partner.id);
+    const mapped = demands.map((d) => this.toPublishedDemand(d, partnerLoad));
 
     return mapped.sort((a, b) => {
       const aUnanswered = a.questions.filter(
@@ -309,12 +339,15 @@ export class OrgDemandsService {
     }
 
     // EtapaSubmissao.PUBLICADA
-    const summary = this.toOrgDemandSummary(demand);
+    const partnerLoad = await this.getLoad(partner.id);
+    const summary = this.toOrgDemandSummary(demand, partnerLoad);
     return {
       kind: 'published',
       stage: summary.stage,
-      demand: this.toPublishedDemand(demand),
+      demand: this.toPublishedDemand(demand, partnerLoad),
       projects: summary.projects,
+      onMenu: hasSeat(partnerLoad, demand.id),
+      proposals: summary.proposals,
     };
   }
 
@@ -568,16 +601,16 @@ export class OrgDemandsService {
 
     const demand = await this.prisma.demand.findFirst({
       where: { id: demandId, partnerId: partner.id },
-      include: { projects: { include: { milestones: true } } },
     });
 
     if (!demand) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (!isDemandAvailable(demand.projects)) {
+    const partnerLoad = await this.getLoad(partner.id);
+    if (!hasSeat(partnerLoad, demand.id)) {
       throw new BadRequestException(
-        'A demanda virou projeto. Agora a conversa é direto com o docente.',
+        'A demanda está fora do cardápio. Com turma aceita, falem direto com o docente.',
       );
     }
 
@@ -612,16 +645,22 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        projects: { include: { milestones: true } },
       },
     });
 
-    return this.toPublishedDemand(updatedDemand!);
+    return this.toPublishedDemand(updatedDemand!, partnerLoad);
   }
 
   // ---------------------------------------------------------------------------
   // Helpers e Mapeamentos
   // ---------------------------------------------------------------------------
+
+  private async getLoad(partnerId: number): Promise<PartnerLoad> {
+    return this.prisma.partner.findUniqueOrThrow({
+      where: { id: partnerId },
+      select: PARTNER_LOAD,
+    });
+  }
 
   private cleanDraft(draft: DemandDraftDto) {
     const clean = {
@@ -748,10 +787,12 @@ export class OrgDemandsService {
         course?: (Course & { professor?: Professor | null }) | null;
       })[];
     },
+    partnerLoad: PartnerLoad,
   ): OrgDemandSummary {
     let stage: OrgDemandStage;
     let date: string;
     let unanswered = 0;
+    let onMenu: boolean | undefined;
 
     if (demand.stage === EtapaSubmissao.RASCUNHO) {
       stage = 'draft';
@@ -768,7 +809,7 @@ export class OrgDemandsService {
         .split('T')[0];
     } else {
       // PUBLICADA
-      const openProject = demand.projects.find(isProjectOpen);
+      const openProject = demand.projects.find(countsTowardLimit);
       if (openProject) {
         stage = 'in-project';
         date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
@@ -779,6 +820,9 @@ export class OrgDemandsService {
         date = (demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
+      }
+      onMenu = hasSeat(partnerLoad, demand.id);
+      if (onMenu) {
         unanswered = (demand.questions ?? []).filter(
           (q) => !q.answerText || !q.answerText.trim(),
         ).length;
@@ -796,6 +840,8 @@ export class OrgDemandsService {
           }
         : undefined;
 
+    const linked = demand.projects.filter(isLinked);
+
     return {
       id: String(demand.id),
       title: demand.title || 'Demanda sem nome',
@@ -803,10 +849,12 @@ export class OrgDemandsService {
       stage,
       date,
       unanswered,
-      projectIds: demand.projects.map((project) => String(project.id)),
-      projects: demand.projects.map((project) =>
-        this.toOrgProjectSummary(project),
-      ),
+      projectIds: linked.map((project) => String(project.id)),
+      projects: linked.map((project) => this.toOrgProjectSummary(project)),
+      onMenu,
+      proposals: demand.projects
+        .filter((project) => project.stage === EstagioProjeto.ENVIADA)
+        .map((project) => this.toOrgProposalSummary(project, partnerLoad)),
       review,
     };
   }
@@ -874,8 +922,8 @@ export class OrgDemandsService {
       skills?: { skill: Skill }[];
       references?: Reference[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
-      projects: { milestones: ProjectMilestone[] }[];
     },
+    partnerLoad: PartnerLoad,
   ): DemandView {
     const levelMap: Record<NivelCurso, 'intro' | 'intermediate' | 'advanced'> =
       {
@@ -911,7 +959,7 @@ export class OrgDemandsService {
       publishedAt: (demand.publishedAt ?? demand.createdAt)
         .toISOString()
         .split('T')[0],
-      status: isDemandAvailable(demand.projects) ? 'open' : 'in-project',
+      status: hasSeat(partnerLoad, demand.id) ? 'open' : 'full',
       watching: false,
       references:
         demand.references?.map((r) => ({
@@ -952,6 +1000,24 @@ export class OrgDemandsService {
     };
   }
 
+  private toOrgProposalSummary(
+    project: Project & {
+      course?: (Course & { professor?: Professor | null }) | null;
+    },
+    partnerLoad: PartnerLoad,
+  ): OrgProposalSummary {
+    return {
+      id: String(project.id),
+      demandId: String(project.demandId),
+      teacherName: project.course?.professor?.name ?? '',
+      disciplineName: project.course?.name ?? '',
+      semester: project.course?.semester ?? '',
+      teams: project.teams,
+      ...(project.message && { message: project.message }),
+      createdAt: project.createdAt.toISOString().split('T')[0],
+    };
+  }
+
   private toOrgProjectSummary(
     project: Project & {
       milestones?: ProjectMilestone[];
@@ -979,11 +1045,13 @@ export class OrgDemandsService {
     return {
       id: String(project.id),
       demandId: String(project.demandId),
+      ...toStageFields(project),
       title: project.title,
       disciplineName: project.course?.name ?? '',
       semester: project.course?.semester ?? '',
       teams: project.teams,
       teacherName: project.course?.professor?.name ?? '',
+      createdAt: project.createdAt.toISOString().split('T')[0],
       milestones:
         project.milestones?.map((m) => ({
           id: milestoneStepMap[m.step] ?? 'plan',

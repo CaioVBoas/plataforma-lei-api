@@ -1,0 +1,81 @@
+import { EstagioProjeto, EtapaProjeto, ParteProjeto } from '@prisma/client';
+import {
+  countsTowardLimit,
+  hasSeat,
+  isClosed,
+  isLinked,
+  isRegistered,
+  nextStage,
+  ProjectAction,
+} from './projects.rules';
+
+const STAGES = Object.values(EstagioProjeto);
+const ACTIONS: ProjectAction[] = ['accept', 'refuse', 'withdraw', 'register'];
+const PARTIES = Object.values(ParteProjeto);
+
+describe('nextStage', () => {
+  // Tudo o que não está aqui é proibido.
+  const ALLOWED: Record<string, EstagioProjeto> = {
+    'ENVIADA accept ORGANIZACAO': EstagioProjeto.EM_NEGOCIACAO,
+    'ENVIADA refuse ORGANIZACAO': EstagioProjeto.RECUSADA,
+    'ENVIADA withdraw DOCENTE': EstagioProjeto.DESISTIDA,
+    'EM_NEGOCIACAO withdraw DOCENTE': EstagioProjeto.DESISTIDA,
+    'EM_NEGOCIACAO withdraw ORGANIZACAO': EstagioProjeto.DESISTIDA,
+    'EM_NEGOCIACAO register DOCENTE': EstagioProjeto.REGISTRADA,
+  };
+
+  const combinations = STAGES.flatMap((stage) =>
+    ACTIONS.flatMap((action) =>
+      PARTIES.map((party) => [stage, action, party] as const),
+    ),
+  );
+
+  it('cobre as 40 combinações', () => {
+    expect(combinations).toHaveLength(40);
+  });
+
+  it.each(combinations)('%s + %s por %s', (stage, action, party) => {
+    expect(nextStage(stage, action, party)).toBe(
+      ALLOWED[`${stage} ${action} ${party}`] ?? null,
+    );
+  });
+});
+
+describe('estágios', () => {
+  const project = (stage: EstagioProjeto, closed = false) => ({
+    stage,
+    milestones: [
+      { step: EtapaProjeto.ENCERRAMENTO, doneAt: closed ? new Date() : null },
+    ],
+  });
+
+  it.each([
+    // estágio, encerrado, conta no limite, tem vínculo, registrado
+    [EstagioProjeto.ENVIADA, false, false, false, false],
+    [EstagioProjeto.EM_NEGOCIACAO, false, true, true, false],
+    [EstagioProjeto.REGISTRADA, false, true, true, true],
+    [EstagioProjeto.REGISTRADA, true, false, true, true],
+    [EstagioProjeto.RECUSADA, false, false, false, false],
+    [EstagioProjeto.DESISTIDA, false, false, false, false],
+  ])('%s (encerrado: %s)', (stage, closed, counts, linked, registered) => {
+    expect(countsTowardLimit(project(stage, closed))).toBe(counts);
+    expect(isLinked({ stage })).toBe(linked);
+    expect(isRegistered({ stage })).toBe(registered);
+    expect(isClosed(project(stage, closed))).toBe(closed);
+  });
+});
+
+describe('hasSeat', () => {
+  const load = (classLimit: number | null, ...projects: number[]) => ({
+    classLimit,
+    demands: projects.map((count, index) => ({
+      id: index + 1,
+      _count: { projects: count },
+    })),
+  });
+
+  it('sem limite definido, vale uma turma por demanda', () => {
+    expect(hasSeat(load(null, 1, 0), 1)).toBe(false);
+    expect(hasSeat(load(null, 1, 0), 2)).toBe(true);
+  });
+});
