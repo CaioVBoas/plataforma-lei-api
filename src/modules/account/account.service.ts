@@ -3,8 +3,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EtapaProjeto, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import {
   createDeletedEmail,
   DELETED_EMAIL_DOMAIN,
@@ -19,6 +20,10 @@ import {
   ChangePasswordDto,
   DeleteAccountDto,
 } from '../auth/dto/accessAccount.dto';
+import {
+  lockCourses,
+  releaseUnregisteredProjects,
+} from '../projects/projects.release';
 import { AccountDto } from './dto/account.dto';
 import { UpdateAccountDto } from './dto/updateAccount.dto';
 
@@ -61,31 +66,29 @@ export class AccountService {
   }
 
   async update(userId: string, dto: UpdateAccountDto): Promise<AccountDto> {
-    const where = { userId: parseUserId(userId) };
+    const id = parseUserId(userId);
 
-    // Confere antes de escrever: `update` em registro inexistente lançaria
-    // P2025, que sairia como 500.
-    const exists = await this.prisma.professor.findUnique({
-      where,
-      select: { id: true },
+    return withActiveAccount(this.prisma, id, async (tx) => {
+      const { count } = await tx.professor.updateMany({
+        where: { userId: id },
+        data: {
+          name: dto.name?.trim(),
+          department: dto.department?.trim(),
+          phone: dto.phone?.trim(),
+          photo: dto.photo === undefined ? undefined : toStoredImage(dto.photo),
+          tutorialSeen: dto.tutorialSeen,
+        },
+      });
+      if (count === 0) {
+        throw new NotFoundException(PROFESSOR_NOT_FOUND);
+      }
+      return toAccountDto(
+        await tx.professor.findUniqueOrThrow({
+          where: { userId: id },
+          select: ACCOUNT_SELECT,
+        }),
+      );
     });
-    if (!exists) {
-      throw new NotFoundException(PROFESSOR_NOT_FOUND);
-    }
-
-    const professor = await this.prisma.professor.update({
-      where,
-      data: {
-        name: dto.name?.trim(),
-        department: dto.department?.trim(),
-        phone: dto.phone?.trim(),
-        photo: dto.photo === undefined ? undefined : toStoredImage(dto.photo),
-        tutorialSeen: dto.tutorialSeen,
-      },
-      select: ACCOUNT_SELECT,
-    });
-
-    return toAccountDto(professor);
   }
 
   async changePassword(userId: string, dto: ChangePasswordDto): Promise<void> {
@@ -114,10 +117,9 @@ export class AccountService {
     }
 
     const passwordHash = await bcrypt.hash(dto.next, SALT_ROUNDS);
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
-    });
+    await withActiveAccount(this.prisma, user.id, (tx) =>
+      tx.user.update({ where: { id: user.id }, data: { passwordHash } }),
+    );
   }
 
   async deleteAccount(userId: string, dto: DeleteAccountDto): Promise<void> {
@@ -127,7 +129,6 @@ export class AccountService {
       select: {
         id: true,
         userId: true,
-        name: true,
         user: { select: { email: true } },
       },
     });
@@ -144,9 +145,8 @@ export class AccountService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await withActiveAccount(this.prisma, professor.userId, async (tx) => {
       await this.deleteOwnRecords(tx, professor.id);
-      await this.eraseSignatures(tx, professor.name);
 
       const sharedRecords =
         (await tx.course.count({ where: { professorId: professor.id } })) +
@@ -170,11 +170,20 @@ export class AccountService {
     tx: Prisma.TransactionClient,
     professorId: number,
   ): Promise<void> {
+    const taught = await tx.course.findMany({
+      where: {
+        OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
+      },
+      select: { id: true },
+    });
+    const courseIds = taught.map((course) => course.id);
+    await lockCourses(tx, courseIds);
     await tx.courseProfessor.deleteMany({ where: { professorId } });
 
     // Inclui a turma cujo responsável já tinha saído e que perde aqui o último
     // co-docente: sem isso, a demanda ficaria presa num projeto sem ninguém.
     const abandonedCourse = {
+      id: { in: courseIds },
       coTeachers: { none: {} },
       OR: [
         { professorId },
@@ -182,14 +191,7 @@ export class AccountService {
       ],
     } satisfies Prisma.CourseWhereInput;
 
-    await tx.project.deleteMany({
-      where: {
-        course: abandonedCourse,
-        milestones: {
-          none: { step: EtapaProjeto.SIGAA, doneAt: { not: null } },
-        },
-      },
-    });
+    await releaseUnregisteredProjects(tx, { course: abandonedCourse });
     await tx.course.deleteMany({
       where: { ...abandonedCourse, projects: { none: {} } },
     });
@@ -203,26 +205,6 @@ export class AccountService {
     });
     await tx.demandInvitation.deleteMany({ where: { professorId } });
     await tx.demandWatcher.deleteMany({ where: { professorId } });
-  }
-
-  /**
-   * Triagem e indicação guardam o nome de quem assinou como texto, sem ligação
-   * com a conta: só dá para achar pelo nome completo.
-   */
-  private async eraseSignatures(
-    tx: Prisma.TransactionClient,
-    name: string,
-  ): Promise<void> {
-    const signatures = [name, `${name}, L.E.I.`];
-
-    await tx.demand.updateMany({
-      where: { reviewedBy: { in: signatures } },
-      data: { reviewedBy: DELETED_PROFESSOR_NAME },
-    });
-    await tx.demandInvitation.updateMany({
-      where: { fromName: { in: signatures } },
-      data: { fromName: DELETED_PROFESSOR_NAME },
-    });
   }
 
   private async anonymize(

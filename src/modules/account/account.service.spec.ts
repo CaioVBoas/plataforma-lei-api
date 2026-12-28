@@ -21,21 +21,24 @@ describe('AccountService', () => {
   const prisma = {
     professor: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
+      findUniqueOrThrow: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
+      updateMany: jest.fn<Promise<unknown>, [UpdateCall]>(),
     },
     user: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
       delete: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     },
-    course: { deleteMany: jest.fn(), count: jest.fn() },
+    course: { findMany: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
     courseProfessor: { deleteMany: jest.fn() },
     demand: { updateMany: jest.fn() },
-    demandInvitation: { deleteMany: jest.fn(), updateMany: jest.fn() },
+    demandInvitation: { deleteMany: jest.fn() },
     demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
-    project: { deleteMany: jest.fn() },
+    project: { findMany: jest.fn(), deleteMany: jest.fn() },
     projectMilestone: { updateMany: jest.fn() },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
 
@@ -53,6 +56,11 @@ describe('AccountService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ email: 'paola.accioly@ufpe.br' }]);
+    prisma.course.findMany.mockResolvedValue([]);
+    prisma.project.findMany.mockResolvedValue([]);
+    prisma.project.deleteMany.mockResolvedValue({ count: 0 });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -131,14 +139,14 @@ describe('AccountService', () => {
 
   describe('update', () => {
     beforeEach(() => {
-      prisma.professor.findUnique.mockResolvedValue({ id: 1 });
-      prisma.professor.update.mockResolvedValue(stored());
+      prisma.professor.updateMany.mockResolvedValue({ count: 1 });
+      prisma.professor.findUniqueOrThrow.mockResolvedValue(stored());
     });
 
     it('grava só os campos enviados', async () => {
       await service.update('4', { phone: ' (81) 90000-0000 ' });
 
-      const { where, data } = prisma.professor.update.mock.calls[0][0];
+      const { where, data } = prisma.professor.updateMany.mock.calls[0][0];
 
       expect(where).toEqual({ userId: 4 });
       expect(data).toMatchObject({ phone: '(81) 90000-0000' });
@@ -150,7 +158,7 @@ describe('AccountService', () => {
     it('grava a foto enviada como data URL', async () => {
       await service.update('4', { photo: 'data:image/jpeg;base64,AAAA' });
 
-      expect(prisma.professor.update.mock.calls[0][0].data.photo).toBe(
+      expect(prisma.professor.updateMany.mock.calls[0][0].data.photo).toBe(
         'data:image/jpeg;base64,AAAA',
       );
     });
@@ -158,27 +166,42 @@ describe('AccountService', () => {
     it('remove a foto quando chega texto vazio', async () => {
       await service.update('4', { photo: '' });
 
-      expect(prisma.professor.update.mock.calls[0][0].data.photo).toBeNull();
+      expect(
+        prisma.professor.updateMany.mock.calls[0][0].data.photo,
+      ).toBeNull();
     });
 
     it('marca o tutorial como visto', async () => {
-      prisma.professor.update.mockResolvedValue(stored({ tutorialSeen: true }));
+      prisma.professor.findUniqueOrThrow.mockResolvedValue(
+        stored({ tutorialSeen: true }),
+      );
 
       const account = await service.update('4', { tutorialSeen: true });
 
-      expect(prisma.professor.update.mock.calls[0][0].data.tutorialSeen).toBe(
-        true,
-      );
+      expect(
+        prisma.professor.updateMany.mock.calls[0][0].data.tutorialSeen,
+      ).toBe(true);
       expect(account.tutorialSeen).toBe(true);
     });
 
-    it('responde 404 sem tentar escrever quando o docente não existe', async () => {
-      prisma.professor.findUnique.mockResolvedValue(null);
+    it('responde 404 quando o usuário não tem perfil de docente', async () => {
+      prisma.professor.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(service.update('4', { phone: '1' })).rejects.toThrow(
         NotFoundException,
       );
-      expect(prisma.professor.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['apagada', []],
+      ['anonimizada', [{ email: 'b1f0@deleted.local' }]],
+    ])('não grava nada numa conta %s', async (_, rows) => {
+      prisma.$queryRaw.mockResolvedValue(rows);
+
+      await expect(service.update('4', { phone: '1' })).rejects.toThrow(
+        'Esta conta já foi excluída.',
+      );
+      expect(prisma.professor.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -215,7 +238,6 @@ describe('AccountService', () => {
     const typedEmail = 'paola.accioly@ufpe.br';
 
     beforeEach(() => {
-      prisma.$transaction.mockImplementation((callback) => callback(prisma));
       prisma.professor.findUnique.mockResolvedValue(
         stored({ id: 1, userId: 4 }),
       );
