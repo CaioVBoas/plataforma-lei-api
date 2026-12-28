@@ -117,13 +117,13 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `npm test` | Testes unitários (Jest); não precisam de banco |
 | `npm run test:watch` | Testes unitários em modo watch |
 | `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
 | `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
 | `npm run lint` | O mesmo, corrigindo o que for possível |
 | `npm run build` | Compila para `dist/` |
 | `npm run start:prod` | Executa o que foi compilado |
 
-O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
 ### Mudando o banco
 
@@ -195,9 +195,11 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 Tudo roda em uma transação, e o token antigo deixa de valer na hora.
 
 - **Docente:** foto, telefone, e-mail, senha e nome são apagados. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Se não sobra nada disso, o cadastro inteiro é apagado.
-- **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional, as demandas e as respostas ficam, assinadas como "Representante que saiu da plataforma".
+- **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As demandas sem projeto saem do cardápio e viram rascunho. As que têm projeto continuam com a turma e, se o docente desistir, também viram rascunho. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
 
-Textos livres (demanda, pergunta, resposta, plano) não são reescritos. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+Textos livres (demanda, pergunta, resposta, plano) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
+
+Escrita de dado pessoal passa por `withActiveAccount`, que recusa com `404` se a conta foi excluída durante o pedido. Quem apaga projeto usa `lockCourses` e `releaseUnregisteredProjects`. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ## Glossário do domínio
 
