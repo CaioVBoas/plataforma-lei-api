@@ -84,7 +84,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Enviar demanda para triagem',
     description:
-      'Exige `description`, `affectedPublic`, `expectedOutcome` e ao menos um item em `offers`. Por enquanto publica direto. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
+      'Exige `description`, `affectedPublic`, `expectedOutcome` e ao menos um item em `offers`. Por enquanto publica direto, refazendo título, frase, competências e restrições. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
   })
   @ApiResponse({ status: 201, description: 'Demanda enviada' })
   @ApiResponse({

@@ -19,6 +19,7 @@ import {
   isProjectOpen,
   byMostRecent,
 } from '../projects/projects.rules';
+import { CLARIFICATIONS } from './clarifications';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -93,6 +94,7 @@ export const DEMAND_INCLUDE = {
     },
   },
   references: true,
+  triageAnswers: CLARIFICATIONS,
   questions: {
     include: {
       teacher: true,
@@ -422,6 +424,7 @@ export class DemandsService {
       watching,
       references,
       questions,
+      clarifications: demand.triageAnswers ?? [],
     };
 
     if (invitation) {

@@ -278,6 +278,18 @@ describe('DemandsService', () => {
     ]);
   });
 
+  it('mostra ao docente as perguntas da triagem, na ordem', async () => {
+    const triageAnswers = [{ question: 'Quantas?', answer: 'Trinta.' }];
+    prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+    prisma.demand.findUnique.mockResolvedValue(
+      createMockDemand({ triageAnswers }),
+    );
+
+    const { demand } = await service.getDemand(1, '1');
+
+    expect(demand.clarifications).toEqual(triageAnswers);
+  });
+
   describe('demanda com vários projetos', () => {
     const open = { step: EtapaProjeto.ENCERRAMENTO, doneAt: null };
     const closed = {

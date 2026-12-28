@@ -552,30 +552,29 @@ describe('OrgDemandsService', () => {
       });
     });
 
-    it('publica com título, frase e reuniões preenchidos', async () => {
-      givenDemand();
+    it('refaz o que o formulário não mostra, mesmo em demanda antiga', async () => {
+      givenDemand({
+        title: 'Antiga',
+        problem: 'Frase antiga',
+        constraints: ['confidential'],
+        meetingCadence: 'Semanal',
+      });
 
       await service.submitForReview('10', { id: '100', draft: answers });
 
       expect(writes().at(-1)).toMatchObject({
         title: 'Os pacientes esperam meses. Ninguém avisa.',
         problem: 'Os pacientes esperam meses.',
+        constraints: [],
         meetingCadence: 'Quinzenal',
         stage: EtapaSubmissao.PUBLICADA,
         reviewNote: null,
         reviewKind: null,
       });
-    });
-
-    it('mantém o título e a frase que a demanda já tinha', async () => {
-      givenDemand({ title: 'Antiga', problem: 'Frase antiga' });
-
-      await service.submitForReview('10', { id: '100', draft: answers });
-
-      expect(writes().at(-1)).toMatchObject({
-        title: 'Antiga',
-        problem: 'Frase antiga',
+      expect(prismaMock.demandSkill.deleteMany).toHaveBeenCalledWith({
+        where: { demandId: 100 },
       });
+      expect(prismaMock.reference.deleteMany).not.toHaveBeenCalled();
     });
 
     it('diz quais perguntas faltam', async () => {
@@ -599,6 +598,16 @@ describe('OrgDemandsService', () => {
       expect(result.id).toBe('100');
       expect(prismaMock.demand.create).not.toHaveBeenCalled();
     });
+  });
+
+  it('mostra à organização as perguntas da triagem já respondidas', async () => {
+    const clarifications = [{ question: 'Quantas?', answer: 'Trinta.' }];
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    givenDemand({ triageAnswers: clarifications });
+
+    const detail = await service.getDemand('10', '100');
+
+    expect(detail).toMatchObject({ submission: { clarifications } });
   });
 
   describe('answerTriage', () => {

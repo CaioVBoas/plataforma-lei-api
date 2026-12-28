@@ -26,8 +26,10 @@ import {
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
+import { CLARIFICATIONS } from './clarifications';
 import { problemFromText, titleFromText } from './demandText';
 import { SaveDraftDto } from './dto/saveDraft.dto';
+import { ClarificationDto } from './types';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
 export type SubmissionStage = 'draft' | 'in-review' | 'needs-changes';
@@ -70,6 +72,7 @@ export interface DemandSubmission {
   meetingCadence: string;
   offers: string[];
   references: ReferenceData[];
+  clarifications: ClarificationDto[];
 }
 
 export interface OrgDemandSummary {
@@ -123,6 +126,7 @@ export interface DemandView {
   watching: boolean;
   references: ReferenceData[];
   questions: QuestionView[];
+  clarifications: ClarificationDto[];
 }
 
 export interface MilestoneView {
@@ -268,6 +272,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
+        triageAnswers: CLARIFICATIONS,
         projects: { include: { milestones: true } },
       },
     });
@@ -309,6 +314,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
+        triageAnswers: CLARIFICATIONS,
         projects: ORG_PROJECTS,
       },
     });
@@ -515,6 +521,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
+        triageAnswers: CLARIFICATIONS,
         projects: { include: { milestones: true } },
       },
     });
@@ -640,8 +647,10 @@ export class OrgDemandsService {
   }
 
   /**
-   * Enquanto não há triagem, quem envia publica direto, com título e frase
-   * tirados do próprio texto. É o ponto que o PLEI-88 substitui.
+   * Enquanto não há triagem, quem envia publica direto. Título, frase,
+   * competências e restrições são refeitos a cada envio, para não republicar o
+   * que a organização já não vê no formulário. É o ponto que o PLEI-88
+   * substitui.
    */
   private async publishWithoutTriage(
     tx: Prisma.TransactionClient,
@@ -664,12 +673,14 @@ export class OrgDemandsService {
     }
 
     const now = new Date();
+    await tx.demandSkill.deleteMany({ where: { demandId } });
     await tx.demand.update({
       where: { id: demandId },
       data: {
-        title: demand.title || titleFromText(demand.description),
-        problem: demand.problem || problemFromText(demand.description),
-        meetingCadence: demand.meetingCadence || partner.meetingCadence,
+        title: titleFromText(demand.description),
+        problem: problemFromText(demand.description),
+        constraints: [],
+        meetingCadence: partner.meetingCadence,
         stage: EtapaSubmissao.PUBLICADA,
         submittedAt: now,
         publishedAt: now,
@@ -691,6 +702,7 @@ export class OrgDemandsService {
       include: {
         skills: { include: { skill: true } },
         references: true,
+        triageAnswers: CLARIFICATIONS,
       },
     });
     return this.toDemandSubmission(demand, partner);
@@ -874,6 +886,7 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       references?: Reference[];
+      triageAnswers?: ClarificationDto[];
     },
     partner: Partner,
   ): DemandSubmission {
@@ -915,6 +928,7 @@ export class OrgDemandsService {
           url: r.url,
           description: r.description ?? '',
         })) ?? [],
+      clarifications: demand.triageAnswers ?? [],
     };
   }
 
@@ -923,6 +937,7 @@ export class OrgDemandsService {
       partner: Partner;
       skills?: { skill: Skill }[];
       references?: Reference[];
+      triageAnswers?: ClarificationDto[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
       projects: { milestones: ProjectMilestone[] }[];
     },
@@ -999,6 +1014,7 @@ export class OrgDemandsService {
             replies,
           };
         }) ?? [],
+      clarifications: demand.triageAnswers ?? [],
     };
   }
 
