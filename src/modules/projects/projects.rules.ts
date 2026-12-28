@@ -9,7 +9,9 @@ import { STEP_ORDER, toEtapa } from './projects.steps';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ProjectAction = 'accept' | 'refuse' | 'withdraw' | 'register';
+/** `leave`: quem pede está excluindo a conta. */
+export type ProjectAction =
+  'accept' | 'refuse' | 'withdraw' | 'leave' | 'register';
 
 interface Transition {
   from: EstagioProjeto[];
@@ -39,6 +41,17 @@ const TRANSITIONS: Record<
     },
     [ParteProjeto.ORGANIZACAO]: {
       from: [EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+  },
+  leave: {
+    [ParteProjeto.DOCENTE]: {
+      from: [EstagioProjeto.ENVIADA, EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+    // A turma já aceita continua com o docente.
+    [ParteProjeto.ORGANIZACAO]: {
+      from: [EstagioProjeto.ENVIADA],
       to: EstagioProjeto.DESISTIDA,
     },
   },
@@ -115,6 +128,7 @@ export function countsTowardLimit(project: ProjectProgress): boolean {
 /** O que `hasSeat` precisa saber da organização. */
 export const PARTNER_LOAD = {
   classLimit: true,
+  accountDeletedAt: true,
   demands: {
     select: {
       id: true,
@@ -125,6 +139,7 @@ export const PARTNER_LOAD = {
 
 export interface PartnerLoad {
   classLimit: number | null;
+  accountDeletedAt: Date | null;
   demands: { id: number; _count: { projects: number } }[];
 }
 
@@ -140,9 +155,11 @@ export function slotsLeft(partner: PartnerLoad): number | undefined {
 
 /**
  * Diz se a organização pode receber mais uma turma na demanda. O limite soma
- * todas as demandas dela; sem limite definido, vale uma turma por demanda.
+ * todas as demandas dela; sem limite definido, vale uma turma por demanda. Quem
+ * excluiu a conta não recebe mais ninguém, mesmo com lugar sobrando.
  */
 export function hasSeat(partner: PartnerLoad, demandId: number): boolean {
+  if (partner.accountDeletedAt) return false;
   const free = slotsLeft(partner);
   if (free !== undefined) return free > 0;
   const demand = partner.demands.find(({ id }) => id === demandId);

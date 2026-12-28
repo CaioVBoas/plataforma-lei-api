@@ -9,6 +9,7 @@ import {
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { Adoption, MilestoneStep } from './projects.steps';
+import { COUNTING_PROJECT } from './projects.rules';
 import { ProjectsService } from './projects.service';
 
 const ETAPAS = [
@@ -35,6 +36,7 @@ const baseDemand = {
   title: 'Painel das Feiras',
   level: NivelCurso.INTERMEDIARIO,
   stage: EtapaSubmissao.PUBLICADA,
+  partner: { accountDeletedAt: null as Date | null },
 };
 
 const baseCourse = {
@@ -61,6 +63,13 @@ const projectWith = (
   endReason: null,
   demandId: 10,
   course: baseCourse,
+  demand: {
+    id: 10,
+    title: 'Painel das Feiras',
+    partnerId: 5,
+    level: NivelCurso.INTERMEDIARIO,
+    partner: { accountDeletedAt: null as Date | null },
+  },
   milestones: ETAPAS.map((step, i) => ({
     id: i + 1,
     step,
@@ -79,6 +88,7 @@ const projectWith = (
 /** Organização sem limite definido, com `taken` turmas na demanda 10. */
 const load = (taken: number) => ({
   classLimit: null,
+  accountDeletedAt: null,
   demands: [{ id: 10, _count: { projects: taken } }],
 });
 
@@ -87,7 +97,7 @@ describe('ProjectsService', () => {
 
   const prisma = {
     professor: { findUnique: jest.fn() },
-    demand: { findUnique: jest.fn() },
+    demand: { findUnique: jest.fn(), updateMany: jest.fn() },
     partner: { findMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     course: { findFirst: jest.fn() },
@@ -112,7 +122,8 @@ describe('ProjectsService', () => {
         ? (arg as (tx: typeof prisma) => unknown)(prisma)
         : Promise.all(arg as unknown[]),
     );
-    prisma.professor.findUnique.mockResolvedValue({ id: 7 });
+    prisma.professor.findUnique.mockResolvedValue({ id: 7, userId: 1 });
+    prisma.$queryRaw.mockResolvedValue([{ email: 'paola@ufpe.br' }]);
 
     const module = await Test.createTestingModule({
       providers: [
@@ -172,17 +183,29 @@ describe('ProjectsService', () => {
       expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
-    it('trava a organização antes de ler qualquer coisa que decida', async () => {
+    it('trava conta, turma e organização, nesta ordem, antes de decidir', async () => {
       await service.propose('1', dto);
 
-      const [[sql, demandId]] = prisma.$queryRaw.mock.calls;
-      expect(sql.join('?')).toContain('FOR UPDATE OF p');
-      expect(demandId).toBe(10);
+      const locked = prisma.$queryRaw.mock.calls.map(
+        ([sql]) => /FROM "(\w+)"/.exec(sql.join('?'))?.[1],
+      );
+      expect(locked).toEqual(['users', 'courses', 'partners']);
+      expect(prisma.$queryRaw.mock.calls[2][1]).toBe(10);
       for (const read of [prisma.project.findMany, prisma.partner.findMany]) {
-        expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(prisma.$queryRaw.mock.invocationCallOrder[2]).toBeLessThan(
           read.mock.invocationCallOrder[0],
         );
       }
+    });
+
+    it('rejeita demanda de organização que excluiu a conta', async () => {
+      prisma.demand.findUnique.mockResolvedValue({
+        ...baseDemand,
+        partner: { accountDeletedAt: new Date() },
+      });
+
+      await expect(service.propose('1', dto)).rejects.toThrow(/saiu/);
+      expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -445,6 +468,27 @@ describe('ProjectsService', () => {
       },
     );
 
+    it('não devolve ao cardápio a demanda de quem excluiu a conta', async () => {
+      prisma.project.findFirst.mockResolvedValue(projectWith());
+      prisma.project.update.mockResolvedValue(projectWith([], 'DESISTIDA'));
+
+      await service.withdraw('1', 1);
+
+      expect(prisma.demand.updateMany).toHaveBeenCalledWith({
+        where: {
+          AND: [
+            { id: 10 },
+            {
+              stage: { not: 'RASCUNHO' },
+              partner: { accountDeletedAt: { not: null } },
+              projects: { none: COUNTING_PROJECT },
+            },
+          ],
+        },
+        data: { stage: 'RASCUNHO' },
+      });
+    });
+
     it('decide pelo que relê depois da trava', async () => {
       prisma.project.findFirst
         .mockResolvedValueOnce(projectWith([], 'EM_NEGOCIACAO'))
@@ -453,6 +497,22 @@ describe('ProjectsService', () => {
       await expect(service.withdraw('1', 1)).rejects.toThrow(/registrado/);
     });
   });
+
+  it.each(['ENVIADA', 'EM_NEGOCIACAO', 'DESISTIDA'] as const)(
+    'avisa que a organização saiu em %s, e só quando ela saiu',
+    async (stage) => {
+      const project = projectWith([], stage);
+      prisma.project.findFirst.mockResolvedValueOnce(project);
+      const active = await service.findOne('1', 1);
+      expect(active).not.toHaveProperty('organizationDeparted');
+      expect(active.demand).not.toHaveProperty('partner');
+
+      project.demand.partner.accountDeletedAt = new Date();
+      prisma.project.findFirst.mockResolvedValueOnce(project);
+      const departed = await service.findOne('1', 1);
+      expect(departed.organizationDeparted).toBe(true);
+    },
+  );
 
   describe('escopo do docente', () => {
     it('trata projeto de outro docente como inexistente', async () => {

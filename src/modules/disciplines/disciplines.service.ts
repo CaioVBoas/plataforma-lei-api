@@ -9,7 +9,10 @@ import {
   toCourseLevel,
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { lockCourses } from '../projects/projects.locks';
 import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
@@ -195,7 +198,7 @@ export class DisciplinesService {
     // Sem modelo de convite pendente no schema: só entra quem já é docente.
     const colleague = await this.prisma.professor.findFirst({
       where: { user: { email } },
-      select: { id: true },
+      select: { id: true, userId: true },
     });
     if (!colleague) {
       throw new NotFoundException(
@@ -216,9 +219,11 @@ export class DisciplinesService {
     }
 
     try {
-      await this.prisma.courseProfessor.create({
-        data: { courseId: id, professorId: colleague.id },
-      });
+      await withActiveAccount(this.prisma, colleague.userId, (tx) =>
+        tx.courseProfessor.create({
+          data: { courseId: id, professorId: colleague.id },
+        }),
+      );
     } catch (error) {
       // Dois convites simultâneos para o mesmo colega.
       if (this.isUniqueViolation(error)) {
@@ -238,15 +243,32 @@ export class DisciplinesService {
     await this.findAccessible(id, professorId);
 
     const email = normalizeEmail(rawEmail);
-    const { count } = await this.prisma.courseProfessor.deleteMany({
-      where: {
-        courseId: id,
-        professor: { user: { email } },
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // Dois co-docentes saindo juntos, ou o responsável excluindo a conta
+      // agora: sem a trava, cada um veria o outro ainda na turma.
+      await lockCourses(tx, [id]);
+      const { count } = await tx.courseProfessor.deleteMany({
+        where: {
+          courseId: id,
+          professor: { user: { email } },
+        },
+      });
+      if (count === 0) {
+        throw new NotFoundException('Este colega não está na disciplina.');
+      }
+      const leftWithoutTeacher = await tx.course.count({
+        where: {
+          id,
+          coTeachers: { none: {} },
+          professor: { user: { email: { endsWith: DELETED_EMAIL_DOMAIN } } },
+        },
+      });
+      if (leftWithoutTeacher > 0) {
+        throw new ConflictException(
+          'O docente responsável saiu da plataforma e este é o último da disciplina. Convide outro docente antes de removê-lo.',
+        );
+      }
     });
-    if (count === 0) {
-      throw new NotFoundException('Este colega não está na disciplina.');
-    }
 
     // Quem se removeu perde o acesso, então a releitura não filtra por docente.
     return this.toDto(await this.findById(id));

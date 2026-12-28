@@ -57,6 +57,7 @@ describe('OrgPortalService', () => {
     jest.resetAllMocks();
     prisma.partner.findUnique.mockResolvedValue({ id: 5 });
     prisma.project.update.mockResolvedValue(dbProject);
+    prisma.$queryRaw.mockResolvedValue([{ email: 'renata@hc.br' }]);
     prisma.$transaction.mockImplementation(
       (run: (tx: typeof prisma) => unknown) => run(prisma),
     );
@@ -80,6 +81,22 @@ describe('OrgPortalService', () => {
       email: 'paola@ufpe.br',
     });
     expect(result.milestones[0].step).toBe('midterm');
+  });
+
+  it('não mostra o e-mail de docente que excluiu a conta', async () => {
+    const { course } = dbProject;
+    const professor = {
+      ...course.professor,
+      user: { email: 'b1f0@deleted.local' },
+    };
+    prisma.project.findFirst.mockResolvedValue({
+      ...dbProject,
+      course: { ...course, professor },
+    });
+
+    const result = await service.findOne('2', 1);
+
+    expect(result.professor.email).toBe('');
   });
 
   it('nunca seleciona a anotação pedagógica das etapas', async () => {
@@ -140,12 +157,7 @@ describe('OrgPortalService', () => {
 
       const result = await service.refuse('2', 1);
 
-      expect(result.professor).toEqual({
-        name: 'Paola',
-        department: null,
-        phone: null,
-        email: null,
-      });
+      expect(result.professor).toStrictEqual({ name: 'Paola' });
     },
   );
 

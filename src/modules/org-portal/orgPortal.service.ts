@@ -1,7 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { toVisibleEmail } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
+import { lockOrganization } from '../projects/projects.locks';
 import {
   buildAcceptedProject,
   isLinked,
@@ -12,7 +16,6 @@ import { toAdoption, toStep } from '../projects/projects.steps';
 import {
   demandHasSeat,
   endingData,
-  lockOrganization,
   requireNextStage,
   requireOpenSemester,
 } from '../projects/projects.workflow';
@@ -84,9 +87,11 @@ function toOrgResponse(project: OrgProject) {
     course: courseInfo,
     professor: {
       name: professor.name,
-      department: linked ? professor.department : null,
-      phone: linked ? professor.phone : null,
-      email: linked ? professor.user.email : null,
+      ...(linked && {
+        department: professor.department,
+        phone: professor.phone,
+        email: toVisibleEmail(professor.user.email),
+      }),
     },
     coTeachers: linked
       ? (coTeachers ?? []).map((entry) => entry.professor.name)
@@ -180,16 +185,20 @@ export class OrgPortalService {
     ) => Prisma.ProjectUpdateInput | Promise<Prisma.ProjectUpdateInput>,
   ) {
     const partner = await this.getPartner(userId);
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const { demand } = await this.getOwnProject(tx, partner.id, id);
-      await lockOrganization(tx, demand.id);
-      const project = await this.getOwnProject(tx, partner.id, id);
-      return tx.project.update({
-        where: { id },
-        data: await change(tx, project),
-        select: orgProjectSelect,
-      });
-    });
+    const updated = await withActiveAccount(
+      this.prisma,
+      parseUserId(userId),
+      async (tx) => {
+        const { demand } = await this.getOwnProject(tx, partner.id, id);
+        await lockOrganization(tx, demand.id);
+        const project = await this.getOwnProject(tx, partner.id, id);
+        return tx.project.update({
+          where: { id },
+          data: await change(tx, project),
+          select: orgProjectSelect,
+        });
+      },
+    );
     return toOrgResponse(updated);
   }
 
