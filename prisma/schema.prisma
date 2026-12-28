@@ -156,6 +156,8 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
