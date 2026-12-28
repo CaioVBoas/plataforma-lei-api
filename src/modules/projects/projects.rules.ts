@@ -8,6 +8,10 @@ export const CLOSED_PROJECT = {
   },
 } satisfies Prisma.ProjectWhereInput;
 
+export const OPEN_PROJECT = {
+  NOT: CLOSED_PROJECT,
+} satisfies Prisma.ProjectWhereInput;
+
 interface ProjectProgress {
   milestones: { step: EtapaProjeto; doneAt: Date | null }[];
 }

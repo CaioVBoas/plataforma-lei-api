@@ -152,7 +152,6 @@ async function main() {
         semester: '2026.2',
         enrolledStudents: 35,
         teamSize: 5,
-        projectCapacity: 3,
         expectedLevel: NivelCurso.INTERMEDIARIO,
       },
     });

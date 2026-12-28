@@ -39,7 +39,6 @@ const baseCourse = {
   semester: '2026.2',
   enrolledStudents: 35,
   teamSize: 5,
-  projectCapacity: 3,
   expectedLevel: NivelCurso.INTERMEDIARIO,
 };
 
@@ -112,7 +111,6 @@ describe('ProjectsService', () => {
       prisma.demand.findUnique.mockResolvedValue(baseDemand);
       prisma.course.findFirst.mockResolvedValue(baseCourse);
       prisma.academicCalendar.findUnique.mockResolvedValue(calendar);
-      prisma.project.count.mockResolvedValue(0);
       prisma.project.create.mockImplementation(
         ({ data }: { data: { milestones: unknown } }) => ({
           ...projectWith(),
@@ -222,9 +220,13 @@ describe('ProjectsService', () => {
       },
     );
 
-    it('rejeita turma sem vagas livres', async () => {
-      prisma.project.count.mockResolvedValue(3);
-      await expect(service.adopt('1', dto)).rejects.toThrow(/vagas/);
+    it('não limita quantos projetos a turma tem', async () => {
+      await service.adopt('1', dto);
+      prisma.demand.findUnique.mockResolvedValue({ ...baseDemand, id: 11 });
+      await service.adopt('1', { ...dto, demandId: 11 });
+
+      expect(prisma.project.create).toHaveBeenCalledTimes(2);
+      expect(prisma.project.count).not.toHaveBeenCalled();
     });
 
     it('rejeita demanda acima do nível do curso', async () => {

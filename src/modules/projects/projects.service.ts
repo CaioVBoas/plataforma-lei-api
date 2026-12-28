@@ -105,20 +105,6 @@ export class ProjectsService {
       );
     }
 
-    const adopted = await tx.project.count({
-      where: {
-        courseId: course.id,
-        milestones: {
-          none: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
-        },
-      },
-    });
-    if (adopted >= course.projectCapacity) {
-      throw new BusinessRuleException(
-        'A turma não tem vagas livres para novos projetos.',
-      );
-    }
-
     const teams = dto.teams ?? 1;
     this.assertTeamsFitCourse(teams, course);
 
