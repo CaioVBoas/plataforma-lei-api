@@ -5,10 +5,16 @@ import {
 } from '@nestjs/common';
 import { EtapaProjeto, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import {
+  createDeletedEmail,
+  DELETED_EMAIL_DOMAIN,
+  DELETED_PROFESSOR_NAME,
+} from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import {
   ChangePasswordDto,
   DeleteAccountDto,
@@ -31,9 +37,15 @@ type AccountRecord = Prisma.ProfessorGetPayload<{
 
 const PROFESSOR_NOT_FOUND = 'Perfil de docente não encontrado.';
 
+/** Cargo padrão do schema. */
+const DEFAULT_ACADEMIC_ROLE = 'Docente';
+
 @Injectable()
 export class AccountService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authService: AuthService,
+  ) {}
 
   async get(userId: string): Promise<AccountDto> {
     const professor = await this.prisma.professor.findUnique({
@@ -115,17 +127,8 @@ export class AccountService {
       select: {
         id: true,
         userId: true,
+        name: true,
         user: { select: { email: true } },
-        courses: {
-          select: {
-            projects: {
-              select: {
-                id: true,
-                milestones: { select: { step: true, doneAt: true } },
-              },
-            },
-          },
-        },
       },
     });
 
@@ -141,37 +144,103 @@ export class AccountService {
       );
     }
 
-    const allProjects = professor.courses.flatMap((course) => course.projects);
-    const preSigaaProjects = allProjects.filter(
-      (project) =>
-        !project.milestones.some(
-          (milestone) =>
-            milestone.step === EtapaProjeto.SIGAA && milestone.doneAt !== null,
-        ),
-    );
-    const hasSigaaProjects = allProjects.length > preSigaaProjects.length;
-
     await this.prisma.$transaction(async (tx) => {
-      await tx.demandQuestion.updateMany({
-        where: { authorId: professor.userId },
-        data: { authorId: null },
-      });
+      await this.deleteOwnRecords(tx, professor.id);
+      await this.eraseSignatures(tx, professor.name);
 
-      for (const project of preSigaaProjects) {
-        await tx.project.delete({ where: { id: project.id } });
-      }
+      const sharedRecords =
+        (await tx.course.count({ where: { professorId: professor.id } })) +
+        (await tx.demandQuestion.count({ where: { teacherId: professor.id } }));
 
-      if (hasSigaaProjects) {
-        await tx.user.update({
-          where: { id: professor.userId },
-          data: {
-            email: `excluido+${professor.userId}+${Date.now()}@deleted.local`,
-            passwordHash: '',
-          },
-        });
+      if (sharedRecords > 0) {
+        await this.anonymize(tx, professor);
       } else {
         await tx.user.delete({ where: { id: professor.userId } });
       }
+    });
+
+    this.authService.discardCodes(professor.user.email);
+  }
+
+  /**
+   * Apaga o que só interessa a quem saiu. Turma com co-docente, projeto
+   * registrado no SIGAA e pergunta respondida também são de outra pessoa.
+   */
+  private async deleteOwnRecords(
+    tx: Prisma.TransactionClient,
+    professorId: number,
+  ): Promise<void> {
+    await tx.courseProfessor.deleteMany({ where: { professorId } });
+
+    // Inclui a turma cujo responsável já tinha saído e que perde aqui o último
+    // co-docente: sem isso, a demanda ficaria presa num projeto sem ninguém.
+    const abandonedCourse = {
+      coTeachers: { none: {} },
+      OR: [
+        { professorId },
+        { professor: { user: { email: { endsWith: DELETED_EMAIL_DOMAIN } } } },
+      ],
+    } satisfies Prisma.CourseWhereInput;
+
+    await tx.project.deleteMany({
+      where: {
+        course: abandonedCourse,
+        milestones: {
+          none: { step: EtapaProjeto.SIGAA, doneAt: { not: null } },
+        },
+      },
+    });
+    await tx.course.deleteMany({
+      where: { ...abandonedCourse, projects: { none: {} } },
+    });
+    // Sem co-docente, ninguém mais lê a anotação interna das etapas.
+    await tx.projectMilestone.updateMany({
+      where: { project: { course: abandonedCourse } },
+      data: { note: null },
+    });
+    await tx.demandQuestion.deleteMany({
+      where: { teacherId: professorId, answerText: null },
+    });
+    await tx.demandInvitation.deleteMany({ where: { professorId } });
+    await tx.demandWatcher.deleteMany({ where: { professorId } });
+  }
+
+  /**
+   * Triagem e indicação guardam o nome de quem assinou como texto, sem ligação
+   * com a conta: só dá para achar pelo nome completo.
+   */
+  private async eraseSignatures(
+    tx: Prisma.TransactionClient,
+    name: string,
+  ): Promise<void> {
+    const signatures = [name, `${name}, L.E.I.`];
+
+    await tx.demand.updateMany({
+      where: { reviewedBy: { in: signatures } },
+      data: { reviewedBy: DELETED_PROFESSOR_NAME },
+    });
+    await tx.demandInvitation.updateMany({
+      where: { fromName: { in: signatures } },
+      data: { fromName: DELETED_PROFESSOR_NAME },
+    });
+  }
+
+  private async anonymize(
+    tx: Prisma.TransactionClient,
+    professor: { id: number; userId: number },
+  ): Promise<void> {
+    await tx.professor.update({
+      where: { id: professor.id },
+      data: {
+        name: DELETED_PROFESSOR_NAME,
+        phone: null,
+        photo: null,
+        academicRole: DEFAULT_ACADEMIC_ROLE,
+      },
+    });
+    await tx.user.update({
+      where: { id: professor.userId },
+      data: { email: createDeletedEmail(), passwordHash: '' },
     });
   }
 }

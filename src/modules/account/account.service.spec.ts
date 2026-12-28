@@ -6,6 +6,7 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import { AccountService } from './account.service';
 
 describe('AccountService', () => {
@@ -24,21 +25,21 @@ describe('AccountService', () => {
     },
     user: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
-      update: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      update: jest.fn<Promise<unknown>, [UpdateCall]>(),
       delete: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     },
-    demand: {
-      updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
-      update: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
-    },
-    demandQuestion: {
-      updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
-    },
-    project: {
-      delete: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
-    },
+    course: { deleteMany: jest.fn(), count: jest.fn() },
+    courseProfessor: { deleteMany: jest.fn() },
+    demand: { updateMany: jest.fn() },
+    demandInvitation: { deleteMany: jest.fn(), updateMany: jest.fn() },
+    demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
+    demandWatcher: { deleteMany: jest.fn() },
+    project: { deleteMany: jest.fn() },
+    projectMilestone: { updateMany: jest.fn() },
     $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
+
+  const authService = { discardCodes: jest.fn() };
 
   const stored = (overrides: Record<string, unknown> = {}) => ({
     name: 'Paola Accioly',
@@ -54,7 +55,11 @@ describe('AccountService', () => {
     jest.clearAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [AccountService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        AccountService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: AuthService, useValue: authService },
+      ],
     }).compile();
 
     service = module.get<AccountService>(AccountService);
@@ -203,6 +208,61 @@ describe('AccountService', () => {
           confirm: 'senhaNova456',
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('deleteAccount', () => {
+    const typedEmail = 'paola.accioly@ufpe.br';
+
+    beforeEach(() => {
+      prisma.$transaction.mockImplementation((callback) => callback(prisma));
+      prisma.professor.findUnique.mockResolvedValue(
+        stored({ id: 1, userId: 4 }),
+      );
+      prisma.course.count.mockResolvedValue(0);
+      prisma.demandQuestion.count.mockResolvedValue(0);
+    });
+
+    it('apaga o usuário quando nada dele interessa a outra pessoa', async () => {
+      await service.deleteAccount('4', { typedEmail });
+
+      expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 4 } });
+      expect(prisma.professor.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['turma com projeto ou co-docente', prisma.course.count],
+      ['pergunta respondida', prisma.demandQuestion.count],
+    ])('anonimiza em vez de apagar quando sobra %s', async (_, count) => {
+      count.mockResolvedValue(1);
+
+      await service.deleteAccount('4', { typedEmail });
+
+      expect(prisma.user.delete).not.toHaveBeenCalled();
+      expect(prisma.professor.update.mock.calls[0][0].data).toEqual({
+        name: 'Docente que saiu da plataforma',
+        phone: null,
+        photo: null,
+        academicRole: 'Docente',
+      });
+      const { data } = prisma.user.update.mock.calls[0][0];
+      expect(data.passwordHash).toBe('');
+      expect(data.email).toMatch(/^[0-9a-f-]{36}@deleted\.local$/);
+    });
+
+    it('descarta os códigos de verificação do e-mail excluído', async () => {
+      await service.deleteAccount('4', { typedEmail });
+
+      expect(authService.discardCodes).toHaveBeenCalledWith(typedEmail);
+    });
+
+    it('não mexe em nada quando o e-mail digitado não confere', async () => {
+      await expect(
+        service.deleteAccount('4', { typedEmail: 'outra@ufpe.br' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(authService.discardCodes).not.toHaveBeenCalled();
     });
   });
 });
