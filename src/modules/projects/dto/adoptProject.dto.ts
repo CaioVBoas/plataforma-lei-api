@@ -4,7 +4,7 @@ import { IsInt, IsOptional, Min } from 'class-validator';
 export class AdoptProjectDto {
   @ApiProperty({
     example: 1,
-    description: 'ID da demanda reservada pelo docente',
+    description: 'ID da demanda publicada no cardápio',
   })
   @IsInt()
   demandId: number;

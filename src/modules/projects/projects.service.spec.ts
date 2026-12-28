@@ -1,6 +1,11 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { EtapaProjeto, NivelCurso } from '@prisma/client';
+import {
+  EtapaProjeto,
+  EtapaSubmissao,
+  NivelCurso,
+  Prisma,
+} from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { Adoption, MilestoneStep } from './projects.steps';
@@ -29,7 +34,7 @@ const baseDemand = {
   id: 10,
   title: 'Painel das Feiras',
   level: NivelCurso.INTERMEDIARIO,
-  reservedByProfessorId: 7,
+  stage: EtapaSubmissao.PUBLICADA,
   project: null,
 };
 
@@ -68,7 +73,8 @@ describe('ProjectsService', () => {
 
   const prisma = {
     professor: { findUnique: jest.fn() },
-    demand: { findUnique: jest.fn(), update: jest.fn() },
+    demand: { findUnique: jest.fn() },
+    demandWatcher: { deleteMany: jest.fn() },
     course: { findFirst: jest.fn() },
     academicCalendar: { findUnique: jest.fn() },
     project: {
@@ -139,15 +145,46 @@ describe('ProjectsService', () => {
       expect(data.workloads.create.length).toBeGreaterThan(0);
     });
 
-    it('rejeita demanda reservada por outro docente', async () => {
+    it('leva a demanda publicada sem exigir nada além das regras da turma', async () => {
+      await service.adopt('1', dto);
+
+      expect(prisma.project.create).toHaveBeenCalledTimes(1);
+      expect(prisma.demandWatcher.deleteMany).toHaveBeenCalledWith({
+        where: { demandId: 10, professorId: 7 },
+      });
+    });
+
+    it('trata demanda não publicada como inexistente', async () => {
       prisma.demand.findUnique.mockResolvedValue({
         ...baseDemand,
-        reservedByProfessorId: 99,
+        stage: EtapaSubmissao.RASCUNHO,
       });
       await expect(service.adopt('1', dto)).rejects.toBeInstanceOf(
-        BusinessRuleException,
+        NotFoundException,
       );
       expect(prisma.project.create).not.toHaveBeenCalled();
+    });
+
+    it('na corrida entre dois docentes, devolve erro de regra ao segundo', async () => {
+      prisma.project.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('unique', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+
+      await expect(service.adopt('1', dto)).rejects.toThrow(
+        new BusinessRuleException(
+          'Outro docente acabou de levar esta demanda para uma disciplina.',
+        ),
+      );
+    });
+
+    it('não disfarça outras falhas de escrita', async () => {
+      const failure = new Error('conexão perdida');
+      prisma.project.create.mockRejectedValue(failure);
+
+      await expect(service.adopt('1', dto)).rejects.toBe(failure);
     });
 
     it('rejeita demanda já adotada', async () => {
@@ -299,14 +336,10 @@ describe('ProjectsService', () => {
   });
 
   describe('withdraw', () => {
-    it('remove o projeto e devolve a demanda ao cardápio', async () => {
+    it('remove o projeto, o que devolve a demanda ao cardápio', async () => {
       prisma.project.findFirst.mockResolvedValue(projectWith());
       await service.withdraw('1', 1);
       expect(prisma.project.delete).toHaveBeenCalledWith({ where: { id: 1 } });
-      expect(prisma.demand.update).toHaveBeenCalledWith({
-        where: { id: 10 },
-        data: { reservedByProfessorId: null, reservationDeadline: null },
-      });
     });
 
     it('rejeita a desistência após o SIGAA', async () => {
