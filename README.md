@@ -105,7 +105,7 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `EXPOSE_DEMO_CODE` | `true` devolve o código de verificação na resposta, para testar sem e-mail | Não. Ignorada com `APP_ENV=production` | `true` no `.env.example`; `false` no compose local |
 | `AI_PROVIDER` | Provedor de IA: `gemini` ou `fake` (simulado, sem rede) | Não: vazia, a API sobe e a IA fica indisponível. `fake` é recusado com `APP_ENV=production` | vazia |
 | `GEMINI_API_KEY` | Chave do Google AI Studio | Com `AI_PROVIDER=gemini` | nenhum |
-| `AI_MODEL` | Modelo do provedor | Não | `gemini-flash-lite-latest` |
+| `AI_MODEL` | Modelo do provedor | Não. Prefira uma versão fixa: um apelido `-latest` troca de modelo sozinho | `gemini-3.5-flash-lite` |
 | `AI_BASE_URL` | Endereço da API do provedor | Não | o oficial do Gemini (`.../v1beta`) |
 | `AI_TIMEOUT_MS` | Prazo de cada tentativa, em milissegundos | Não | `30000` |
 | `AI_PRICE_INPUT_PER_MTOK` / `AI_PRICE_OUTPUT_PER_MTOK` | Preço em dólares por milhão de tokens, para calcular o custo registrado | Não. Sem as duas, o custo fica nulo | sem valor |

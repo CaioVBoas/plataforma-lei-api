@@ -7,7 +7,8 @@ import {
   AiStopReason,
 } from '../aiProvider';
 
-export const GEMINI_DEFAULT_MODEL = 'gemini-flash-lite-latest';
+/** Versão fixa: um apelido `-latest` mudaria o comportamento da IA sozinho. */
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_DEFAULT_BASE_URL =
   'https://generativelanguage.googleapis.com/v1beta';
 

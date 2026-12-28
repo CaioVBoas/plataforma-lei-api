@@ -28,7 +28,7 @@ describe('createAiRuntime', () => {
   it('usa o modelo padrão do Gemini e aceita outro por configuração', () => {
     expect(runtime(GEMINI).provider).toMatchObject({
       name: 'gemini',
-      model: 'gemini-flash-lite-latest',
+      model: 'gemini-3.5-flash-lite',
     });
     expect(runtime({ ...GEMINI, AI_MODEL: 'outro' }).provider?.model).toBe(
       'outro',
