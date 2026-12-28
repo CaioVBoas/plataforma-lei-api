@@ -83,7 +83,7 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 > docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
 > ```
 >
-> Depois, como docente, reserve (`POST /demands/1/reserve`) e adote com `{"demandId":1,"courseId":1}`.
+> Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
 
 ## Variáveis de ambiente
 
@@ -179,7 +179,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
 | `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
 | `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
-| `demands` | `/demands` | Cardápio, reserva, aviso de liberação e perguntas | `PROFESSOR` |
+| `demands` | `/demands` | Cardápio, aviso de liberação e perguntas | `PROFESSOR` |
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
 | `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
@@ -196,10 +196,10 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas que ainda não viraram projeto, inclusive as reservadas | `GET /demands/menu` |
+| **Cardápio** | Demandas publicadas que ainda não viraram projeto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Reserva** | Separa uma demanda para um docente por 7 dias, com até 2 reservas ativas por docente | `demands.service.ts` |
-| **Projeto** | Demanda reservada que o docente adotou em uma disciplina. Cada demanda gera no máximo um projeto | `Project` |
+| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Cada demanda gera no máximo um projeto; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA devolve a demanda ao cardápio | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
