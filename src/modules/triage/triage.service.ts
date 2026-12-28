@@ -1,0 +1,180 @@
+import { Injectable } from '@nestjs/common';
+import { AiService } from '../ai/ai.service';
+import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
+import { CourseCatalogService } from '../courseCatalog/courseCatalog.service';
+import { earliestPeriods } from './courseLevels';
+import { CheckContext, CheckedDecision, checkDecision } from './decisionCheck';
+import { numberPassages } from './passages';
+import { maskContactData, maskPeople } from './personalData';
+import { decisionPrompt, promptVersion, searchPrompt } from './triage.prompt';
+import {
+  askingDecisionSchema,
+  DecisionOutput,
+  finalDecisionSchema,
+  searchSchema,
+} from './triage.schemas';
+import {
+  PersonalDataKind,
+  TriageDecision,
+  TriageRequest,
+  TriageResult,
+} from './triage.types';
+
+/** Depois disso, a demanda é publicada com a lacuna escrita nos riscos. */
+export const MAX_QUESTION_ROUNDS = 2;
+
+/**
+ * O que fazer quando o texto identifica alguém: `RETURN` devolve para a
+ * organização retirar; `FLAG` só sinaliza. O PO ainda vai decidir.
+ */
+export const PERSONAL_DATA_POLICY = 'RETURN' as 'RETURN' | 'FLAG';
+
+const PERSONAL_DATA_NAMES: Record<PersonalDataKind, string> = {
+  NOME: 'nome completo',
+  DOCUMENTO: 'número de documento',
+  TELEFONE: 'telefone',
+  EMAIL: 'e-mail',
+  ENDERECO: 'endereço',
+  SAUDE: 'informação de saúde',
+};
+
+@Injectable()
+export class TriageService {
+  constructor(
+    private readonly ai: AiService,
+    private readonly courseCatalog: CourseCatalogService,
+  ) {}
+
+  /** Só avalia: não lê nem grava a demanda. */
+  async triage(request: TriageRequest): Promise<TriageResult> {
+    const catalog = await this.courseCatalog.list();
+    const version = promptVersion(catalog);
+    const { found: contacts, ...sent } = maskContactData(request);
+
+    const search = await this.ai.run({
+      kind: 'TRIAGEM',
+      demandId: request.demandId,
+      prompt: { version: `${version}/busca`, system: searchPrompt(catalog) },
+      input: { ...sent },
+      schema: searchSchema.refine(
+        ({ candidates }) =>
+          !candidates.length || pickCourses(catalog, candidates).length > 0,
+        'nenhuma key existe no catálogo',
+      ),
+    });
+    if (!search.ok) return { ...search, step: 'BUSCA' };
+
+    const candidates = pickCourses(catalog, search.data.candidates);
+    const { found: people, ...anonymous } = maskPeople(
+      sent,
+      search.data.people,
+    );
+    const { passages, prompt } = numberPassages(candidates);
+    const context: CheckContext = {
+      candidates: new Map(candidates.map((course) => [course.key, course])),
+      passages,
+      periods: earliestPeriods(catalog),
+    };
+    const canAsk = request.round < MAX_QUESTION_ROUNDS;
+    const decision = await this.ai.run({
+      kind: 'TRIAGEM',
+      demandId: request.demandId,
+      prompt: {
+        version: `${version}/decisao`,
+        system: decisionPrompt(prompt),
+      },
+      input: {
+        candidates: [...context.candidates.keys()],
+        canAsk,
+        ...anonymous,
+      },
+      schema: (canAsk
+        ? askingDecisionSchema
+        : (finalDecisionSchema as unknown as typeof askingDecisionSchema)
+      ).superRefine((output, issues) => {
+        for (const message of checkDecision(output, context).problems) {
+          issues.addIssue({ code: 'custom', message });
+        }
+      }),
+    });
+    if (!decision.ok) return { ...decision, step: 'DECISAO' };
+
+    return {
+      ok: true,
+      triage: toTriage(decision.data, checkDecision(decision.data, context), {
+        canAsk,
+        personalData: [...contacts, ...people],
+        promptVersion: version,
+        runIds: [search.runId, decision.runId],
+      }),
+    };
+  }
+}
+
+function pickCourses(catalog: CatalogCourse[], keys: string[]) {
+  const byKey = new Map(catalog.map((course) => [course.key, course]));
+  return [...new Set(keys)].flatMap((key) => byKey.get(key) ?? []);
+}
+
+function toTriage(
+  output: DecisionOutput,
+  checked: CheckedDecision,
+  run: {
+    canAsk: boolean;
+    personalData: PersonalDataKind[];
+    promptVersion: string;
+    runIds: number[];
+  },
+): TriageDecision {
+  const analysis = {
+    reason: output.reason,
+    risks:
+      !run.canAsk && output.gap
+        ? [`Ficou sem resposta: ${output.gap}`, ...output.risks]
+        : output.risks,
+    constraints: output.constraints,
+    sensitive: output.sensitive,
+    personalData: run.personalData,
+    promptVersion: run.promptVersion,
+    runIds: run.runIds,
+    discarded: checked.discarded,
+  };
+
+  if (output.decision === 'BARRAR') {
+    return {
+      ...analysis,
+      decision: 'BARRAR',
+      blockKind: output.blockKind!,
+    };
+  }
+  if (run.personalData.length && PERSONAL_DATA_POLICY === 'RETURN') {
+    return {
+      ...analysis,
+      decision: 'BARRAR',
+      blockKind: 'DADO_PESSOAL',
+      reason: personalDataReason(run.personalData),
+    };
+  }
+  if (output.decision === 'PERGUNTAR') {
+    return { ...analysis, decision: 'PERGUNTAR', question: output.question! };
+  }
+  return {
+    ...analysis,
+    decision: 'PUBLICAR',
+    project: {
+      title: output.title!,
+      headline: output.headline!,
+      skills: checked.skills,
+      level: checked.level!,
+      scopeFit: output.scopeFit!,
+      scopeCut:
+        output.scopeFit === 'APERTADO_EXIGE_RECORTE' ? output.scopeCut : null,
+      courses: checked.courses,
+    },
+  };
+}
+
+function personalDataReason(kinds: PersonalDataKind[]): string {
+  const names = kinds.map((kind) => PERSONAL_DATA_NAMES[kind]);
+  return `O texto traz dados que identificam pessoas (${names.join(', ')}). Retire esses dados e envie de novo. O problema pode ser contado sem dizer de quem se trata.`;
+}
