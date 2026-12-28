@@ -34,13 +34,32 @@ export class ProjectsService {
 
     const demand = await this.prisma.demand.findUnique({
       where: { id: dto.demandId },
-      include: { project: { select: { id: true } } },
+      include: {
+        project: {
+          select: {
+            course: {
+              select: {
+                professorId: true,
+                coTeachers: { select: { professorId: true } },
+              },
+            },
+          },
+        },
+      },
     });
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
     if (demand.project) {
-      throw new BusinessRuleException('Esta demanda já foi adotada.');
+      const { course } = demand.project;
+      const isMine =
+        course.professorId === professor.id ||
+        course.coTeachers.some((ct) => ct.professorId === professor.id);
+      throw new BusinessRuleException(
+        isMine
+          ? 'Você já levou esta demanda para uma disciplina.'
+          : 'Outro docente já levou esta demanda para uma disciplina.',
+      );
     }
 
     const course = await this.prisma.course.findFirst({

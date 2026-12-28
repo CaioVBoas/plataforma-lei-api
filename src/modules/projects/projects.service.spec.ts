@@ -187,15 +187,31 @@ describe('ProjectsService', () => {
       await expect(service.adopt('1', dto)).rejects.toBe(failure);
     });
 
-    it('rejeita demanda já adotada', async () => {
-      prisma.demand.findUnique.mockResolvedValue({
-        ...baseDemand,
-        project: { id: 1 },
-      });
-      await expect(service.adopt('1', dto)).rejects.toBeInstanceOf(
-        BusinessRuleException,
-      );
-    });
+    it.each([
+      ['responsável pela disciplina', 7, [], 'Você'],
+      ['co-docente da disciplina', 99, [7], 'Você'],
+      ['de fora da disciplina', 99, [], 'Outro docente'],
+    ])(
+      'rejeita demanda já levada, para docente %s',
+      async (_, professorId, coTeacherIds: number[], subject) => {
+        prisma.demand.findUnique.mockResolvedValue({
+          ...baseDemand,
+          project: {
+            course: {
+              professorId,
+              coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
+            },
+          },
+        });
+
+        await expect(service.adopt('1', dto)).rejects.toThrow(
+          new BusinessRuleException(
+            `${subject} já levou esta demanda para uma disciplina.`,
+          ),
+        );
+        expect(prisma.project.create).not.toHaveBeenCalled();
+      },
+    );
 
     it('rejeita turma sem vagas livres', async () => {
       prisma.project.count.mockResolvedValue(3);
