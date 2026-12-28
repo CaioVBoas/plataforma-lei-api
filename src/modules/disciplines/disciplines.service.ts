@@ -9,7 +9,9 @@ import {
   toCourseLevel,
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
+import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { lockCourses } from '../projects/projects.release';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 import { UpdateDisciplineDto } from './dto/updateDiscipline.dto';
@@ -257,15 +259,34 @@ export class DisciplinesService {
     await this.findAccessible(id, professorId);
 
     const email = normalizeEmail(rawEmail);
-    const { count } = await this.prisma.courseProfessor.deleteMany({
-      where: {
-        courseId: id,
-        professor: { user: { email: { equals: email, mode: 'insensitive' } } },
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // Dois co-docentes saindo juntos, ou o responsável excluindo a conta
+      // agora: sem a trava, cada um veria o outro ainda na turma.
+      await lockCourses(tx, [id]);
+      const { count } = await tx.courseProfessor.deleteMany({
+        where: {
+          courseId: id,
+          professor: {
+            user: { email: { equals: email, mode: 'insensitive' } },
+          },
+        },
+      });
+      if (count === 0) {
+        throw new NotFoundException('Este colega não está na disciplina.');
+      }
+      const leftWithoutTeacher = await tx.course.count({
+        where: {
+          id,
+          coTeachers: { none: {} },
+          professor: { user: { email: { endsWith: DELETED_EMAIL_DOMAIN } } },
+        },
+      });
+      if (leftWithoutTeacher > 0) {
+        throw new ConflictException(
+          'O docente responsável saiu da plataforma e este é o último da disciplina. Convide outro docente antes de removê-lo.',
+        );
+      }
     });
-    if (count === 0) {
-      throw new NotFoundException('Este colega não está na disciplina.');
-    }
 
     // Quem se removeu perde o acesso, então a releitura não filtra por docente.
     return this.toDto(await this.findById(id));

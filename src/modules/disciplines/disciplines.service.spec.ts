@@ -19,7 +19,9 @@ describe('DisciplinesService', () => {
 
   const tx = {
     skill: { upsert: fn() },
-    course: { create: fn(), update: fn() },
+    course: { create: fn(), update: fn(), count: fn() },
+    courseProfessor: { deleteMany: fn() },
+    $queryRaw: fn(),
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
   const prisma = {
@@ -27,7 +29,7 @@ describe('DisciplinesService', () => {
     course: { findFirst: fn(), findMany: fn(), findUnique: fn(), delete: fn() },
     academicCalendar: { findFirst: fn() },
     project: { count: fn() },
-    courseProfessor: { count: fn(), create: fn(), deleteMany: fn() },
+    courseProfessor: { count: fn(), create: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
   };
 
@@ -340,21 +342,30 @@ describe('DisciplinesService', () => {
 
   describe('removeCoTeacher', () => {
     it('normaliza o e-mail e devolve a disciplina atualizada', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course({ coTeachers: [] }));
 
       const dto = await service.removeCoTeacher('7', 10, ' C@CIN.UFPE.BR ');
 
       expect(
-        prisma.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
+        tx.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
       ).toEqual({
         user: { email: { equals: 'c@cin.ufpe.br', mode: 'insensitive' } },
       });
       expect(dto.coTeachers).toEqual([]);
     });
 
+    it('recusa remover o último co-docente quando o responsável já saiu', async () => {
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(1);
+      await expect(
+        service.removeCoTeacher('7', 10, 'c@cin.ufpe.br'),
+      ).rejects.toThrow(/Convide outro docente/);
+    });
+
     it('responde 404 quando o colega não está vinculado', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
       await expect(
         service.removeCoTeacher('7', 10, 'x@ufpe.br'),
       ).rejects.toBeInstanceOf(NotFoundException);
