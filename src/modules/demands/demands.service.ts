@@ -12,6 +12,7 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CLOSED_PROJECT } from '../projects/projects.rules';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -63,6 +64,7 @@ export const DEMAND_INCLUDE = {
   partner: {
     include: {
       demands: {
+        where: { project: CLOSED_PROJECT },
         include: {
           project: {
             include: {
@@ -183,12 +185,9 @@ export class DemandsService {
       currentProfessor &&
       this.teaches(demand.project.course, currentProfessor.id),
     );
-    // O detalhe abre para o "Avise-me", mas sem revelar o projeto alheio.
-    const hiddenDemandId = demand.project && !isMine ? demand.id : undefined;
-
     return {
       demand: this.mapDemand(demand, currentProfessor),
-      organization: this.mapOrganization(demand.partner, hiddenDemandId),
+      organization: this.mapOrganization(demand.partner),
       ...(isMine ? { projectId: String(demand.project?.id) } : {}),
     };
   }
@@ -219,13 +218,17 @@ export class DemandsService {
 
     // Desmarcar vale em qualquer situação, para o aviso não ficar preso.
     if (existing) {
-      await this.prisma.demandWatcher.delete({ where: key });
+      await this.prisma.demandWatcher.deleteMany({
+        where: { demandId: demand.id, professorId: professor.id },
+      });
     } else if (
       demand.project &&
       !this.teaches(demand.project.course, professor.id)
     ) {
-      await this.prisma.demandWatcher.create({
-        data: { demandId: demand.id, professorId: professor.id },
+      // Num clique duplo, a segunda marcação não pode virar erro.
+      await this.prisma.demandWatcher.createMany({
+        data: [{ demandId: demand.id, professorId: professor.id }],
+        skipDuplicates: true,
       });
     } else {
       throw new BadRequestException(
@@ -407,14 +410,11 @@ export class DemandsService {
     return mapped;
   }
 
-  mapOrganization(
-    partner: DemandWithRelations['partner'],
-    hiddenDemandId?: number,
-  ): OrganizationDto {
+  mapOrganization(partner: DemandWithRelations['partner']): OrganizationDto {
     const history: OrganizationHistoryEntryDto[] = [];
     if (partner.demands) {
       for (const d of partner.demands) {
-        if (d.id !== hiddenDemandId && d.project && d.project.course) {
+        if (d.project && d.project.course) {
           history.push({
             title: d.project.title,
             semester: d.project.course.semester,

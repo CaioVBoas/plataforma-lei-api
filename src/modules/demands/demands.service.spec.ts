@@ -11,6 +11,7 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CLOSED_PROJECT } from '../projects/projects.rules';
 import { DemandsService } from './demands.service';
 
 describe('DemandsService', () => {
@@ -103,8 +104,7 @@ describe('DemandsService', () => {
     },
     demandWatcher: {
       findUnique: jest.fn(),
-      create: jest.fn(),
-      delete: jest.fn(),
+      createMany: jest.fn(),
       deleteMany: jest.fn(),
     },
     demandQuestion: {
@@ -241,29 +241,10 @@ describe('DemandsService', () => {
       expect(result.demand.status).toBe('in-project');
     });
 
-    it('deve abrir demanda em projeto de outro docente sem revelar o projeto', async () => {
+    it('deve abrir demanda em projeto de outro docente sem projectId', async () => {
       prisma.professor.findUnique.mockResolvedValue(mockProfessor);
-      const historyEntry = (id: number, title: string) => ({
-        id,
-        project: {
-          title,
-          course: {
-            semester: '2026.2',
-            name: 'Projeto de Software',
-            professor: mockOtherProfessor,
-          },
-        },
-      });
       prisma.demand.findUnique.mockResolvedValue(
         createMockDemand({
-          id: 1,
-          partner: {
-            ...mockPartner,
-            demands: [
-              historyEntry(1, 'Projeto alheio em andamento'),
-              historyEntry(2, 'Outro projeto da organização'),
-            ],
-          },
           watchers: [{ demandId: 1, professorId: mockProfessor.id }],
           project: {
             id: 99,
@@ -277,9 +258,23 @@ describe('DemandsService', () => {
       expect(result).not.toHaveProperty('projectId');
       expect(result.demand.status).toBe('in-project');
       expect(result.demand.watching).toBe(true);
-      expect(result.organization.history.map((h) => h.title)).toEqual([
-        'Outro projeto da organização',
-      ]);
+    });
+
+    it('deve buscar no histórico só demandas com projeto encerrado, inclusive as irmãs', async () => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+      prisma.demand.findUnique.mockResolvedValue(createMockDemand());
+
+      await service.getDemand(1, '1');
+
+      type FindArgs = {
+        include: { partner: { include: { demands: { where: unknown } } } };
+      };
+      const [[{ include }]] = prisma.demand.findUnique.mock.calls as [
+        [FindArgs],
+      ];
+      expect(include.partner.include.demands.where).toEqual({
+        project: CLOSED_PROJECT,
+      });
     });
 
     it('deve responder 404 para demanda não publicada', async () => {
@@ -336,8 +331,9 @@ describe('DemandsService', () => {
 
       const result = await service.toggleWatch(1, '1');
 
-      expect(prisma.demandWatcher.create).toHaveBeenCalledWith({
-        data: { demandId: 1, professorId: mockProfessor.id },
+      expect(prisma.demandWatcher.createMany).toHaveBeenCalledWith({
+        data: [{ demandId: 1, professorId: mockProfessor.id }],
+        skipDuplicates: true,
       });
       expect(result.watching).toBe(true);
       expect(result.status).toBe('in-project');
@@ -354,13 +350,8 @@ describe('DemandsService', () => {
 
       const result = await service.toggleWatch(1, '1');
 
-      expect(prisma.demandWatcher.delete).toHaveBeenCalledWith({
-        where: {
-          demandId_professorId: {
-            demandId: 1,
-            professorId: mockProfessor.id,
-          },
-        },
+      expect(prisma.demandWatcher.deleteMany).toHaveBeenCalledWith({
+        where: { demandId: 1, professorId: mockProfessor.id },
       });
       expect(result.watching).toBe(false);
     });
@@ -385,15 +376,10 @@ describe('DemandsService', () => {
 
       const result = await service.toggleWatch(1, '1');
 
-      expect(prisma.demandWatcher.delete).toHaveBeenCalledWith({
-        where: {
-          demandId_professorId: {
-            demandId: 1,
-            professorId: mockProfessor.id,
-          },
-        },
+      expect(prisma.demandWatcher.deleteMany).toHaveBeenCalledWith({
+        where: { demandId: 1, professorId: mockProfessor.id },
       });
-      expect(prisma.demandWatcher.create).not.toHaveBeenCalled();
+      expect(prisma.demandWatcher.createMany).not.toHaveBeenCalled();
       expect(result.watching).toBe(false);
     });
 
@@ -409,7 +395,7 @@ describe('DemandsService', () => {
       prisma.demand.findUnique.mockResolvedValue(createMockDemand({ project }));
 
       await expect(service.toggleWatch(1, '1')).rejects.toThrow(refusal);
-      expect(prisma.demandWatcher.create).not.toHaveBeenCalled();
+      expect(prisma.demandWatcher.createMany).not.toHaveBeenCalled();
     });
   });
 
