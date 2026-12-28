@@ -209,6 +209,25 @@ describe('OrgDemandsService', () => {
     });
   });
 
+  it('pede as etapas dos projetos na ordem em que foram criadas', async () => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    prismaMock.demand.findMany.mockResolvedValue([]);
+
+    await service.listDemands('10');
+
+    expect(prismaMock.demand.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          projects: expect.objectContaining({
+            include: expect.objectContaining({
+              milestones: { orderBy: { id: 'asc' } },
+            }) as Record<string, unknown>,
+          }) as Record<string, unknown>,
+        }) as Record<string, unknown>,
+      }),
+    );
+  });
+
   describe('listQuestionDemands', () => {
     it('deve listar demandas com perguntas ordenando as não respondidas primeiro', async () => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);

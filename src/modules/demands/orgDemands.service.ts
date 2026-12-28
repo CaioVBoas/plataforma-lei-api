@@ -156,7 +156,7 @@ export type OrgDemandDetail =
 /** Projetos da demanda como a organização os vê, do mais recente ao mais antigo. */
 const ORG_PROJECTS = {
   include: {
-    milestones: true,
+    milestones: { orderBy: { id: 'asc' as const } },
     course: { include: { professor: true } },
   },
   orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],

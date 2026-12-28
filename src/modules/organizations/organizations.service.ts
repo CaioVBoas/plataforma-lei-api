@@ -2,7 +2,11 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { EtapaSubmissao, Prisma } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
-import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
+import {
+  byMostRecent,
+  isDemandAvailable,
+  isProjectOpen,
+} from '../projects/projects.rules';
 import {
   OrganizationDetailDto,
   OrganizationDto,
@@ -35,6 +39,8 @@ const PUBLIC_SELECT = {
       stage: true,
       projects: {
         select: {
+          id: true,
+          createdAt: true,
           milestones: PROGRESS_SELECT,
           title: true,
           outcomeSummary: true,
@@ -176,6 +182,7 @@ export class OrganizationsService {
       history: partner.demands
         .flatMap((demand) => demand.projects)
         .filter((project) => !isProjectOpen(project))
+        .sort(byMostRecent)
         .map((project) => ({
           title: project.title,
           semester: project.course.semester,

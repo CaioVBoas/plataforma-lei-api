@@ -16,6 +16,7 @@ import {
   CLOSED_PROJECT,
   isDemandAvailable,
   isProjectOpen,
+  byMostRecent,
 } from '../projects/projects.rules';
 import {
   CourseLevelDto,
@@ -334,7 +335,11 @@ export class DemandsService {
     );
 
     let invitation: DemandInvitationDto | undefined = undefined;
-    if (currentProfessor && demand.invitations) {
+    const alreadyTaken = Boolean(
+      currentProfessor &&
+      demand.projects.some((p) => this.teaches(p.course, currentProfessor.id)),
+    );
+    if (currentProfessor && demand.invitations && !alreadyTaken) {
       const inv = demand.invitations.find(
         (i) => i.professorId === currentProfessor.id,
       );
@@ -429,7 +434,9 @@ export class DemandsService {
 
   mapOrganization(partner: DemandWithRelations['partner']): OrganizationDto {
     const history: OrganizationHistoryEntryDto[] = [];
-    const closedProjects = partner.demands?.flatMap((d) => d.projects) ?? [];
+    const closedProjects = (
+      partner.demands?.flatMap((d) => d.projects) ?? []
+    ).sort(byMostRecent);
     for (const project of closedProjects) {
       history.push({
         title: project.title,
