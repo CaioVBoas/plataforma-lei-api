@@ -20,6 +20,7 @@ import { Role } from '../../common/enums/role.enum';
 import { CurrentUser } from '../../common/decorators/currentUser.decorator';
 import { OrgDemandsService } from './orgDemands.service';
 import { SaveDraftDto } from './dto/saveDraft.dto';
+import { SubmitDemandDto } from './dto/submitDemand.dto';
 import { TriageAnswerDto } from './dto/triageAnswer.dto';
 import { AnswerQuestionDto } from './dto/answerQuestion.dto';
 
@@ -84,7 +85,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Enviar demanda para triagem',
     description:
-      'Exige `description`, `affectedPublic`, `expectedOutcome` e ao menos um item em `offers`. Por enquanto publica direto, refazendo título, frase, competências e restrições. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
+      'Exige `description`, `affectedPublic`, `expectedOutcome` ao menos um item em `offers` e `consent: true`, que fica gravado com data e versão do texto. Por enquanto publica direto, refazendo título, frase, competências e restrições. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
   })
   @ApiResponse({ status: 201, description: 'Demanda enviada' })
   @ApiResponse({
@@ -94,7 +95,7 @@ export class OrgDemandsController {
   @ApiResponse({ status: 404, description: 'Demanda não encontrada' })
   async submitForReview(
     @CurrentUser() user: { userId: string },
-    @Body() dto: SaveDraftDto,
+    @Body() dto: SubmitDemandDto,
   ) {
     return this.orgDemandsService.submitForReview(user.userId, dto);
   }
@@ -103,7 +104,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Responder a pergunta da triagem e reenviar',
     description:
-      'Só para demanda devolvida com `review.kind` igual a `question`.',
+      'Só para demanda devolvida com `review.kind` igual a `question`. Exige `consent: true`.',
   })
   @ApiResponse({ status: 201, description: 'Resposta guardada e reenviada' })
   @ApiResponse({

@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { Equals, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { CONSENT_REQUIRED } from '../consent';
 
 export class TriageAnswerDto {
   @ApiProperty({
@@ -12,4 +13,8 @@ export class TriageAnswerDto {
     message: 'A resposta passa de 1000 caracteres. Encurte e tente de novo.',
   })
   answer: string;
+
+  @ApiProperty({ example: true, enum: [true] })
+  @Equals(true, { message: CONSENT_REQUIRED })
+  consent: boolean;
 }

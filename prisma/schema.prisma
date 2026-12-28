@@ -280,6 +280,9 @@ model Demand {
   submittedAt           DateTime?
   reviewNote            String?           @db.Text
   reviewKind            TipoRevisao?
+  /// Quando e a que texto a organização consentiu no último envio.
+  consentAt             DateTime?
+  consentVersion        String?
   reviewedBy            String?
   reviewedAt            DateTime?
   publishedAt           DateTime?

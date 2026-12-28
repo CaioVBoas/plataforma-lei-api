@@ -14,6 +14,7 @@ import {
   TipoRevisao,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CONSENT_VERSION } from './consent';
 import { OrgDemandsService } from './orgDemands.service';
 
 describe('OrgDemandsService', () => {
@@ -544,6 +545,44 @@ describe('OrgDemandsService', () => {
     });
   });
 
+  describe('consentimento', () => {
+    beforeEach(() => {
+      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    });
+
+    const consent = {
+      consentAt: expect.any(Date) as Date,
+      consentVersion: CONSENT_VERSION,
+    };
+
+    it('fica gravado no envio', async () => {
+      givenDemand();
+
+      await service.submitForReview('10', { id: '100', draft: answers });
+
+      expect(writes()).toContainEqual(consent);
+    });
+
+    it('fica gravado na resposta à triagem', async () => {
+      givenDemand({
+        stage: EtapaSubmissao.AJUSTE_PEDIDO,
+        reviewNote: 'Quantas?',
+      });
+
+      await service.answerTriage('10', '100', 'Trinta.');
+
+      expect(writes()).toContainEqual(consent);
+    });
+
+    it('não é gravado ao guardar rascunho', async () => {
+      givenDemand();
+
+      await service.saveDraft('10', { id: '100', draft: answers });
+
+      expect(writes()[0]).not.toHaveProperty('consentAt');
+    });
+  });
+
   describe('submitForReview', () => {
     beforeEach(() => {
       prismaMock.partner.findUnique.mockResolvedValue({
@@ -634,9 +673,12 @@ describe('OrgDemandsService', () => {
             answer: 'Umas trinta.',
           },
         });
-        expect(writes()).toHaveLength(1);
-        expect(writes()[0]).not.toHaveProperty('description');
-        expect(writes()[0]).toMatchObject({ stage: EtapaSubmissao.PUBLICADA });
+        for (const data of writes()) {
+          expect(data).not.toHaveProperty('description');
+        }
+        expect(writes().at(-1)).toMatchObject({
+          stage: EtapaSubmissao.PUBLICADA,
+        });
       },
     );
 

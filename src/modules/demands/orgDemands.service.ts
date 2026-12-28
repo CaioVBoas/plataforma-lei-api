@@ -27,6 +27,7 @@ import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
 import { CLARIFICATIONS } from './clarifications';
+import { CONSENT_VERSION } from './consent';
 import { problemFromText, titleFromText } from './demandText';
 import { SaveDraftDto } from './dto/saveDraft.dto';
 import { ClarificationDto } from './types';
@@ -385,6 +386,7 @@ export class OrgDemandsService {
         }
       }
       const demandId = await this.writeDraft(tx, partner, dto.id, draft);
+      await this.recordConsent(tx, demandId);
       await this.publishWithoutTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
@@ -419,6 +421,7 @@ export class OrgDemandsService {
       await tx.triageAnswer.create({
         data: { demandId, question: demand.reviewNote, answer },
       });
+      await this.recordConsent(tx, demandId);
       await this.publishWithoutTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
@@ -644,6 +647,17 @@ export class OrgDemandsService {
       select: { id: true },
     });
     return same?.id;
+  }
+
+  /** O consentimento chega validado pelo DTO; aqui fica o registro dele. */
+  private async recordConsent(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+  ): Promise<void> {
+    await tx.demand.update({
+      where: { id: demandId },
+      data: { consentAt: new Date(), consentVersion: CONSENT_VERSION },
+    });
   }
 
   /**
