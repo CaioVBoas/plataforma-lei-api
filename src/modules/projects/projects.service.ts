@@ -34,6 +34,7 @@ import {
   demandHasSeat,
   endingData,
   lockOrganization,
+  requireNextStage,
   requireOpenSemester,
   stageRefusal,
 } from './projects.workflow';
@@ -250,6 +251,11 @@ export class ProjectsService {
 
       const projectData: Prisma.ProjectUpdateInput = {};
       if (step === MilestoneStep.SIGAA) {
+        projectData.stage = requireNextStage(
+          project.stage,
+          'register',
+          ParteProjeto.DOCENTE,
+        );
         projectData.sigaaCode = dto.sigaaCode;
       }
       if (step === MilestoneStep.CLOSING && dto.outcome) {

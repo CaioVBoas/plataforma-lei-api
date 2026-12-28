@@ -365,7 +365,7 @@ describe('ProjectsService', () => {
       });
     });
 
-    it('exige o código do SIGAA e o grava no projeto', async () => {
+    it('exige o código do SIGAA e registra o projeto', async () => {
       prisma.project.findFirst.mockResolvedValue(
         projectWith([EtapaProjeto.PLANO, EtapaProjeto.KICKOFF]),
       );
@@ -378,7 +378,7 @@ describe('ProjectsService', () => {
       });
       expect(prisma.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: { sigaaCode: 'PJ-123' },
+          data: { sigaaCode: 'PJ-123', stage: 'REGISTRADA' },
         }),
       );
     });
