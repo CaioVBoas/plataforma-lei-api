@@ -176,7 +176,7 @@ export class AuthService {
             name: { equals: dto.name.trim(), mode: 'insensitive' },
             userId: null,
           },
-          select: { id: true },
+          select: { id: true, classLimit: true },
         });
         if (orphaned) {
           return tx.partner.update({
@@ -187,6 +187,8 @@ export class AuthService {
               location: dto.location,
               focalName: dto.focalName,
               focalRole: dto.focalRole,
+              // O limite é definido uma vez por organização, não por conta.
+              classLimit: orphaned.classLimit ?? dto.classLimit,
             },
             select: { name: true },
           });
@@ -200,6 +202,7 @@ export class AuthService {
           location: dto.location,
           focalName: dto.focalName,
           focalRole: dto.focalRole,
+          classLimit: dto.classLimit,
         },
         select: { name: true },
       });

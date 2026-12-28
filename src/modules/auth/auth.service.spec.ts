@@ -31,7 +31,11 @@ describe('AuthService', () => {
     user: { create: createMock() },
     student: { create: createMock() },
     professor: { create: createMock() },
-    partner: { create: createMock() },
+    partner: {
+      create: createMock(),
+      findFirst: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      update: jest.fn<Promise<unknown>, [CreateCall]>(),
+    },
   };
 
   const prisma = {
@@ -306,6 +310,7 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      classLimit: 3,
       code: '123456',
     };
 
@@ -339,6 +344,32 @@ describe('AuthService', () => {
         focalRole: dto.focalRole,
       });
     });
+
+    it('grava o limite de turmas informado no cadastro', async () => {
+      await service.registerPartner(dto);
+
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        classLimit: 3,
+      });
+    });
+
+    it.each([
+      ['grava o novo limite se ela ainda não tinha', null, 3],
+      ['mantém o limite que ela já tinha definido', 8, 8],
+    ])(
+      'ao reassumir uma organização sem conta, %s',
+      async (_, classLimit, expected) => {
+        tx.partner.findFirst.mockResolvedValueOnce({ id: 7, classLimit });
+        tx.partner.update.mockResolvedValue({ name: dto.name });
+
+        await service.registerPartner(dto);
+
+        expect(tx.partner.update.mock.calls[0][0].data).toMatchObject({
+          classLimit: expected,
+        });
+        expect(tx.partner.create).not.toHaveBeenCalled();
+      },
+    );
 
     it('devolve o nome da organização, não o do ponto focal', async () => {
       const result = await service.registerPartner(dto);
@@ -719,6 +750,7 @@ describe('AuthService', () => {
           location: 'Recife',
           focalName: 'Ana',
           focalRole: 'Coordenadora',
+          classLimit: 3,
         });
         prisma.user.findUnique.mockResolvedValue({
           id: 5,
@@ -756,6 +788,7 @@ describe('AuthService', () => {
         location: 'Boa Viagem, Recife',
         focalName: 'Ana Souza',
         focalRole: 'Coordenadora de projetos',
+        classLimit: 3,
       };
 
       beforeEach(() => {
