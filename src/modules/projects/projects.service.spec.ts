@@ -86,7 +86,7 @@ describe('ProjectsService', () => {
       update: jest.fn(),
       deleteMany: jest.fn(),
     },
-    projectMilestone: { update: jest.fn() },
+    projectMilestone: { updateMany: jest.fn() },
     proposalSection: { update: jest.fn() },
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
@@ -285,6 +285,20 @@ describe('ProjectsService', () => {
       });
     });
 
+    it('grava as seções por id, seja qual for a ordem do pedido', async () => {
+      prisma.project.findFirst.mockResolvedValue(projectWith());
+      await service.updatePlan('1', 1, {
+        sections: [
+          { order: 2, text: 'b' },
+          { order: 1, text: 'a' },
+        ],
+      });
+      expect(prisma.proposalSection.update.mock.calls).toEqual([
+        [{ where: { id: 1 }, data: { text: 'a' } }],
+        [{ where: { id: 2 }, data: { text: 'b' } }],
+      ]);
+    });
+
     it('bloqueia a edição após concluir o SIGAA', async () => {
       prisma.project.findFirst.mockResolvedValue(
         projectWith([
@@ -312,6 +326,7 @@ describe('ProjectsService', () => {
   describe('completeMilestone', () => {
     beforeEach(() => {
       prisma.project.update.mockResolvedValue(projectWith());
+      prisma.projectMilestone.updateMany.mockResolvedValue({ count: 1 });
     });
 
     it('exige a ordem sequencial das etapas', async () => {
@@ -326,8 +341,8 @@ describe('ProjectsService', () => {
       await service.completeMilestone('1', 1, MilestoneStep.PLAN, {
         note: 'anotação interna',
       });
-      expect(prisma.projectMilestone.update).toHaveBeenCalledWith({
-        where: { id: 1 },
+      expect(prisma.projectMilestone.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, doneAt: null },
         data: { doneAt: expect.any(Date) as Date, note: 'anotação interna' },
       });
     });
@@ -373,6 +388,20 @@ describe('ProjectsService', () => {
       await expect(
         service.completeMilestone('1', 1, MilestoneStep.PLAN, {}),
       ).rejects.toThrow(/já foi concluída/);
+    });
+
+    it.each([
+      ['a etapa foi concluída', 1, BusinessRuleException],
+      ['o projeto foi apagado', 0, NotFoundException],
+    ])('recusa quando %s por outro pedido', async (_, projects, error) => {
+      prisma.project.findFirst.mockResolvedValue(projectWith());
+      prisma.projectMilestone.updateMany.mockResolvedValue({ count: 0 });
+      prisma.project.count.mockResolvedValue(projects);
+
+      await expect(
+        service.completeMilestone('1', 1, MilestoneStep.PLAN, {}),
+      ).rejects.toBeInstanceOf(error);
+      expect(prisma.project.update).not.toHaveBeenCalled();
     });
   });
 

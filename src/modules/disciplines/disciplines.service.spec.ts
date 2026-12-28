@@ -20,7 +20,7 @@ describe('DisciplinesService', () => {
   const tx = {
     skill: { upsert: fn() },
     course: { create: fn(), update: fn(), count: fn() },
-    courseProfessor: { deleteMany: fn() },
+    courseProfessor: { deleteMany: fn(), create: fn() },
     $queryRaw: fn(),
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
@@ -29,7 +29,7 @@ describe('DisciplinesService', () => {
     course: { findFirst: fn(), findMany: fn(), findUnique: fn(), delete: fn() },
     academicCalendar: { findFirst: fn() },
     project: { count: fn() },
-    courseProfessor: { count: fn(), create: fn() },
+    courseProfessor: { count: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
   };
 
@@ -259,7 +259,8 @@ describe('DisciplinesService', () => {
 
   describe('inviteCoTeacher', () => {
     beforeEach(() => {
-      prisma.professor.findFirst.mockResolvedValue({ id: 2 });
+      prisma.professor.findFirst.mockResolvedValue({ id: 2, userId: 20 });
+      tx.$queryRaw.mockResolvedValue([{ email: 'colega@cin.ufpe.br' }]);
       prisma.courseProfessor.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course());
     });
@@ -270,7 +271,7 @@ describe('DisciplinesService', () => {
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
         user: { email: { equals: 'colega@cin.ufpe.br', mode: 'insensitive' } },
       });
-      expect(prisma.courseProfessor.create).toHaveBeenCalledWith({
+      expect(tx.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },
       });
     });
@@ -300,7 +301,7 @@ describe('DisciplinesService', () => {
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toThrow('Só disciplinas de 2026.2 aceitam convite.');
-      expect(prisma.courseProfessor.create).not.toHaveBeenCalled();
+      expect(tx.courseProfessor.create).not.toHaveBeenCalled();
     });
 
     it('responde 404 para e-mail sem conta de docente', async () => {
@@ -333,7 +334,7 @@ describe('DisciplinesService', () => {
     });
 
     it('traduz corrida (P2002) em 409', async () => {
-      prisma.courseProfessor.create.mockRejectedValue(uniqueViolation());
+      tx.courseProfessor.create.mockRejectedValue(uniqueViolation());
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toBeInstanceOf(ConflictException);

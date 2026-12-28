@@ -188,18 +188,18 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
-O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+Fora de produção, o código de verificação pode voltar na resposta, no campo `demoCode`.
 
 ### Exclusão de conta
 
 Tudo roda em uma transação, e o token antigo deixa de valer na hora.
 
-- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Se não sobra nada disso, o cadastro inteiro é apagado.
+- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". No registro anonimizado continuam o departamento (`department`), a pausa (`paused`) e o número de projetos por semestre (`projectsPerSemester`). Se não sobra nada disso, o cadastro inteiro é apagado.
 - **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As demandas sem projeto saem do cardápio e viram rascunho. As que têm projeto continuam com a turma e, se o docente desistir, também viram rascunho. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
 
 Textos livres (demanda, pergunta, resposta, plano) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
 
-Escrita de dado pessoal passa por `withActiveAccount`, que recusa com `404` se a conta foi excluída durante o pedido. Quem apaga projeto usa `lockCourses` e `releaseUnregisteredProjects`. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, a adoção, a conclusão de etapa, o envio de demanda e a resposta a pergunta. Criar ou editar turma, editar o plano, perguntar e salvar rascunho ainda não usam. Quem apaga projeto usa `lockCourses` e `releaseUnregisteredProjects`. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ## Glossário do domínio
 

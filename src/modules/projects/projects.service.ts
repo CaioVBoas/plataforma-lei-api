@@ -132,6 +132,9 @@ export class ProjectsService {
         this.prisma,
         professor.userId,
         async (tx) => {
+          // Turma antes da demanda, na mesma ordem de quem apaga projetos.
+          await tx.$queryRaw`
+            SELECT "id" FROM "courses" WHERE "id" = ${course.id} FOR KEY SHARE`;
           // A organização pode ter excluído a conta depois da consulta acima.
           const [locked] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
             SELECT "stage" FROM "demands" WHERE "id" = ${demand.id} FOR UPDATE`;
@@ -187,7 +190,7 @@ export class ProjectsService {
     }
 
     const seen = new Set<number>();
-    const updates = dto.sections.map((incoming) => {
+    const edits = dto.sections.map((incoming) => {
       const section = project.proposalSections.find(
         (s) => s.order === incoming.order,
       );
@@ -207,13 +210,19 @@ export class ProjectsService {
           `A seção "${section.title}" excede o limite de ${section.limit} caracteres.`,
         );
       }
-      return this.prisma.proposalSection.update({
-        where: { id: section.id },
-        data: { text: incoming.text },
-      });
+      return { id: section.id, text: incoming.text };
     });
 
-    await this.prisma.$transaction(updates);
+    // Por id, para dois pedidos não se travarem um ao outro.
+    edits.sort((a, b) => a.id - b.id);
+    await this.prisma.$transaction(
+      edits.map(({ id: sectionId, text }) =>
+        this.prisma.proposalSection.update({
+          where: { id: sectionId },
+          data: { text },
+        }),
+      ),
+    );
     return this.findOne(userId, id);
   }
 
@@ -277,20 +286,30 @@ export class ProjectsService {
       projectData.outcomeAdoption = toAdocaoResultado(dto.outcome.adoption);
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.projectMilestone.update({
-        where: { id: milestone.id },
-        data: {
-          doneAt: new Date(),
-          ...(dto.note !== undefined && { note: dto.note }),
-        },
-      });
-      return tx.project.update({
-        where: { id },
-        data: projectData,
-        include: projectInclude,
-      });
-    });
+    const updated = await withActiveAccount(
+      this.prisma,
+      professor.userId,
+      async (tx) => {
+        const { count } = await tx.projectMilestone.updateMany({
+          where: { id: milestone.id, doneAt: null },
+          data: {
+            doneAt: new Date(),
+            ...(dto.note !== undefined && { note: dto.note }),
+          },
+        });
+        if (count === 0) {
+          if (await tx.project.count({ where: { id } })) {
+            throw new BusinessRuleException('Esta etapa já foi concluída.');
+          }
+          throw new NotFoundException('Projeto não encontrado.');
+        }
+        return tx.project.update({
+          where: { id },
+          data: projectData,
+          include: projectInclude,
+        });
+      },
+    );
     return toProjectResponse(updated);
   }
 

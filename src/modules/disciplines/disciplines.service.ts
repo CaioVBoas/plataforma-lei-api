@@ -9,6 +9,7 @@ import {
   toCourseLevel,
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
 import { lockCourses } from '../projects/projects.release';
@@ -216,7 +217,7 @@ export class DisciplinesService {
     // Sem modelo de convite pendente no schema: só entra quem já é docente.
     const colleague = await this.prisma.professor.findFirst({
       where: { user: { email: { equals: email, mode: 'insensitive' } } },
-      select: { id: true },
+      select: { id: true, userId: true },
     });
     if (!colleague) {
       throw new NotFoundException(
@@ -237,9 +238,11 @@ export class DisciplinesService {
     }
 
     try {
-      await this.prisma.courseProfessor.create({
-        data: { courseId: id, professorId: colleague.id },
-      });
+      await withActiveAccount(this.prisma, colleague.userId, (tx) =>
+        tx.courseProfessor.create({
+          data: { courseId: id, professorId: colleague.id },
+        }),
+      );
     } catch (error) {
       // Dois convites simultâneos para o mesmo colega.
       if (this.isUniqueViolation(error)) {

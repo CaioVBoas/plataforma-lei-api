@@ -49,6 +49,7 @@ describe('Exclusão de conta (Postgres real)', () => {
     await db.academicCalendar.create({
       data: {
         semester: SEMESTER,
+        isCurrent: true,
         startsAt: new Date(),
         endsAt: inThirtyDays,
         linkDeadline: inThirtyDays,
@@ -514,6 +515,84 @@ describe('Exclusão de conta (Postgres real)', () => {
         await db.courseProfessor.count({ where: { courseId: course } }),
       ).toBe(1);
     });
+
+    it('impede remover o último co-docente enquanto o responsável sai', async () => {
+      const owner = await createProfessor();
+      const coTeacher = await createProfessor();
+      const course = await createCourse(owner.id, [coTeacher.id]);
+      const path = `/disciplines/${course}/co-teachers/${coTeacher.email}`;
+
+      const responses = await raceAgainst(
+        ['SELECT 1 FROM courses WHERE id = $1 FOR UPDATE', [course]],
+        [() => deleteProfessor(owner), () => send('delete', path, coTeacher)],
+      );
+
+      expect(responses.map(({ status }) => status)).toEqual([204, 409]);
+      expect(
+        await db.courseProfessor.count({ where: { courseId: course } }),
+      ).toBe(1);
+    });
+
+    it('não vincula à turma o colega que está saindo', async () => {
+      const org = await createOrganization();
+      const owner = await createProfessor();
+      const leaving = await createProfessor();
+      // O projeto registrado faz a conta ser anonimizada, e não apagada.
+      await createProject(org.id, await createCourse(leaving.id), {
+        registered: true,
+      });
+      const course = await createCourse(owner.id);
+
+      const responses = await raceAgainst(
+        ['SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [leaving.userId]],
+        [
+          () => deleteProfessor(leaving),
+          () =>
+            send('post', `/disciplines/${course}/co-teachers`, owner, {
+              email: leaving.email,
+            }),
+        ],
+      );
+
+      expect(responses.map(({ status }) => status)).toEqual([204, 404]);
+      expect(
+        await db.courseProfessor.count({ where: { courseId: course } }),
+      ).toBe(0);
+    });
+
+    it('não guarda a anotação enviada durante a exclusão', async () => {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const project = await createProject(
+        org.id,
+        await createCourse(professor.id),
+        { registered: true },
+      );
+
+      const responses = await raceAgainst(
+        [
+          `SELECT 1 FROM project_milestones WHERE "projectId" = $1 FOR UPDATE`,
+          [project.id],
+        ],
+        [
+          () => deleteProfessor(professor),
+          () =>
+            send(
+              'patch',
+              `/projects/${project.id}/milestones/midterm`,
+              professor,
+              { note: 'tarde demais' },
+            ),
+        ],
+      );
+
+      expect(responses.map(({ status }) => status)).toEqual([204, 404]);
+      expect(
+        await db.projectMilestone.count({
+          where: { projectId: project.id, note: { not: null } },
+        }),
+      ).toBe(0);
+    });
   });
 
   describe('demandas da organização que sai', () => {
@@ -648,14 +727,38 @@ describe('Exclusão de conta (Postgres real)', () => {
       const spared = await createProject(preregistered, course, {
         registered: false,
       });
+      const elsewhere = await createProject(
+        org.id,
+        await createCourse(reader.id),
+        { registered: false },
+      );
       await deleteOrganization(org);
 
-      expect((await leave(professor, spared.id)).status).toBeLessThan(300);
+      expect((await leave(professor, spared.id)).status).toBe(204);
       await leave(professor, project.id);
 
-      expect(await remainingProjects([project.id, spared.id])).toEqual([]);
+      expect(
+        await remainingProjects([project.id, spared.id, elsewhere.id]),
+      ).toEqual([elsewhere.id]);
       expect(await stageOf(project.demandId)).toBe(EtapaSubmissao.RASCUNHO);
+      expect(await stageOf(elsewhere.demandId)).toBe(EtapaSubmissao.PUBLICADA);
       expect(await inMenu(reader, spared.demandId)).toBe(true);
+    });
+
+    it('desistir de um projeto não mexe nos outros da mesma turma', async () => {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const course = await createCourse(professor.id);
+      const pre = { registered: false };
+      const dropped = await createProject(org.id, course, pre);
+      const other = await createProject(org.id, course, pre);
+
+      const path = `/projects/${dropped.id}/withdraw`;
+      expect((await send('delete', path, professor)).status).toBe(204);
+
+      expect(await remainingProjects([dropped.id, other.id])).toEqual([
+        other.id,
+      ]);
     });
 
     describe('com um docente agindo no mesmo instante', () => {
@@ -775,6 +878,78 @@ describe('Exclusão de conta (Postgres real)', () => {
 
       expect([deletion.status, submission.status]).toEqual([204, 404]);
       expect(await db.demand.count({ where: { partnerId: org.id } })).toBe(0);
+    });
+  });
+
+  it('responde 404 ao concluir a etapa de um projeto que acabou de ser apagado', async () => {
+    const org = await createOrganization();
+    const professor = await createProfessor();
+    const course = await createCourse(professor.id);
+    const project = await createProject(org.id, course, { registered: false });
+
+    const responses = await raceAgainst(
+      ['SELECT 1 FROM demands WHERE id = $1 FOR UPDATE', [project.demandId]],
+      [
+        () => send('delete', `/projects/${project.id}/withdraw`, professor),
+        () =>
+          send('patch', `/projects/${project.id}/milestones/sigaa`, professor, {
+            sigaaCode: 'S1',
+          }),
+      ],
+    );
+
+    expect(responses.map(({ status }) => status)).toEqual([204, 404]);
+  });
+
+  describe('sem travar um pedido no outro', () => {
+    it('organização e docente com aviso e indicação saem juntos', async () => {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const demandId = await createDemand(org.id);
+      await db.demandWatcher.create({
+        data: { demandId, professorId: professor.id },
+      });
+      await db.demandInvitation.create({
+        data: {
+          demandId,
+          professorId: professor.id,
+          fromName: 'Olga Focalina',
+          message: 'm',
+        },
+      });
+
+      const responses = await raceAgainst(
+        [
+          'SELECT 1 FROM demand_watchers WHERE "demandId" = $1 FOR UPDATE',
+          [demandId],
+        ],
+        [() => deleteOrganization(org), () => deleteProfessor(professor)],
+      );
+
+      expect(responses.map(({ status }) => status)).toEqual([204, 204]);
+    });
+
+    it('organização sai com uma desistência e uma adoção na mesma turma', async () => {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const coTeacher = await createProfessor();
+      const courseId = await createCourse(professor.id, [coTeacher.id]);
+      const project = await createProject(org.id, courseId, {
+        registered: false,
+      });
+      const demandId = await createDemand(org.id);
+
+      const responses = await raceAgainst(
+        ['SELECT 1 FROM demands WHERE id = $1 FOR UPDATE', [project.demandId]],
+        [
+          () => deleteOrganization(org),
+          () => send('delete', `/projects/${project.id}/withdraw`, professor),
+          () =>
+            send('post', '/projects/adopt', coTeacher, { demandId, courseId }),
+        ],
+      );
+
+      expect(responses.map(({ status }) => status)).toEqual([204, 204, 404]);
     });
   });
 

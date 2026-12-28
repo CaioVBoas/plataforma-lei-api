@@ -172,9 +172,6 @@ export class OrgProfileService {
         where: { partnerId: partner.id, project: null },
         data: { stage: EtapaSubmissao.RASCUNHO },
       });
-      await tx.demandWatcher.deleteMany({
-        where: { demand: { partnerId: partner.id } },
-      });
       await tx.demandQuestion.updateMany({
         where: {
           demand: { partnerId: partner.id },
@@ -193,6 +190,10 @@ export class OrgProfileService {
           data: { fromName: DELETED_FOCAL_NAME },
         });
       }
+      // Por último, como na exclusão do docente: a ordem oposta travaria as duas.
+      await tx.demandWatcher.deleteMany({
+        where: { demand: { partnerId: partner.id } },
+      });
       // Logo e capa saem junto: podem ser fotos com pessoas identificáveis.
       await tx.partner.update({
         where: { id: partner.id },
