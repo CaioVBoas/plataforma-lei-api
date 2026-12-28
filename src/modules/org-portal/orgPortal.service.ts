@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { toVisibleEmail } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
 import { toAdoption, toStep } from '../projects/projects.steps';
 
@@ -53,7 +54,7 @@ function toOrgResponse(project: OrgProject) {
       name: professor.name,
       department: professor.department,
       phone: professor.phone,
-      email: professor.user.email,
+      email: toVisibleEmail(professor.user.email),
     },
     coTeachers: (coTeachers ?? []).map((entry) => entry.professor.name),
     milestones: milestones.map(({ step, ...milestone }) => ({
