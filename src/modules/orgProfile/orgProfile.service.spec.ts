@@ -17,11 +17,16 @@ describe('OrgProfileService', () => {
   const prisma = {
     partner: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
+      findUniqueOrThrow: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
+      updateMany: jest.fn<Promise<unknown>, [UpdateCall]>(),
     },
+    demand: { updateMany: jest.fn() },
+    demandWatcher: { deleteMany: jest.fn() },
     demandQuestion: { updateMany: jest.fn() },
     demandInvitation: { updateMany: jest.fn() },
     user: { delete: jest.fn() },
+    $queryRaw: jest.fn(),
     $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
 
@@ -51,13 +56,16 @@ describe('OrgProfileService', () => {
     ...overrides,
   });
 
-  const lastUpdateData = () => prisma.partner.update.mock.calls[0][0].data;
+  const lastUpdateData = () => prisma.partner.updateMany.mock.calls[0][0].data;
 
   beforeEach(async () => {
     jest.clearAllMocks();
 
     prisma.partner.findUnique.mockResolvedValue(stored());
-    prisma.partner.update.mockResolvedValue(stored());
+    prisma.partner.updateMany.mockResolvedValue({ count: 1 });
+    prisma.partner.findUniqueOrThrow.mockResolvedValue(stored());
+    prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ email: LOGIN_EMAIL }]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -107,7 +115,9 @@ describe('OrgProfileService', () => {
         phone: '(81) 90000-0000',
       });
 
-      expect(prisma.partner.update.mock.calls[0][0].where).toEqual({ id: 7 });
+      expect(prisma.partner.updateMany.mock.calls[0][0].where).toEqual({
+        userId: 3,
+      });
       expect(lastUpdateData()).toMatchObject({
         focalName: 'Ana Souza',
         focalRole: 'Diretora',
@@ -231,14 +241,13 @@ describe('OrgProfileService', () => {
   });
 
   describe('deleteAccount', () => {
-    beforeEach(() => {
-      prisma.$transaction.mockImplementation((callback) => callback(prisma));
-    });
-
     it('apaga o login e os dados do representante, sem tocar no perfil', async () => {
       await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
 
-      expect(lastUpdateData()).toEqual({
+      const { accountDeletedAt, ...data } =
+        prisma.partner.update.mock.calls[0][0].data;
+      expect(accountDeletedAt).toBeInstanceOf(Date);
+      expect(data).toEqual({
         userId: null,
         focalName: 'Representante que saiu da plataforma',
         focalRole: null,
@@ -278,11 +287,11 @@ describe('OrgProfileService', () => {
 
   it('responde 404 quando o usuário não tem organização', async () => {
     prisma.partner.findUnique.mockResolvedValue(null);
+    prisma.partner.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(service.getProfile('3')).rejects.toThrow(NotFoundException);
     await expect(service.updateImages('3', { logo: '' })).rejects.toThrow(
       'Perfil de organização não encontrado.',
     );
-    expect(prisma.partner.update).not.toHaveBeenCalled();
   });
 });

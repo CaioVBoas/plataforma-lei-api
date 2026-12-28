@@ -198,6 +198,7 @@ export class DemandsService {
     const demand = await this.prisma.demand.findUnique({
       where: { id },
       include: {
+        partner: { select: { accountDeletedAt: true } },
         project: { include: { course: { include: { coTeachers: true } } } },
       },
     });
@@ -221,6 +222,10 @@ export class DemandsService {
       await this.prisma.demandWatcher.deleteMany({
         where: { demandId: demand.id, professorId: professor.id },
       });
+    } else if (demand.partner.accountDeletedAt) {
+      throw new BadRequestException(
+        'A organização saiu da plataforma, então esta demanda não volta ao cardápio.',
+      );
     } else if (
       demand.project &&
       !this.teaches(demand.project.course, professor.id)

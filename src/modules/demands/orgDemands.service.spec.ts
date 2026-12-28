@@ -54,10 +54,16 @@ describe('OrgDemandsService', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    prismaMock.$queryRaw.mockResolvedValue([{ email: 'renata@hc.br' }]);
+    prismaMock.$transaction.mockImplementation(
+      (write: (tx: typeof prismaMock) => unknown) => write(prismaMock),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
