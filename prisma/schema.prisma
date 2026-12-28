@@ -70,6 +70,14 @@ enum ParteProjeto {
   ORGANIZACAO
 }
 
+enum CampoPainel {
+  ESCOPO
+  ENTREGAVEIS
+  KICKOFF
+  PARCIAL
+  FINAL
+}
+
 // ---------------------------------------------------------------------------
 // Calendário Semestral Oficial
 // ---------------------------------------------------------------------------
@@ -374,6 +382,8 @@ model Project {
   title             String
   message           String?          @db.VarChar(600)
   agreedDeliverable String?          @db.Text
+  scope             String?          @db.VarChar(2000)
+  panelVersion      Int              @default(1)
   teams             Int              @default(1)
   sigaaCode         String?
   outcomeSummary    String?          @db.Text
@@ -391,6 +401,8 @@ model Project {
   milestones       ProjectMilestone[]
   proposalSections ProposalSection[]
   workloads        Workload[]
+  panelRequests    PanelRequest[]
+  panelChanges     PanelChange[]
 
   @@index([demandId])
   @@map("projects")
@@ -408,6 +420,36 @@ model ProjectMilestone {
 
   @@unique([projectId, step])
   @@map("project_milestones")
+}
+
+/// Pedido de ajuste da organização no painel da proposta.
+model PanelRequest {
+  id         Int       @id @default(autoincrement())
+  projectId  Int
+  text       String    @db.VarChar(1000)
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_requests")
+}
+
+/// Histórico do painel: um registro por campo alterado. Guarda o lado, nunca a pessoa.
+model PanelChange {
+  id        Int          @id @default(autoincrement())
+  projectId Int
+  at        DateTime
+  side      ParteProjeto
+  field     CampoPainel
+  before    String       @db.Text
+  after     String       @db.Text
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_changes")
 }
 
 model ProposalSection {

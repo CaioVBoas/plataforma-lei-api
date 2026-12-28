@@ -185,6 +185,8 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `projects` | `/projects` | Proposta e desistência do docente, plano SIGAA, equipes e etapas | `PROFESSOR` |
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para o docente que teve uma turma aceita | `PROFESSOR` |
 | `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `panel` | `/projects/:id/panel` | Painel da proposta: escopo, entregáveis, datas, histórico e pedidos de ajuste resolvidos | `PROFESSOR` |
+| `panel` | `/org-portal/projects/:id/panel` | O mesmo painel, e a criação de pedidos de ajuste | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos | `ORGANIZATION` |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
@@ -205,6 +207,17 @@ Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O
 
 Toda ação que mexe num projeto passa antes por `lockOrganization`, que trava a linha da organização, e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. Código novo que mude `stage` precisa fazer o mesmo.
 
+### Painel da proposta
+
+Existe a partir do aceite e é o mesmo para os dois lados. Os dois editam em `negotiating`; em `registered` ele vira leitura, e nos outros estágios responde `404`.
+
+- **Sem cópia de dados.** `deliverables` é o `agreedDeliverable` do projeto e as datas são o `dueAt` das etapas. Só o `scope` é novo: nasce do `scopeNote` da demanda. O prazo do SIGAA não é editável, e a data de uma etapa concluída não muda.
+- **Duas pessoas editando.** O `PATCH` manda a `version` que a pessoa leu e só os campos alterados. Versão velha responde `409` com `code: "PANEL_OUTDATED"` e não grava nada. Pedidos de ajuste não mudam a `version`.
+- **Histórico.** Cada campo alterado gera uma linha, na mesma transação. Ela guarda o lado (`teacher` ou `organization`), nunca o nome.
+- **Conta excluída.** O painel segue o projeto: some quando o projeto é apagado e fica quando o projeto fica. Os textos não são reescritos.
+
+As regras de datas estão em [`panel.rules.ts`](src/modules/panel/panel.rules.ts), e a edição usa a mesma trava das propostas.
+
 ## Glossário do domínio
 
 | Termo | Significado | No código |
@@ -219,6 +232,7 @@ Toda ação que mexe num projeto passa antes por `lockOrganization`, que trava a
 | **Projeto** | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos | `Project` com `stage` `REGISTRADA` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido no aceite. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Painel** | O que os dois lados combinam depois do aceite: escopo, entregáveis e datas, com histórico e pedidos de ajuste da organização | `PanelChange`, `PanelRequest`, [`panel.service.ts`](src/modules/panel/panel.service.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
 
 O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.

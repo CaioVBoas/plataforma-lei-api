@@ -228,6 +228,7 @@ export interface PlanSourceDemand {
   description?: string | null;
   affectedAudience?: string | null;
   expectedOutcome?: string | null;
+  scopeNote?: string | null;
   meetingCadence?: string | null;
 }
 
@@ -297,6 +298,8 @@ export const WORKLOAD_TEMPLATE: {
   },
 ];
 
+export const PANEL_TEXT_LIMIT = 2000;
+
 /** Tudo o que o projeto ganha quando a organização aceita a proposta. */
 export function buildAcceptedProject(
   now: Date,
@@ -307,6 +310,11 @@ export function buildAcceptedProject(
 ) {
   const dates = computeMilestoneDates(now, calendar);
   return {
+    // O mesmo texto que o docente leu na demanda.
+    scope: truncate(
+      demand.scopeNote || demand.expectedOutcome || '',
+      PANEL_TEXT_LIMIT,
+    ),
     startDate: calendar.startsAt,
     endDate: calendar.endsAt,
     milestones: {

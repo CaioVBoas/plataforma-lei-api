@@ -1,5 +1,6 @@
 import { EstagioProjeto, EtapaProjeto, ParteProjeto } from '@prisma/client';
 import {
+  buildAcceptedProject,
   countsTowardLimit,
   hasSeat,
   isClosed,
@@ -99,5 +100,32 @@ describe('hasSeat', () => {
   it('diz quantos lugares restam, ou nada sem limite definido', () => {
     expect(slotsLeft(load(3, 1, 0))).toBe(2);
     expect(slotsLeft(load(null, 1, 0))).toBeUndefined();
+  });
+});
+
+describe('buildAcceptedProject', () => {
+  const scopeOf = (demand: {
+    scopeNote?: string;
+    expectedOutcome?: string;
+  }) => {
+    const date = new Date('2026-08-24');
+    const calendar = {
+      startsAt: date,
+      endsAt: date,
+      linkDeadline: date,
+      midtermAt: date,
+      finalAt: date,
+    };
+    const source = { title: 'Demanda', ...demand };
+    return buildAcceptedProject(date, calendar, source, {}, 1).scope;
+  };
+
+  it('começa com o escopo que o docente leu na demanda', () => {
+    expect(scopeOf({ scopeNote: 'Recorte', expectedOutcome: 'Ajuda' })).toBe(
+      'Recorte',
+    );
+    expect(scopeOf({ expectedOutcome: 'Ajuda' })).toBe('Ajuda');
+    expect(scopeOf({})).toBe('');
+    expect(scopeOf({ scopeNote: 'x'.repeat(3000) })).toHaveLength(2000);
   });
 });

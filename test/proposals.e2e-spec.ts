@@ -16,6 +16,7 @@ import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
+import { PanelDto } from './../src/modules/panel/dto/panel.dto';
 import {
   CLOSED_PROJECT,
   countsTowardLimit,
@@ -168,6 +169,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
         problem: 'p',
         description: 'd',
         affectedAudience: 'a',
+        scopeNote: 'Um protótipo',
         stage: EtapaSubmissao.PUBLICADA,
       },
     });
@@ -252,6 +254,20 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     });
     const ids = own.map(({ id }) => String(id));
     return (body as DemandBody[]).filter(({ id }) => ids.includes(id));
+  }
+
+  const teacherPanel = (id: number) => `/projects/${id}/panel`;
+  const organizationPanel = (id: number) => `/org-portal/projects/${id}/panel`;
+  const panelOf = async (professor: Account, id: number) =>
+    (await send('get', teacherPanel(id), professor)).body as PanelDto;
+  const day = (n: number) =>
+    new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+
+  async function negotiating() {
+    const scenario = await sentProposal();
+    const accepted = await accept(scenario.organization, scenario.id);
+    expect(accepted.status).toBe(200);
+    return scenario;
   }
 
   const stageOf = async (id: number) =>
@@ -535,6 +551,310 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     });
   });
 
+  describe('painel', () => {
+    it('nasce no aceite e é o mesmo para os dois lados', async () => {
+      const { professor, organization, id } = await sentProposal();
+      expect((await send('get', teacherPanel(id), professor)).status).toBe(404);
+      expect(
+        (await send('get', organizationPanel(id), organization)).status,
+      ).toBe(404);
+
+      const accepted = (await accept(organization, id)).body as {
+        milestones: { step: string; dueAt: string }[];
+      };
+      const dueDay = (step: string) =>
+        accepted.milestones.find((m) => m.step === step)?.dueAt.slice(0, 10);
+
+      const panel = await panelOf(professor, id);
+      expect(panel).toEqual({
+        version: 1,
+        editable: true,
+        scope: 'Um protótipo',
+        deliverables: '',
+        calendar: {
+          kickoff: dueDay('kickoff'),
+          midterm: dueDay('midterm'),
+          final: dueDay('final'),
+        },
+        requests: [],
+        history: [],
+      });
+      expect(
+        (await send('get', organizationPanel(id), organization)).body,
+      ).toEqual(panel);
+    });
+
+    it('grava só o que mudou, com uma linha de histórico por campo', async () => {
+      const { professor, organization, id } = await negotiating();
+      const before = await panelOf(professor, id);
+
+      const saved = await send('patch', teacherPanel(id), professor, {
+        version: 1,
+        scope: 'Um protótipo ',
+        deliverables: 'Painel publicado',
+        calendar: { midterm: day(45), final: before.calendar.final },
+      });
+
+      expect(saved.status).toBe(200);
+      const panel = saved.body as PanelDto;
+      expect(panel).toMatchObject({
+        version: 2,
+        scope: 'Um protótipo',
+        deliverables: 'Painel publicado',
+        calendar: { ...before.calendar, midterm: day(45) },
+      });
+      const line = { side: 'teacher', at: panel.history[0].at };
+      expect(panel.history).toEqual([
+        {
+          ...line,
+          id: expect.any(String) as string,
+          field: 'midterm',
+          before: before.calendar.midterm,
+          after: day(45),
+        },
+        {
+          ...line,
+          id: expect.any(String) as string,
+          field: 'deliverables',
+          before: '',
+          after: 'Painel publicado',
+        },
+      ]);
+      const project = await send(
+        'get',
+        `/org-portal/projects/${id}`,
+        organization,
+      );
+      expect(project.body).toMatchObject({
+        agreedDeliverable: 'Painel publicado',
+        milestones: expect.arrayContaining([
+          expect.objectContaining({
+            step: 'midterm',
+            dueAt: `${day(45)}T00:00:00.000Z`,
+          }),
+        ]) as unknown[],
+      });
+
+      const same = await send('patch', organizationPanel(id), organization, {
+        version: 2,
+        deliverables: 'Painel publicado',
+      });
+      expect(same.status).toBe(200);
+      expect(same.body).toEqual(panel);
+    });
+
+    it('versão velha responde 409 com código e não grava nada', async () => {
+      const { professor, organization, id } = await negotiating();
+      await send('patch', organizationPanel(id), organization, {
+        version: 1,
+        scope: 'Escopo da organização',
+      });
+      const before = await panelOf(professor, id);
+
+      const stale = await send('patch', teacherPanel(id), professor, {
+        version: 1,
+        deliverables: 'Outro',
+        calendar: { final: day(85) },
+      });
+
+      expect(stale.status).toBe(409);
+      expect(stale.body).toMatchObject({ code: 'PANEL_OUTDATED' });
+      expect(await panelOf(professor, id)).toEqual(before);
+    });
+
+    it('recusa datas fora do lugar sem gravar o resto do pedido', async () => {
+      const { professor, id } = await negotiating();
+      expect((await complete(professor, id, 'plan')).status).toBe(200);
+      expect((await complete(professor, id, 'kickoff')).status).toBe(200);
+      const before = await panelOf(professor, id);
+
+      const statusOf = async (calendar: object) =>
+        (
+          await send('patch', teacherPanel(id), professor, {
+            version: 1,
+            scope: 'Não pode ficar',
+            calendar,
+          })
+        ).status;
+
+      expect(await statusOf({ final: day(91) })).toBe(422);
+      expect(await statusOf({ midterm: day(81) })).toBe(422);
+      expect(await statusOf({ kickoff: day(16) })).toBe(422);
+      expect(await statusOf({ final: '2026-02-31' })).toBe(400);
+      expect(await statusOf({ final: '2026-12-01T10:00:00Z' })).toBe(400);
+      expect(await statusOf({ sigaa: day(20) })).toBe(400);
+      expect(await panelOf(professor, id)).toEqual(before);
+      expect(await statusOf({ midterm: day(80) })).toBe(200);
+    });
+
+    it('recebe pedidos de ajuste sem mudar a versão', async () => {
+      const { professor, organization, id } = await negotiating();
+      const requests = `${organizationPanel(id)}/requests`;
+      const ask = (text: string) =>
+        send('post', requests, organization, { text });
+
+      expect((await ask('  Adiar a entrega  ')).status).toBe(201);
+      const second = (await ask('Mudar o escopo')).body as PanelDto;
+      expect(second.version).toBe(1);
+      expect(second.requests.map(({ text }) => text)).toEqual([
+        'Mudar o escopo',
+        'Adiar a entrega',
+      ]);
+      expect((await ask('   ')).status).toBe(400);
+      expect((await ask('x'.repeat(1001))).status).toBe(400);
+
+      const resolve = (projectId: number) =>
+        send(
+          'post',
+          `${teacherPanel(projectId)}/requests/${second.requests[1].id}/resolve`,
+          professor,
+        );
+      const resolved = await resolve(id);
+      expect(resolved.status).toBe(200);
+      const { version, requests: after } = resolved.body as PanelDto;
+      expect(version).toBe(1);
+      expect(after[0]).not.toHaveProperty('resolvedAt');
+      expect(after[1].resolvedAt).toEqual(expect.any(String));
+      expect((await resolve(id)).body).toEqual(resolved.body);
+
+      const demandId = await createDemand(organization);
+      const other = await db.project.create({
+        data: {
+          demandId,
+          courseId: await createCourse(professor),
+          title: 't',
+          stage: EstagioProjeto.EM_NEGOCIACAO,
+          milestones: {
+            create: [
+              EtapaProjeto.KICKOFF,
+              EtapaProjeto.PARCIAL,
+              EtapaProjeto.FINAL,
+            ].map((step) => ({ step, dueAt: new Date() })),
+          },
+        },
+      });
+      expect((await resolve(other.id)).status).toBe(404);
+    });
+
+    it('só o docente, o co-docente e a organização dona alcançam', async () => {
+      const { professor, organization, courseId, id } = await negotiating();
+      await send('post', `${organizationPanel(id)}/requests`, organization, {
+        text: 'Ajuste',
+      });
+      const [{ id: requestId }] = (await panelOf(professor, id)).requests;
+      const coTeacher = await createProfessor();
+      await db.courseProfessor.create({
+        data: { courseId, professorId: coTeacher.id },
+      });
+      const stranger = await createProfessor();
+      const otherOrganization = await createOrganization(1);
+      const edit = { version: 1, scope: 'x' };
+      const resolve = `${teacherPanel(id)}/requests/${requestId}/resolve`;
+      const requests = `${organizationPanel(id)}/requests`;
+      const text = { text: 'Ajuste' };
+
+      const refused = await Promise.all([
+        send('get', teacherPanel(id), stranger),
+        send('patch', teacherPanel(id), stranger, edit),
+        send('post', resolve, stranger),
+        send('get', organizationPanel(id), otherOrganization),
+        send('patch', organizationPanel(id), otherOrganization, edit),
+        send('post', requests, otherOrganization, text),
+      ]);
+      expect(refused.map(({ status }) => status)).toEqual(
+        refused.map(() => 404),
+      );
+      const wrongPortal = await Promise.all([
+        send('get', teacherPanel(id), organization),
+        send('get', organizationPanel(id), professor),
+        send('post', requests, professor, text),
+        send('post', resolve, organization),
+      ]);
+      expect(wrongPortal.map(({ status }) => status)).toEqual(
+        wrongPortal.map(() => 403),
+      );
+      expect((await send('post', resolve, coTeacher)).status).toBe(200);
+      expect(
+        (await send('patch', teacherPanel(id), coTeacher, edit)).status,
+      ).toBe(200);
+    });
+
+    it('vira leitura no registro e some na desistência', async () => {
+      const { professor, organization, id } = await readyToRegister();
+      const requests = `${organizationPanel(id)}/requests`;
+      await send('post', requests, organization, { text: 'Em aberto' });
+      await send('patch', teacherPanel(id), professor, {
+        version: 1,
+        scope: 'Combinado',
+      });
+      const before = await panelOf(professor, id);
+      expect((await register(professor, id)).status).toBe(200);
+
+      const edit = { version: 2, scope: 'Tarde demais' };
+      const [{ id: requestId }] = before.requests;
+      const refused = [
+        await send('patch', teacherPanel(id), professor, edit),
+        await send('patch', organizationPanel(id), organization, edit),
+        await send('post', requests, organization, { text: 'Mais um' }),
+        await send(
+          'post',
+          `${teacherPanel(id)}/requests/${requestId}/resolve`,
+          professor,
+        ),
+      ];
+      expect(refused.map(({ status }) => status)).toEqual([422, 422, 422, 422]);
+      expect(await panelOf(professor, id)).toEqual({
+        ...before,
+        editable: false,
+      });
+
+      const second = await negotiating();
+      await teacherWithdraws(second.professor, second.id);
+      expect(
+        (await send('get', teacherPanel(second.id), second.professor)).status,
+      ).toBe(404);
+      expect(
+        (await send('get', organizationPanel(second.id), second.organization))
+          .status,
+      ).toBe(404);
+    });
+
+    it('conta de docente excluída leva o painel em negociação e mantém o registrado', async () => {
+      const open = await negotiating();
+      const registered = await readyToRegister();
+      for (const { professor, organization, id } of [open, registered]) {
+        const path = `${organizationPanel(id)}/requests`;
+        await send('post', path, organization, { text: 'Ajuste' });
+        await send('patch', teacherPanel(id), professor, {
+          version: 1,
+          scope: 'Combinado',
+        });
+      }
+      await register(registered.professor, registered.id);
+
+      for (const { professor } of [open, registered]) {
+        const { status } = await send('post', '/account/me/delete', professor, {
+          typedEmail: professor.email,
+        });
+        expect(status).toBe(204);
+      }
+
+      const left = { where: { projectId: open.id } };
+      expect(await db.panelRequest.count(left)).toBe(0);
+      expect(await db.panelChange.count(left)).toBe(0);
+      const kept = await send(
+        'get',
+        organizationPanel(registered.id),
+        registered.organization,
+      );
+      expect(kept.body).toMatchObject({
+        scope: 'Combinado',
+        requests: [{ text: 'Ajuste' }],
+        history: [{ side: 'teacher', field: 'scope' }],
+      });
+    });
+  });
+
   describe('corridas', () => {
     async function waitForBlocked(count: number) {
       const deadline = Date.now() + 4000;
@@ -674,6 +994,80 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
               (statuses[0] === 200
                 ? EstagioProjeto.REGISTRADA
                 : EstagioProjeto.DESISTIDA),
+        };
+      },
+
+      'registro no SIGAA contra edição do painel': async () => {
+        const { professor, organization, id } = await readyToRegister();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => register(professor, id),
+            () =>
+              send('patch', organizationPanel(id), organization, {
+                version: 1,
+                scope: 'Outro escopo',
+              }),
+          ],
+          // Quem edita antes grava e o registro segue; depois dele, nada muda.
+          isCoherent: async ([registered, edited], editedFirst) => {
+            const { scope, version, history } = await panelOf(professor, id);
+            return (
+              registered === 200 &&
+              edited === (editedFirst ? 200 : 422) &&
+              scope === (editedFirst ? 'Outro escopo' : 'Um protótipo') &&
+              version === (editedFirst ? 2 : 1) &&
+              history.length === (editedFirst ? 1 : 0)
+            );
+          },
+        };
+      },
+
+      'os dois lados editando a mesma versão do painel': async () => {
+        const { professor, organization, id } = await negotiating();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () =>
+              send('patch', teacherPanel(id), professor, {
+                version: 1,
+                scope: 'Do docente',
+              }),
+            () =>
+              send('patch', organizationPanel(id), organization, {
+                version: 1,
+                scope: 'Da organização',
+              }),
+          ],
+          isCoherent: async (statuses, organizationFirst) => {
+            const { scope, version, history } = await panelOf(professor, id);
+            return (
+              statuses.join() === (organizationFirst ? '409,200' : '200,409') &&
+              scope === (organizationFirst ? 'Da organização' : 'Do docente') &&
+              version === 2 &&
+              history.length === 1
+            );
+          },
+        };
+      },
+
+      'desistência contra edição do painel': async () => {
+        const { professor, organization, id } = await negotiating();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => teacherWithdraws(professor, id),
+            () =>
+              send('patch', organizationPanel(id), organization, {
+                version: 1,
+                scope: 'Outro escopo',
+              }),
+          ],
+          isCoherent: async ([withdrawn, edited], editedFirst) =>
+            withdrawn === 204 &&
+            edited === (editedFirst ? 200 : 404) &&
+            (await db.panelChange.count({ where: { projectId: id } })) ===
+              (editedFirst ? 1 : 0),
         };
       },
 
