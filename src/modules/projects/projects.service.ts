@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import { PrismaService } from '../../database/prisma.service';
 import { AdoptProjectDto } from './dto/adoptProject.dto';
 import { CompleteMilestoneDto } from './dto/completeMilestone.dto';
@@ -11,6 +12,7 @@ import {
   projectInclude,
   toProjectResponse,
 } from './projects.mapper';
+import { lockCourses, releaseUnregisteredProjects } from './projects.release';
 import {
   buildInitialPlanSections,
   computeMilestoneDates,
@@ -106,33 +108,42 @@ export class ProjectsService {
 
     const dates = computeMilestoneDates(now, calendar);
 
-    const createProject = this.prisma.project.create({
-      data: {
-        demandId: demand.id,
-        courseId: course.id,
-        title: demand.title,
-        teams,
-        startDate: calendar.startsAt,
-        endDate: calendar.endsAt,
-        milestones: {
-          create: STEP_ORDER.map((step) => ({
-            step: toEtapa(step),
-            dueAt: dates[toEtapa(step)],
-          })),
-        },
-        proposalSections: {
-          create: buildInitialPlanSections(demand, course, teams),
-        },
-        workloads: { create: WORKLOAD_TEMPLATE },
+    const data = {
+      demandId: demand.id,
+      courseId: course.id,
+      title: demand.title,
+      teams,
+      startDate: calendar.startsAt,
+      endDate: calendar.endsAt,
+      milestones: {
+        create: STEP_ORDER.map((step) => ({
+          step: toEtapa(step),
+          dueAt: dates[toEtapa(step)],
+        })),
       },
-      include: projectInclude,
-    });
-    const stopWatching = this.prisma.demandWatcher.deleteMany({
-      where: { demandId: demand.id, professorId: professor.id },
-    });
+      proposalSections: {
+        create: buildInitialPlanSections(demand, course, teams),
+      },
+      workloads: { create: WORKLOAD_TEMPLATE },
+    } satisfies Prisma.ProjectUncheckedCreateInput;
     let project: ProjectDetail;
     try {
-      [project] = await this.prisma.$transaction([createProject, stopWatching]);
+      project = await withActiveAccount(
+        this.prisma,
+        professor.userId,
+        async (tx) => {
+          // A organização pode ter excluído a conta depois da consulta acima.
+          const [locked] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
+            SELECT "stage" FROM "demands" WHERE "id" = ${demand.id} FOR UPDATE`;
+          if (locked?.stage !== EtapaSubmissao.PUBLICADA) {
+            throw new NotFoundException('Demanda não encontrada.');
+          }
+          await tx.demandWatcher.deleteMany({
+            where: { demandId: demand.id, professorId: professor.id },
+          });
+          return tx.project.create({ data, include: projectInclude });
+        },
+      );
     } catch (error) {
       // Outro docente pode criar o projeto entre a consulta e a escrita.
       if (
@@ -287,19 +298,19 @@ export class ProjectsService {
     const professor = await this.getProfessor(userId);
     const project = await this.getOwnedProject(professor.id, id);
 
-    if (this.isDone(project, EtapaProjeto.SIGAA)) {
-      throw new BusinessRuleException(
-        'Não é possível desistir após o registro no SIGAA.',
-      );
-    }
-
-    // deleteMany não falha se um clique duplo já tiver apagado o projeto.
-    const { count } = await this.prisma.project.deleteMany({
-      where: { id: project.id },
-    });
-    if (count === 0) {
+    await this.prisma.$transaction(async (tx) => {
+      await lockCourses(tx, [project.courseId]);
+      if ((await releaseUnregisteredProjects(tx, { id: project.id })) > 0) {
+        return;
+      }
+      if (await tx.project.count({ where: { id: project.id } })) {
+        throw new BusinessRuleException(
+          'Não é possível desistir após o registro no SIGAA.',
+        );
+      }
+      // Um clique duplo já apagou o projeto.
       throw new NotFoundException('Projeto não encontrado.');
-    }
+    });
   }
 
   /** Sem projeto na releitura, quem venceu a corrida já desistiu dele. */
