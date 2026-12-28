@@ -254,6 +254,14 @@ export class AuthService {
     });
   }
 
+  /** Conta excluída não deixa o e-mail preso na memória até a API reiniciar. */
+  discardCodes(email: string): void {
+    for (const role of ['docente', 'organizacao'] as const) {
+      this.codes.delete(this.codeKey('cadastro', role, email));
+      this.codes.delete(this.codeKey('senha', role, email));
+    }
+  }
+
   private codeKey(
     purpose: CodePurpose,
     role: AccessRoleParam,

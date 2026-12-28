@@ -635,6 +635,18 @@ describe('AuthService', () => {
       expect(prisma.user.update).toHaveBeenCalledTimes(1);
     });
 
+    it('discardCodes apaga só os códigos do e-mail informado', () => {
+      seedCode('senha', 'docente', 'paola.accioly@ufpe.br');
+      seedCode('cadastro', 'organizacao', 'paola.accioly@ufpe.br');
+      seedCode('senha', 'docente', 'outra@ufpe.br');
+
+      service.discardCodes('Paola.Accioly@ufpe.br');
+
+      expect([...service['codes'].keys()]).toEqual([
+        'senha:docente:outra@ufpe.br',
+      ]);
+    });
+
     describe('demoCode na resposta', () => {
       const dto = {
         email: 'novo@cin.ufpe.br',
