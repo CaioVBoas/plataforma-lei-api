@@ -62,7 +62,7 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, uma demanda publicada e três contas, todas com a senha `Senha123!`:
+O seed cria um semestre, uma disciplina, quatro demandas publicadas (uma livre, uma com proposta esperando resposta, uma em negociação e uma com projeto registrado) e três contas, todas com a senha `Senha123!`:
 
 | Papel | E-mail |
 | --- | --- |
@@ -78,13 +78,13 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{
 
 A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: adotar uma demanda (`POST /projects/adopt`) responde `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
 >
 > ```bash
 > docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
 > ```
 >
-> Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
+> Depois, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
 
 ## Variáveis de ambiente
 
@@ -118,13 +118,13 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `npm test` | Testes unitários (Jest); não precisam de banco |
 | `npm run test:watch` | Testes unitários em modo watch |
 | `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
 | `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
 | `npm run lint` | O mesmo, corrigindo o que for possível |
 | `npm run build` | Compila para `dist/` |
 | `npm run start:prod` | Executa o que foi compilado |
 
-O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
 ### Mudando o banco
 
@@ -182,28 +182,43 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
 | `demands` | `/demands` | Cardápio, aviso de liberação e perguntas | `PROFESSOR` |
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
-| `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
-| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
+| `projects` | `/projects` | Proposta e desistência do docente, plano SIGAA, equipes e etapas | `PROFESSOR` |
+| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para o docente que teve uma turma aceita | `PROFESSOR` |
 | `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
-| `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
+| `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos | `ORGANIZATION` |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
 O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+
+### Da proposta ao projeto
+
+| De | Ação | Quem | Para |
+| --- | --- | --- | --- |
+| `sent` | aceitar | organização | `negotiating` |
+| `sent` | recusar | organização | `refused` |
+| `sent` | desistir | docente | `withdrawn` |
+| `negotiating` | desistir | docente ou organização | `withdrawn` |
+| `negotiating` | concluir a etapa `sigaa` | docente | `registered` |
+
+Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O encerramento é a etapa `closing` dentro de `registered`. A tabela está em `nextStage`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts).
+
+Toda ação que mexe num projeto passa antes por `lockOrganization`, que trava a linha da organização, e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. Código novo que mude `stage` precisa fazer o mesmo.
 
 ## Glossário do domínio
 
 | Termo | Significado | No código |
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
-| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
+| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Contam as turmas em negociação e os projetos registrados ainda não encerrados, somando todas as demandas. Sem limite definido, vale uma turma por demanda. A regra é `hasSeat`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts) | `Partner.classLimit` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
+| **Cardápio** | Demandas publicadas de organizações com lugar para mais uma turma. Atingido o limite, todas as demandas da organização saem; voltam quando um lugar abre | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
-| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Uma demanda pode gerar vários projetos ao longo do tempo, mas só um em aberto por vez; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA ou encerrar o projeto devolve a demanda ao cardápio. A disciplina não tem limite de projetos | `Project` |
-| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
-| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Avise-me** | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Proposta** | O docente oferece uma turma para a demanda. A organização aceita ou recusa. Várias propostas convivem na mesma demanda, e um docente não vê as dos outros. Turma recusada não propõe de novo para a mesma demanda | `Project` com `stage` `ENVIADA`, `EM_NEGOCIACAO`, `RECUSADA` ou `DESISTIDA` |
+| **Projeto** | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos | `Project` com `stage` `REGISTRADA` |
+| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
+| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido no aceite. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
 
 O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.
