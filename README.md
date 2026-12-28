@@ -197,7 +197,7 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
 | **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
-| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
+| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. A organização responde quatro perguntas (o que acontece, quem sofre, o que ajudaria, o que oferece). Hoje o envio publica direto, com título e frase tirados do texto: a triagem ainda não existe. Demanda devolvida com pergunta é respondida em `POST /org-portal/demands/:id/triage-answer` | `Demand`, `EtapaSubmissao` |
 | **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
 | **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |

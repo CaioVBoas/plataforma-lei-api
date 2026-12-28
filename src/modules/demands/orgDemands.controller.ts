@@ -7,7 +7,12 @@ import {
   Param,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwtAuth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -15,6 +20,7 @@ import { Role } from '../../common/enums/role.enum';
 import { CurrentUser } from '../../common/decorators/currentUser.decorator';
 import { OrgDemandsService } from './orgDemands.service';
 import { SaveDraftDto } from './dto/saveDraft.dto';
+import { TriageAnswerDto } from './dto/triageAnswer.dto';
 import { AnswerQuestionDto } from './dto/answerQuestion.dto';
 
 @ApiTags('org-portal-demands')
@@ -56,7 +62,17 @@ export class OrgDemandsController {
   }
 
   @Post('draft')
-  @ApiOperation({ summary: 'Criar ou atualizar rascunho de demanda' })
+  @ApiOperation({
+    summary: 'Criar ou atualizar rascunho de demanda',
+    description:
+      'Só `description` é obrigatória. Campo ausente não apaga o que está gravado.',
+  })
+  @ApiResponse({ status: 201, description: 'Rascunho gravado' })
+  @ApiResponse({
+    status: 400,
+    description: 'Texto inválido, ou demanda que não pode mais mudar',
+  })
+  @ApiResponse({ status: 404, description: 'Demanda não encontrada' })
   async saveDraft(
     @CurrentUser() user: { userId: string },
     @Body() dto: SaveDraftDto,
@@ -65,12 +81,42 @@ export class OrgDemandsController {
   }
 
   @Post('submit')
-  @ApiOperation({ summary: 'Enviar demanda para triagem' })
+  @ApiOperation({
+    summary: 'Enviar demanda para triagem',
+    description:
+      'Exige `description`, `affectedPublic`, `expectedOutcome` e ao menos um item em `offers`. Por enquanto publica direto. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
+  })
+  @ApiResponse({ status: 201, description: 'Demanda enviada' })
+  @ApiResponse({
+    status: 400,
+    description: 'Falta resposta, texto inválido ou demanda já enviada',
+  })
+  @ApiResponse({ status: 404, description: 'Demanda não encontrada' })
   async submitForReview(
     @CurrentUser() user: { userId: string },
     @Body() dto: SaveDraftDto,
   ) {
     return this.orgDemandsService.submitForReview(user.userId, dto);
+  }
+
+  @Post(':id/triage-answer')
+  @ApiOperation({
+    summary: 'Responder a pergunta da triagem e reenviar',
+    description:
+      'Só para demanda devolvida com `review.kind` igual a `question`.',
+  })
+  @ApiResponse({ status: 201, description: 'Resposta guardada e reenviada' })
+  @ApiResponse({
+    status: 400,
+    description: 'Resposta vazia ou longa, ou não há pergunta esperando',
+  })
+  @ApiResponse({ status: 404, description: 'Demanda não encontrada' })
+  async answerTriage(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() dto: TriageAnswerDto,
+  ) {
+    return this.orgDemandsService.answerTriage(user.userId, id, dto.answer);
   }
 
   @Delete('draft/:id')
