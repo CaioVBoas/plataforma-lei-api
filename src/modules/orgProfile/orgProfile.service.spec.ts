@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { OrgProfileService } from './orgProfile.service';
@@ -19,7 +20,7 @@ describe('OrgProfileService', () => {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       findUniqueOrThrow: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
-      updateMany: jest.fn<Promise<unknown>, [UpdateCall]>(),
+      updateMany: jest.fn<Promise<{ count: number }>, [UpdateCall]>(),
     },
     demand: { updateMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
@@ -52,6 +53,7 @@ describe('OrgProfileService', () => {
     phone: '(81) 98765-4321',
     channel: 'E-mail institucional',
     tutorialSeen: false,
+    classLimit: null,
     user: { email: LOGIN_EMAIL },
     ...overrides,
   });
@@ -95,6 +97,7 @@ describe('OrgProfileService', () => {
         position: 'Coordenadora',
         phone: '(81) 98765-4321',
         tutorialSeen: false,
+        classLimitDefined: false,
       });
     });
 
@@ -132,6 +135,39 @@ describe('OrgProfileService', () => {
       expect(data.tutorialSeen).toBe(true);
       expect(data.focalName).toBeUndefined();
       expect(data.phone).toBeUndefined();
+    });
+  });
+
+  describe('limite de turmas', () => {
+    it('informa na conta que já foi definido, sem devolver o valor', async () => {
+      prisma.partner.findUnique.mockResolvedValue(stored({ classLimit: 4 }));
+
+      const account = await service.getAccount('3');
+
+      expect(account.classLimitDefined).toBe(true);
+      expect(account).not.toHaveProperty('classLimit');
+    });
+
+    it('grava só se a organização do token ainda não tiver limite', async () => {
+      await service.setClassLimit('3', { classLimit: 4 });
+
+      expect(prisma.partner.findUnique.mock.calls[0][0].where).toEqual({
+        userId: 3,
+      });
+      expect(prisma.partner.updateMany).toHaveBeenCalledWith({
+        where: { id: 7, classLimit: null },
+        data: { classLimit: 4 },
+      });
+    });
+
+    it('recusa a segunda tentativa com 422', async () => {
+      prisma.partner.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.setClassLimit('3', { classLimit: 9 }),
+      ).rejects.toThrow(
+        new BusinessRuleException('O limite de turmas já foi definido.'),
+      );
     });
   });
 

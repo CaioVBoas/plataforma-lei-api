@@ -158,6 +158,8 @@ model Partner {
   tutorialSeen   Boolean      @default(false)
   // Só quem excluiu a conta tem data; a pré-cadastrada pelo L.E.I. fica nula
   accountDeletedAt DateTime?
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -181,7 +183,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -287,7 +288,7 @@ model Demand {
   questions           DemandQuestion[]
   watchers            DemandWatcher[]
   invitations         DemandInvitation[]
-  project             Project?
+  projects            Project[]
 
   @@map("demands")
 }
@@ -356,7 +357,7 @@ model Reference {
 
 model Project {
   id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
+  demandId          Int
   courseId          Int
   title             String
   agreedDeliverable String?          @db.Text
@@ -375,6 +376,7 @@ model Project {
   proposalSections ProposalSection[]
   workloads        Workload[]
 
+  @@index([demandId])
   @@map("projects")
 }
 

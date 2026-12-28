@@ -1,4 +1,5 @@
 import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
+import { AVAILABLE_DEMAND } from './projects.rules';
 
 const REGISTERED = {
   some: { step: EtapaProjeto.SIGAA, doneAt: { not: null } },
@@ -25,9 +26,33 @@ export async function lockCourses(
 }
 
 /**
+ * Demanda de organização que excluiu a conta não volta ao cardápio: sem
+ * projeto em aberto, vira rascunho. Chame depois de encerrar ou apagar o
+ * projeto dela.
+ */
+export async function hideDemandsOfDeletedPartners(
+  tx: Prisma.TransactionClient,
+  demandIds: number[],
+): Promise<void> {
+  // A organização pode estar excluindo a conta agora: quem chegar depois
+  // precisa enxergar o que o primeiro fez com a demanda.
+  await tx.$queryRaw`
+    SELECT "id" FROM "demands" WHERE "id" = ANY(${demandIds}::int[])
+    ORDER BY "id" FOR UPDATE`;
+  await tx.demand.updateMany({
+    where: {
+      id: { in: demandIds },
+      partner: { accountDeletedAt: { not: null } },
+      ...AVAILABLE_DEMAND,
+    },
+    data: { stage: EtapaSubmissao.RASCUNHO },
+  });
+}
+
+/**
  * Apaga os projetos ainda sem registro no SIGAA e devolve as demandas ao
- * cardápio, menos as de organização que excluiu a conta: essas viram rascunho.
- * Chame depois de `lockCourses`.
+ * cardápio, menos as de organização que excluiu a conta. Chame depois de
+ * `lockCourses`.
  */
 export async function releaseUnregisteredProjects(
   tx: Prisma.TransactionClient,
@@ -37,23 +62,12 @@ export async function releaseUnregisteredProjects(
     where: { AND: [where, { NOT: { milestones: REGISTERED } }] },
     select: { id: true, demandId: true },
   });
-  const demandIds = projects.map((project) => project.demandId);
-
-  // A organização pode estar excluindo a conta agora: quem chegar depois
-  // precisa enxergar o que o primeiro fez com a demanda.
-  await tx.$queryRaw`
-    SELECT "id" FROM "demands" WHERE "id" = ANY(${demandIds}::int[])
-    ORDER BY "id" FOR UPDATE`;
-
   const { count } = await tx.project.deleteMany({
     where: { id: { in: projects.map((project) => project.id) } },
   });
-  await tx.demand.updateMany({
-    where: {
-      id: { in: demandIds },
-      partner: { accountDeletedAt: { not: null } },
-    },
-    data: { stage: EtapaSubmissao.RASCUNHO },
-  });
+  await hideDemandsOfDeletedPartners(
+    tx,
+    projects.map((project) => project.demandId),
+  );
   return count;
 }

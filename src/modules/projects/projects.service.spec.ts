@@ -1,14 +1,10 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  EtapaProjeto,
-  EtapaSubmissao,
-  NivelCurso,
-  Prisma,
-} from '@prisma/client';
+import { EtapaProjeto, EtapaSubmissao, NivelCurso } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { Adoption, MilestoneStep } from './projects.steps';
+import { AVAILABLE_DEMAND } from './projects.rules';
 import { ProjectsService } from './projects.service';
 
 const ETAPAS = [
@@ -35,7 +31,7 @@ const baseDemand = {
   title: 'Painel das Feiras',
   level: NivelCurso.INTERMEDIARIO,
   stage: EtapaSubmissao.PUBLICADA,
-  project: null,
+  projects: [],
 };
 
 const baseCourse = {
@@ -44,7 +40,6 @@ const baseCourse = {
   semester: '2026.2',
   enrolledStudents: 35,
   teamSize: 5,
-  projectCapacity: 3,
   expectedLevel: NivelCurso.INTERMEDIARIO,
 };
 
@@ -88,7 +83,7 @@ describe('ProjectsService', () => {
     },
     projectMilestone: { updateMany: jest.fn() },
     proposalSection: { update: jest.fn() },
-    $queryRaw: jest.fn(),
+    $queryRaw: jest.fn<Promise<unknown>, [TemplateStringsArray, number]>(),
     $transaction: jest.fn(),
   };
 
@@ -121,7 +116,6 @@ describe('ProjectsService', () => {
       prisma.demand.findUnique.mockResolvedValue(baseDemand);
       prisma.course.findFirst.mockResolvedValue(baseCourse);
       prisma.academicCalendar.findUnique.mockResolvedValue(calendar);
-      prisma.project.count.mockResolvedValue(0);
       prisma.project.create.mockImplementation(
         ({ data }: { data: { milestones: unknown } }) => ({
           ...projectWith(),
@@ -130,14 +124,17 @@ describe('ProjectsService', () => {
       );
     });
 
-    it('responde 404 quando a demanda saiu do cardápio depois da consulta', async () => {
-      prisma.$queryRaw.mockResolvedValue([
-        { email: 'paola@ufpe.br', stage: EtapaSubmissao.RASCUNHO },
-      ]);
-      await expect(service.adopt('1', dto)).rejects.toBeInstanceOf(
-        NotFoundException,
+    it('trava turma e demanda antes de conferir se ela está disponível', async () => {
+      await service.adopt('1', dto);
+
+      const locked = prisma.$queryRaw.mock.calls.map(
+        ([sql]) => /FROM "(\w+)"/.exec(sql.join('?'))?.[1],
       );
-      expect(prisma.project.create).not.toHaveBeenCalled();
+      expect(locked).toEqual(['users', 'courses', 'demands']);
+      expect(prisma.$queryRaw.mock.calls[2][1]).toBe(10);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[2]).toBeLessThan(
+        prisma.demand.findUnique.mock.invocationCallOrder[0],
+      );
     });
 
     it('cria o projeto com 6 etapas, plano e carga horária', async () => {
@@ -181,29 +178,19 @@ describe('ProjectsService', () => {
       expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['do próprio docente (clique duplo)', 7, 'Você'],
-      ['de outro docente', 99, 'Outro docente'],
-    ])(
-      'na corrida com projeto %s, devolve erro de regra',
-      async (_, professorId, subject) => {
-        prisma.project.create.mockRejectedValue(
-          new Prisma.PrismaClientKnownRequestError('unique', {
-            code: 'P2002',
-            clientVersion: 'test',
-          }),
-        );
-        prisma.project.findUnique.mockResolvedValue({
-          course: { professorId, coTeachers: [] },
-        });
+    it('leva de novo a demanda cujos projetos já encerraram', async () => {
+      prisma.demand.findUnique.mockResolvedValue({
+        ...baseDemand,
+        projects: [
+          projectWith([EtapaProjeto.ENCERRAMENTO]),
+          projectWith([EtapaProjeto.ENCERRAMENTO]),
+        ],
+      });
 
-        await expect(service.adopt('1', dto)).rejects.toThrow(
-          new BusinessRuleException(
-            `${subject} já levou esta demanda para uma disciplina.`,
-          ),
-        );
-      },
-    );
+      await service.adopt('1', dto);
+
+      expect(prisma.project.create).toHaveBeenCalledTimes(1);
+    });
 
     it('não disfarça outras falhas de escrita', async () => {
       const failure = new Error('conexão perdida');
@@ -221,12 +208,16 @@ describe('ProjectsService', () => {
       async (_, professorId, coTeacherIds: number[], subject) => {
         prisma.demand.findUnique.mockResolvedValue({
           ...baseDemand,
-          project: {
-            course: {
-              professorId,
-              coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
+          projects: [
+            projectWith([EtapaProjeto.ENCERRAMENTO]),
+            {
+              ...projectWith(),
+              course: {
+                professorId,
+                coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
+              },
             },
-          },
+          ],
         });
 
         await expect(service.adopt('1', dto)).rejects.toThrow(
@@ -238,9 +229,13 @@ describe('ProjectsService', () => {
       },
     );
 
-    it('rejeita turma sem vagas livres', async () => {
-      prisma.project.count.mockResolvedValue(3);
-      await expect(service.adopt('1', dto)).rejects.toThrow(/vagas/);
+    it('não limita quantos projetos a turma tem', async () => {
+      await service.adopt('1', dto);
+      prisma.demand.findUnique.mockResolvedValue({ ...baseDemand, id: 11 });
+      await service.adopt('1', { ...dto, demandId: 11 });
+
+      expect(prisma.project.create).toHaveBeenCalledTimes(2);
+      expect(prisma.project.count).not.toHaveBeenCalled();
     });
 
     it('rejeita demanda acima do nível do curso', async () => {
@@ -379,6 +374,14 @@ describe('ProjectsService', () => {
           data: { outcomeSummary: 'Em uso na ONG', outcomeAdoption: 'EM_USO' },
         }),
       );
+      expect(prisma.demand.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: [10] },
+          partner: { accountDeletedAt: { not: null } },
+          ...AVAILABLE_DEMAND,
+        },
+        data: { stage: EtapaSubmissao.RASCUNHO },
+      });
     });
 
     it('não conclui a mesma etapa duas vezes', async () => {

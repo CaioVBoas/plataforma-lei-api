@@ -42,7 +42,6 @@ describe('DisciplinesService', () => {
     expectedLevel: NivelCurso.INTERMEDIARIO,
     enrolledStudents: 40,
     teamSize: 5,
-    projectCapacity: 3,
     calendar: { isCurrent: true },
     skills: [{ skill: { name: 'React' } }],
     coTeachers: [
@@ -58,7 +57,6 @@ describe('DisciplinesService', () => {
     level: 'advanced',
     students: 40,
     teamSize: 5,
-    projectSlots: 3,
     skills: ['React', ' React ', 'Node'],
   };
 
@@ -102,7 +100,6 @@ describe('DisciplinesService', () => {
         level: 'intermediate',
         students: 40,
         teamSize: 5,
-        projectSlots: 3,
         skills: ['React'],
         coTeachers: [{ email: 'c@cin.ufpe.br', name: 'Colega' }],
         activeProjects: 2,
@@ -120,8 +117,10 @@ describe('DisciplinesService', () => {
         OR: [{ professorId: 1 }, { coTeachers: { some: { professorId: 1 } } }],
       });
       expect(args.select._count.select.projects.where).toEqual({
-        milestones: {
-          none: { step: 'ENCERRAMENTO', doneAt: { not: null } },
+        NOT: {
+          milestones: {
+            some: { step: 'ENCERRAMENTO', doneAt: { not: null } },
+          },
         },
       });
     });
@@ -197,17 +196,13 @@ describe('DisciplinesService', () => {
   });
 
   describe('update', () => {
-    it('recusa reduzir vagas abaixo dos projetos em curso', async () => {
-      await expect(
-        service.update('7', 10, { projectSlots: 1 }),
-      ).rejects.toThrow(
-        'A disciplina já tem 2 projetos em curso. As vagas não podem ficar abaixo disso.',
+    it('atualiza turma que já tem vários projetos em aberto', async () => {
+      prisma.course.findFirst.mockResolvedValue(
+        course({ _count: { projects: 5 } }),
       );
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
 
-    it('aceita vagas iguais aos projetos em curso', async () => {
-      await service.update('7', 10, { projectSlots: 2 });
+      await service.update('7', 10, { name: 'Novo' });
+
       expect(tx.course.update).toHaveBeenCalled();
     });
 
@@ -269,7 +264,7 @@ describe('DisciplinesService', () => {
       await service.inviteCoTeacher('7', 10, '  Colega@CIN.UFPE.BR ');
 
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
-        user: { email: { equals: 'colega@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'colega@cin.ufpe.br' },
       });
       expect(tx.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },
@@ -352,7 +347,7 @@ describe('DisciplinesService', () => {
       expect(
         tx.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
       ).toEqual({
-        user: { email: { equals: 'c@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'c@cin.ufpe.br' },
       });
       expect(dto.coTeachers).toEqual([]);
     });

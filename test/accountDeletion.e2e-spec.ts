@@ -157,7 +157,6 @@ describe('Exclusão de conta (Postgres real)', () => {
         code: randomUUID(),
         semester: SEMESTER,
         enrolledStudents: 30,
-        projectCapacity: 9,
         coTeachers: {
           create: coTeacherIds.map((id) => ({ professorId: id })),
         },
@@ -169,10 +168,10 @@ describe('Exclusão de conta (Postgres real)', () => {
   async function createProject(
     partnerId: number,
     courseId: number,
-    { registered }: { registered: boolean },
+    options: { registered: boolean; doneSteps?: number; demandId?: number },
   ): Promise<{ id: number; demandId: number }> {
-    const demandId = await createDemand(partnerId);
-    const doneSteps = registered ? 3 : 2;
+    const demandId = options.demandId ?? (await createDemand(partnerId));
+    const doneSteps = options.doneSteps ?? (options.registered ? 3 : 2);
     const { id } = await db.project.create({
       data: {
         demandId,
@@ -759,6 +758,101 @@ describe('Exclusão de conta (Postgres real)', () => {
       expect(await remainingProjects([dropped.id, other.id])).toEqual([
         other.id,
       ]);
+    });
+
+    describe('com projeto encerrado', () => {
+      const closed = { registered: true, doneSteps: STEPS.length };
+      const readyToClose = { registered: true, doneSteps: STEPS.length - 1 };
+
+      const closeProject = (professor: Account, projectId: number) =>
+        send('patch', `/projects/${projectId}/milestones/closing`, professor, {
+          outcome: { summary: 'Entregue', adoption: 'in_use' },
+        });
+
+      it('tira do cardápio a demanda que só tem projeto encerrado', async () => {
+        const org = await createOrganization();
+        const otherOrg = await createOrganization();
+        const professor = await createProfessor();
+        const reader = await createProfessor();
+        const course = await createCourse(professor.id);
+        const finished = await createProject(org.id, course, closed);
+        const resumed = await createProject(org.id, course, closed);
+        const open = await createProject(org.id, course, {
+          registered: false,
+          demandId: resumed.demandId,
+        });
+        const spared = await createProject(otherOrg.id, course, closed);
+        expect(await inMenu(reader, finished.demandId)).toBe(true);
+
+        expect((await deleteOrganization(org)).status).toBe(204);
+
+        expect(await stageOf(finished.demandId)).toBe(EtapaSubmissao.RASCUNHO);
+        expect(await inMenu(reader, finished.demandId)).toBe(false);
+        expect(await stageOf(resumed.demandId)).toBe(EtapaSubmissao.PUBLICADA);
+        expect(await inMenu(reader, spared.demandId)).toBe(true);
+        expect(
+          (await send('get', `/projects/${finished.id}`, professor)).status,
+        ).toBe(200);
+
+        const path = `/projects/${open.id}/withdraw`;
+        expect((await send('delete', path, professor)).status).toBe(204);
+        expect(await stageOf(resumed.demandId)).toBe(EtapaSubmissao.RASCUNHO);
+        expect(await remainingProjects([finished.id, resumed.id])).toEqual([
+          finished.id,
+          resumed.id,
+        ]);
+      });
+
+      it('encerrar só devolve ao cardápio a demanda de quem continua', async () => {
+        const org = await createOrganization();
+        const otherOrg = await createOrganization();
+        const professor = await createProfessor();
+        const reader = await createProfessor();
+        const course = await createCourse(professor.id);
+        const project = await createProject(org.id, course, readyToClose);
+        const spared = await createProject(otherOrg.id, course, readyToClose);
+        const shared = await createProject(org.id, course, readyToClose);
+        await createProject(org.id, course, {
+          registered: false,
+          demandId: shared.demandId,
+        });
+        await deleteOrganization(org);
+        expect(await stageOf(project.demandId)).toBe(EtapaSubmissao.PUBLICADA);
+
+        for (const { id } of [project, spared, shared]) {
+          expect((await closeProject(professor, id)).status).toBe(200);
+        }
+
+        expect(await stageOf(project.demandId)).toBe(EtapaSubmissao.RASCUNHO);
+        expect(await inMenu(reader, project.demandId)).toBe(false);
+        expect(await inMenu(reader, spared.demandId)).toBe(true);
+        expect(await stageOf(shared.demandId)).toBe(EtapaSubmissao.PUBLICADA);
+      });
+
+      it.each([
+        ['encerramento primeiro', false],
+        ['organização primeiro', true],
+      ])('encerramento simultâneo, %s', async (_, organizationFirst) => {
+        const org = await createOrganization();
+        const professor = await createProfessor();
+        const course = await createCourse(professor.id);
+        const project = await createProject(org.id, course, readyToClose);
+        const actions = [
+          () => closeProject(professor, project.id),
+          () => deleteOrganization(org),
+        ];
+
+        const responses = await raceAgainst(
+          [
+            'SELECT 1 FROM demands WHERE id = $1 FOR UPDATE',
+            [project.demandId],
+          ],
+          organizationFirst ? actions.reverse() : actions,
+        );
+
+        expect(responses.every(({ status }) => status < 300)).toBe(true);
+        expect(await stageOf(project.demandId)).toBe(EtapaSubmissao.RASCUNHO);
+      });
     });
 
     describe('com um docente agindo no mesmo instante', () => {

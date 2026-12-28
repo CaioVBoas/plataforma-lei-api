@@ -62,12 +62,13 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, uma demanda publicada e duas contas, ambas com a senha `Senha123!`:
+O seed cria um semestre, uma disciplina, uma demanda publicada e três contas, todas com a senha `Senha123!`:
 
 | Papel | E-mail |
 | --- | --- |
 | Docente | `paola.accioly@ufpe.br` |
 | Organização | `renata.vasconcelos@exemplo.org.br` |
+| Organização sem limite de turmas | `marcos.lima@exemplo.org.br` |
 
 Para entrar, use o Swagger ou:
 
@@ -183,7 +184,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
 | `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
-| `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
@@ -195,22 +196,23 @@ Fora de produção, o código de verificação pode voltar na resposta, no campo
 Tudo roda em uma transação, e o token antigo deixa de valer na hora.
 
 - **Docente:** foto, telefone, e-mail, senha e nome são apagados. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". No registro anonimizado continuam o departamento (`department`), a pausa (`paused`) e o número de projetos por semestre (`projectsPerSemester`). Se não sobra nada disso, o cadastro inteiro é apagado.
-- **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As demandas sem projeto saem do cardápio e viram rascunho. As que têm projeto continuam com a turma e, se o docente desistir, também viram rascunho. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
+- **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As demandas sem projeto em aberto, inclusive as que só têm projeto encerrado, saem do cardápio e viram rascunho. As que têm projeto em aberto continuam com a turma e viram rascunho quando ele termina, por desistência ou encerramento. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
 
 Textos livres (demanda, pergunta, resposta, plano) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
 
-`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, a adoção, a conclusão de etapa, o envio de demanda e a resposta a pergunta. Criar ou editar turma, editar o plano, perguntar e salvar rascunho ainda não usam. Quem apaga projeto usa `lockCourses` e `releaseUnregisteredProjects`. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, a adoção, a conclusão de etapa, o envio de demanda e a resposta a pergunta. Criar ou editar turma, editar o plano, perguntar e salvar rascunho ainda não usam. Quem apaga projeto usa `lockCourses` e `releaseUnregisteredProjects`; quem encerra usa `hideDemandsOfDeletedPartners`. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ## Glossário do domínio
 
 | Termo | Significado | No código |
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
+| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas que ainda não viraram projeto | `GET /demands/menu` |
+| **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
 | **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
-| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Cada demanda gera no máximo um projeto; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA devolve a demanda ao cardápio | `Project` |
+| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Uma demanda pode gerar vários projetos ao longo do tempo, mas só um em aberto por vez; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA ou encerrar o projeto devolve a demanda ao cardápio, menos quando a organização excluiu a conta. A disciplina não tem limite de projetos | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |

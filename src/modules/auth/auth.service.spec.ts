@@ -31,7 +31,11 @@ describe('AuthService', () => {
     user: { create: createMock() },
     student: { create: createMock() },
     professor: { create: createMock() },
-    partner: { create: createMock() },
+    partner: {
+      create: createMock(),
+      findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
+    },
+    $executeRaw: jest.fn<Promise<number>, [TemplateStringsArray, string]>(),
   };
 
   const prisma = {
@@ -40,7 +44,7 @@ describe('AuthService', () => {
       updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     },
     partner: {
-      findFirst: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
     },
     $transaction: jest.fn<unknown, [(client: typeof tx) => unknown]>(),
   };
@@ -306,6 +310,7 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      classLimit: 3,
       code: '123456',
     };
 
@@ -317,6 +322,36 @@ describe('AuthService', () => {
         role: PapelUsuario.PARCEIRO,
       });
       tx.partner.create.mockResolvedValue({ name: dto.name });
+      tx.partner.findMany.mockResolvedValue([]);
+    });
+
+    it('trava o nome normalizado antes de conferir se já existe', async () => {
+      await service.registerPartner({ ...dto, name: '  ONG Verde Recife ' });
+
+      expect(tx.$executeRaw.mock.calls[0][1]).toBe('ong verde recife');
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.partner.findMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('grava o nome sem os espaços das pontas', async () => {
+      await service.registerPartner({ ...dto, name: '  ONG Verde Recife ' });
+
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        name: 'ONG Verde Recife',
+      });
+    });
+
+    it('recusa nome de organização existente, mesmo sem conta, sem criar nada', async () => {
+      tx.partner.findMany.mockResolvedValue([{ name: 'ong verde recife ' }]);
+
+      await expect(service.registerPartner(dto)).rejects.toThrow(
+        new ConflictException(
+          'Já existe um cadastro com o nome desta organização. Fale com o L.E.I.',
+        ),
+      );
+      expect(tx.partner.create).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
     });
 
     it('cria User e Partner dentro da mesma transação, sem traduzir o type', async () => {
@@ -337,6 +372,14 @@ describe('AuthService', () => {
         location: dto.location,
         focalName: dto.focalName,
         focalRole: dto.focalRole,
+      });
+    });
+
+    it('grava o limite de turmas informado no cadastro', async () => {
+      await service.registerPartner(dto);
+
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        classLimit: 3,
       });
     });
 
@@ -370,6 +413,43 @@ describe('AuthService', () => {
 
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
+  });
+
+  describe('nome da organização ao pedir o código', () => {
+    const dto = {
+      email: 'outra@exemplo.org',
+      password: 'senhaSegura123',
+      name: 'ONG Verde Recife',
+      type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+      location: 'Recife',
+      focalName: 'Ana',
+      focalRole: 'Coordenadora',
+      classLimit: 3,
+    };
+
+    beforeEach(() => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.partner.findMany.mockResolvedValue([{ name: 'ONG Verde Recife' }]);
+    });
+
+    it.each(['ONG Verde Recife', 'ong VERDE recife', '  ONG Verde Recife  '])(
+      'recusa "%s" sem enviar e-mail',
+      async (name) => {
+        await expect(
+          service.requestPartnerSignupCode({ ...dto, name }),
+        ).rejects.toThrow(ConflictException);
+        expect(emailSender.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['%', 'ONG%', 'ONG Verde Recif_'])(
+      'compara "%s" ao pé da letra',
+      async (name) => {
+        await expect(
+          service.requestPartnerSignupCode({ ...dto, name }),
+        ).resolves.toMatchObject({ sentTo: dto.email });
+      },
+    );
   });
 
   describe('payload do JWT', () => {
@@ -721,7 +801,7 @@ describe('AuthService', () => {
 
       it('vale para os três fluxos', async () => {
         env = { EXPOSE_DEMO_CODE: 'true' };
-        prisma.partner.findFirst.mockResolvedValue(null);
+        prisma.partner.findMany.mockResolvedValue([]);
 
         const partner = await service.requestPartnerSignupCode({
           email: 'contato@ongverde.org',
@@ -731,6 +811,7 @@ describe('AuthService', () => {
           location: 'Recife',
           focalName: 'Ana',
           focalRole: 'Coordenadora',
+          classLimit: 3,
         });
         prisma.user.findUnique.mockResolvedValue({
           id: 5,
@@ -768,11 +849,12 @@ describe('AuthService', () => {
         location: 'Boa Viagem, Recife',
         focalName: 'Ana Souza',
         focalRole: 'Coordenadora de projetos',
+        classLimit: 3,
       };
 
       beforeEach(() => {
         prisma.user.findUnique.mockResolvedValue(null);
-        prisma.partner.findFirst.mockResolvedValue(null);
+        prisma.partner.findMany.mockResolvedValue([]);
         tx.user.create.mockResolvedValue({
           id: 10,
           email: 'novo@cin.ufpe.br',

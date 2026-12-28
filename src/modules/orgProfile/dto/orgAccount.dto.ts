@@ -19,4 +19,11 @@ export class OrgAccountDto {
 
   @ApiProperty({ example: false })
   tutorialSeen: boolean;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Se a organização já definiu o limite de turmas. O valor não volta.',
+  })
+  classLimitDefined: boolean;
 }

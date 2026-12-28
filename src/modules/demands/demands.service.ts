@@ -12,7 +12,13 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import { CLOSED_PROJECT } from '../projects/projects.rules';
+import {
+  AVAILABLE_DEMAND,
+  CLOSED_PROJECT,
+  isDemandAvailable,
+  isProjectOpen,
+  byMostRecent,
+} from '../projects/projects.rules';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -64,9 +70,10 @@ export const DEMAND_INCLUDE = {
   partner: {
     include: {
       demands: {
-        where: { project: CLOSED_PROJECT },
+        where: { projects: { some: CLOSED_PROJECT } },
         include: {
-          project: {
+          projects: {
+            where: CLOSED_PROJECT,
             include: {
               course: {
                 include: {
@@ -104,15 +111,16 @@ export const DEMAND_INCLUDE = {
       },
     },
   },
-  project: {
+  projects: {
     include: {
       course: {
         include: {
-          professor: true,
           coTeachers: true,
         },
       },
+      milestones: true,
     },
+    orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
   },
 } satisfies Prisma.DemandInclude;
 
@@ -157,7 +165,7 @@ export class DemandsService {
     const demands = await this.prisma.demand.findMany({
       where: {
         stage: EtapaSubmissao.PUBLICADA,
-        project: null,
+        ...AVAILABLE_DEMAND,
       },
       include: DEMAND_INCLUDE,
       orderBy: { id: 'asc' },
@@ -180,15 +188,15 @@ export class DemandsService {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    const isMine = Boolean(
-      demand.project &&
-      currentProfessor &&
-      this.teaches(demand.project.course, currentProfessor.id),
+    // Vêm do mais recente para o mais antigo.
+    const myProject = demand.projects.find(
+      (project) =>
+        currentProfessor && this.teaches(project.course, currentProfessor.id),
     );
     return {
       demand: this.mapDemand(demand, currentProfessor),
       organization: this.mapOrganization(demand.partner),
-      ...(isMine ? { projectId: String(demand.project?.id) } : {}),
+      ...(myProject ? { projectId: String(myProject.id) } : {}),
     };
   }
 
@@ -199,7 +207,12 @@ export class DemandsService {
       where: { id },
       include: {
         partner: { select: { accountDeletedAt: true } },
-        project: { include: { course: { include: { coTeachers: true } } } },
+        projects: {
+          include: {
+            course: { include: { coTeachers: true } },
+            milestones: true,
+          },
+        },
       },
     });
 
@@ -227,8 +240,10 @@ export class DemandsService {
         'A organização saiu da plataforma, então esta demanda não volta ao cardápio.',
       );
     } else if (
-      demand.project &&
-      !this.teaches(demand.project.course, professor.id)
+      demand.projects.some(
+        (project) =>
+          isProjectOpen(project) && !this.teaches(project.course, professor.id),
+      )
     ) {
       // Num clique duplo, a segunda marcação não pode virar erro.
       await this.prisma.demandWatcher.createMany({
@@ -269,14 +284,14 @@ export class DemandsService {
 
     const demand = await this.prisma.demand.findUnique({
       where: { id },
-      include: { project: true },
+      include: { projects: { include: { milestones: true } } },
     });
 
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (demand.project) {
+    if (!isDemandAvailable(demand.projects)) {
       throw new BadRequestException(
         'Esta demanda já virou projeto. Fale com a organização pelo contato do projeto.',
       );
@@ -314,7 +329,9 @@ export class DemandsService {
     demand: DemandWithRelations,
     currentProfessor: ProfessorWithUser | null,
   ): DemandDto {
-    const status: DemandStatusDto = demand.project ? 'in-project' : 'open';
+    const status: DemandStatusDto = isDemandAvailable(demand.projects)
+      ? 'open'
+      : 'in-project';
 
     const watching = Boolean(
       currentProfessor &&
@@ -322,7 +339,11 @@ export class DemandsService {
     );
 
     let invitation: DemandInvitationDto | undefined = undefined;
-    if (currentProfessor && demand.invitations) {
+    const alreadyTaken = Boolean(
+      currentProfessor &&
+      demand.projects.some((p) => this.teaches(p.course, currentProfessor.id)),
+    );
+    if (currentProfessor && demand.invitations && !alreadyTaken) {
       const inv = demand.invitations.find(
         (i) => i.professorId === currentProfessor.id,
       );
@@ -417,19 +438,17 @@ export class DemandsService {
 
   mapOrganization(partner: DemandWithRelations['partner']): OrganizationDto {
     const history: OrganizationHistoryEntryDto[] = [];
-    if (partner.demands) {
-      for (const d of partner.demands) {
-        if (d.project && d.project.course) {
-          history.push({
-            title: d.project.title,
-            semester: d.project.course.semester,
-            disciplineName: d.project.course.name,
-            teacherName: d.project.course.professor?.name || '',
-            result:
-              d.project.outcomeSummary || d.project.agreedDeliverable || '',
-          });
-        }
-      }
+    const closedProjects = (
+      partner.demands?.flatMap((d) => d.projects) ?? []
+    ).sort(byMostRecent);
+    for (const project of closedProjects) {
+      history.push({
+        title: project.title,
+        semester: project.course.semester,
+        disciplineName: project.course.name,
+        teacherName: project.course.professor?.name || '',
+        result: project.outcomeSummary || project.agreedDeliverable || '',
+      });
     }
 
     const orgType =

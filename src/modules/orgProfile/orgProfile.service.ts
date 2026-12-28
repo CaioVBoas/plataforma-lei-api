@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { EtapaSubmissao, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { DELETED_FOCAL_NAME } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
@@ -16,8 +17,10 @@ import {
   ChangePasswordDto,
   DeleteAccountDto,
 } from '../auth/dto/accessAccount.dto';
+import { AVAILABLE_DEMAND } from '../projects/projects.rules';
 import { OrgAccountDto } from './dto/orgAccount.dto';
 import { OrgProfileDto } from './dto/orgProfile.dto';
+import { SetClassLimitDto } from './dto/setClassLimit.dto';
 import { UpdateOrgAccountDto } from './dto/updateOrgAccount.dto';
 import { UpdateOrgImagesDto } from './dto/updateOrgImages.dto';
 import { UpdateOrgProfileDto } from './dto/updateOrgProfile.dto';
@@ -41,6 +44,7 @@ const ORG_SELECT = {
   phone: true,
   channel: true,
   tutorialSeen: true,
+  classLimit: true,
   user: { select: { email: true } },
 } satisfies Prisma.PartnerSelect;
 
@@ -75,6 +79,19 @@ export class OrgProfileService {
     });
 
     return toAccountDto(updated);
+  }
+
+  async setClassLimit(userId: string, dto: SetClassLimitDto): Promise<void> {
+    const partner = await this.getPartner(userId);
+
+    // A condição vai na própria gravação: num clique duplo, só uma passa.
+    const { count } = await this.prisma.partner.updateMany({
+      where: { id: partner.id, classLimit: null },
+      data: { classLimit: dto.classLimit },
+    });
+    if (count === 0) {
+      throw new BusinessRuleException('O limite de turmas já foi definido.');
+    }
   }
 
   async getProfile(userId: string): Promise<OrgProfileDto> {
@@ -169,7 +186,7 @@ export class OrgProfileService {
         SELECT "id" FROM "demands" WHERE "partnerId" = ${partner.id}
         ORDER BY "id" FOR UPDATE`;
       await tx.demand.updateMany({
-        where: { partnerId: partner.id, project: null },
+        where: { partnerId: partner.id, ...AVAILABLE_DEMAND },
         data: { stage: EtapaSubmissao.RASCUNHO },
       });
       await tx.demandQuestion.updateMany({
@@ -270,6 +287,7 @@ function toAccountDto(partner: OrgRecord): OrgAccountDto {
     position: partner.focalRole ?? '',
     phone: partner.phone ?? '',
     tutorialSeen: partner.tutorialSeen,
+    classLimitDefined: partner.classLimit !== null,
   };
 }
 

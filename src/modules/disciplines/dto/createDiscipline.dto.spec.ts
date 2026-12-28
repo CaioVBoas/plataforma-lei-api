@@ -8,7 +8,6 @@ const valid = {
   level: 'intro',
   students: 30,
   teamSize: 5,
-  projectSlots: 1,
   skills: [' React '],
 };
 
@@ -29,7 +28,6 @@ describe('CreateDisciplineDto', () => {
     ['level', 'basic'],
     ['students', 0],
     ['teamSize', 0],
-    ['projectSlots', 0],
     ['skills', []],
     ['skills', ['  ']],
   ])('recusa %s = %j', async (field, value) => {
