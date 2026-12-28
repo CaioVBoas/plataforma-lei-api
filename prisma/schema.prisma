@@ -57,6 +57,19 @@ enum EtapaProjeto {
   ENCERRAMENTO
 }
 
+enum TipoExecucaoIa {
+  TRIAGEM
+  MATCH
+  INDICACAO
+  TRADUCAO
+}
+
+enum StatusExecucaoIa {
+  OK
+  ERRO_PROVEDOR
+  SAIDA_INVALIDA
+}
+
 // ---------------------------------------------------------------------------
 // Calendário Semestral Oficial
 // ---------------------------------------------------------------------------
@@ -286,6 +299,7 @@ model Demand {
   watchers            DemandWatcher[]
   invitations         DemandInvitation[]
   project             Project?
+  aiRuns              AiRun[]
 
   @@map("demands")
 }
@@ -418,4 +432,34 @@ model Workload {
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@map("workloads")
+}
+
+// ---------------------------------------------------------------------------
+// Inteligência Artificial
+// ---------------------------------------------------------------------------
+
+/// Uma linha por chamada ao provedor, inclusive as que falharam.
+model AiRun {
+  id            Int              @id @default(autoincrement())
+  demandId      Int?
+  kind          TipoExecucaoIa
+  status        StatusExecucaoIa
+  provider      String
+  model         String
+  promptVersion String
+  input         Json
+  output        Json?
+  rawOutput     String?          @db.Text
+  error         String?          @db.Text
+  inputTokens   Int?
+  outputTokens  Int?
+  costUsd       Decimal?         @db.Decimal(12, 8)
+  latencyMs     Int
+  attempt       Int
+  createdAt     DateTime         @default(now())
+
+  demand Demand? @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@index([demandId, createdAt])
+  @@map("ai_runs")
 }
