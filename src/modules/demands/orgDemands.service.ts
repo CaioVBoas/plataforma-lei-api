@@ -13,6 +13,7 @@ import {
   AdocaoResultado,
   Demand,
   Partner,
+  Prisma,
   Professor,
   Project,
   ProjectMilestone,
@@ -23,11 +24,12 @@ import {
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
 import { SaveDraftDto } from './dto/saveDraft.dto';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
 export type SubmissionStage = 'draft' | 'in-review' | 'needs-changes';
-export type OrgDemandStage = SubmissionStage | 'open' | 'in-project' | 'done';
+export type OrgDemandStage = SubmissionStage | 'open' | 'in-project';
 
 export interface SubmissionReview {
   note: string;
@@ -74,7 +76,8 @@ export interface OrgDemandSummary {
   stage: OrgDemandStage;
   date: string;
   unanswered: number;
-  projectId?: string;
+  projectIds: string[];
+  projects: OrgProjectSummary[];
   review?: SubmissionReview;
   archived?: boolean;
 }
@@ -147,8 +150,17 @@ export type OrgDemandDetail =
       kind: 'published';
       stage: OrgDemandStage;
       demand: DemandView;
-      project?: OrgProjectSummary;
+      projects: OrgProjectSummary[];
     };
+
+/** Projetos da demanda como a organização os vê, do mais recente ao mais antigo. */
+const ORG_PROJECTS = {
+  include: {
+    milestones: true,
+    course: { include: { professor: true } },
+  },
+  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+} satisfies Prisma.Demand$projectsArgs;
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -196,12 +208,7 @@ export class OrgDemandsService {
         skills: { include: { skill: true } },
         references: true,
         questions: true,
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        projects: ORG_PROJECTS,
       },
       orderBy: { updatedAt: 'desc' },
     });
@@ -228,7 +235,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: true,
+        projects: { include: { milestones: true } },
       },
     });
 
@@ -269,12 +276,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        projects: ORG_PROJECTS,
       },
     });
 
@@ -312,9 +314,7 @@ export class OrgDemandsService {
       kind: 'published',
       stage: summary.stage,
       demand: this.toPublishedDemand(demand),
-      project: demand.project
-        ? this.toOrgProjectSummary(demand.project)
-        : undefined,
+      projects: summary.projects,
     };
   }
 
@@ -568,14 +568,14 @@ export class OrgDemandsService {
 
     const demand = await this.prisma.demand.findFirst({
       where: { id: demandId, partnerId: partner.id },
-      include: { project: true },
+      include: { projects: { include: { milestones: true } } },
     });
 
     if (!demand) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (demand.project) {
+    if (!isDemandAvailable(demand.projects)) {
       throw new BadRequestException(
         'A demanda virou projeto. Agora a conversa é direto com o docente.',
       );
@@ -612,7 +612,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: true,
+        projects: { include: { milestones: true } },
       },
     });
 
@@ -743,7 +743,10 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       questions?: DemandQuestion[];
-      project?: (Project & { milestones?: ProjectMilestone[] }) | null;
+      projects: (Project & {
+        milestones: ProjectMilestone[];
+        course?: (Course & { professor?: Professor | null }) | null;
+      })[];
     },
   ): OrgDemandSummary {
     let stage: OrgDemandStage;
@@ -765,16 +768,12 @@ export class OrgDemandsService {
         .split('T')[0];
     } else {
       // PUBLICADA
-      const project = demand.project;
-      if (project) {
-        const isDone = project.milestones?.some(
-          (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt != null,
-        );
-        stage = isDone ? 'done' : 'in-project';
-        date = (project.createdAt ?? demand.publishedAt ?? demand.updatedAt)
+      const openProject = demand.projects.find(isProjectOpen);
+      if (openProject) {
+        stage = 'in-project';
+        date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
-        unanswered = 0;
       } else {
         stage = 'open';
         date = (demand.publishedAt ?? demand.updatedAt)
@@ -804,7 +803,10 @@ export class OrgDemandsService {
       stage,
       date,
       unanswered,
-      projectId: demand.project ? String(demand.project.id) : undefined,
+      projectIds: demand.projects.map((project) => String(project.id)),
+      projects: demand.projects.map((project) =>
+        this.toOrgProjectSummary(project),
+      ),
       review,
     };
   }
@@ -872,7 +874,7 @@ export class OrgDemandsService {
       skills?: { skill: Skill }[];
       references?: Reference[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
-      project?: Project | null;
+      projects: { milestones: ProjectMilestone[] }[];
     },
   ): DemandView {
     const levelMap: Record<NivelCurso, 'intro' | 'intermediate' | 'advanced'> =
@@ -909,7 +911,7 @@ export class OrgDemandsService {
       publishedAt: (demand.publishedAt ?? demand.createdAt)
         .toISOString()
         .split('T')[0],
-      status: demand.project ? 'in-project' : 'open',
+      status: isDemandAvailable(demand.projects) ? 'open' : 'in-project',
       watching: false,
       references:
         demand.references?.map((r) => ({

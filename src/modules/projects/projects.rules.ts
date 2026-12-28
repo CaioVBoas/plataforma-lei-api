@@ -8,6 +8,25 @@ export const CLOSED_PROJECT = {
   },
 } satisfies Prisma.ProjectWhereInput;
 
+interface ProjectProgress {
+  milestones: { step: EtapaProjeto; doneAt: Date | null }[];
+}
+
+/** Em aberto é o projeto sem o encerramento concluído. */
+export function isProjectOpen({ milestones }: ProjectProgress): boolean {
+  return !milestones.some(
+    (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt,
+  );
+}
+
+/**
+ * Diz se a demanda publicada está no cardápio e pode ser levada. Até o
+ * PLEI-74, um projeto em aberto basta para tirá-la de lá.
+ */
+export function isDemandAvailable(projects: ProjectProgress[]): boolean {
+  return !projects.some(isProjectOpen);
+}
+
 const LEVEL_RANK: Record<NivelCurso, number> = {
   [NivelCurso.INICIANTE]: 0,
   [NivelCurso.INTERMEDIARIO]: 1,

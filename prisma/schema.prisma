@@ -287,7 +287,7 @@ model Demand {
   questions           DemandQuestion[]
   watchers            DemandWatcher[]
   invitations         DemandInvitation[]
-  project             Project?
+  projects            Project[]
 
   @@map("demands")
 }
@@ -356,7 +356,7 @@ model Reference {
 
 model Project {
   id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
+  demandId          Int
   courseId          Int
   title             String
   agreedDeliverable String?          @db.Text
@@ -375,6 +375,7 @@ model Project {
   proposalSections ProposalSection[]
   workloads        Workload[]
 
+  @@index([demandId])
   @@map("projects")
 }
 

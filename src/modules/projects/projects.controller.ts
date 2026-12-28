@@ -45,7 +45,11 @@ export class ProjectsController {
     summary: 'Levar uma demanda para a disciplina e gerar o projeto',
   })
   @ApiResponse({ status: 201, description: 'Projeto criado com as 6 etapas' })
-  @ApiResponse({ status: 422, description: 'Regra de negócio violada' })
+  @ApiResponse({
+    status: 422,
+    description:
+      'Demanda com projeto em aberto, prazo encerrado, nível acima da turma ou equipes demais',
+  })
   adopt(@CurrentUser() user: AuthUser, @Body() dto: AdoptProjectDto) {
     return this.projectsService.adopt(user.userId, dto);
   }

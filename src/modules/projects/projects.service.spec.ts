@@ -1,11 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  EtapaProjeto,
-  EtapaSubmissao,
-  NivelCurso,
-  Prisma,
-} from '@prisma/client';
+import { EtapaProjeto, EtapaSubmissao, NivelCurso } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { Adoption, MilestoneStep } from './projects.steps';
@@ -35,7 +30,7 @@ const baseDemand = {
   title: 'Painel das Feiras',
   level: NivelCurso.INTERMEDIARIO,
   stage: EtapaSubmissao.PUBLICADA,
-  project: null,
+  projects: [],
 };
 
 const baseCourse = {
@@ -88,6 +83,7 @@ describe('ProjectsService', () => {
     },
     projectMilestone: { update: jest.fn() },
     proposalSection: { update: jest.fn() },
+    $queryRaw: jest.fn<Promise<unknown>, [TemplateStringsArray, number]>(),
     $transaction: jest.fn(),
   };
 
@@ -166,29 +162,28 @@ describe('ProjectsService', () => {
       expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['do próprio docente (clique duplo)', 7, 'Você'],
-      ['de outro docente', 99, 'Outro docente'],
-    ])(
-      'na corrida com projeto %s, devolve erro de regra',
-      async (_, professorId, subject) => {
-        prisma.project.create.mockRejectedValue(
-          new Prisma.PrismaClientKnownRequestError('unique', {
-            code: 'P2002',
-            clientVersion: 'test',
-          }),
-        );
-        prisma.project.findUnique.mockResolvedValue({
-          course: { professorId, coTeachers: [] },
-        });
+    it('trava a demanda antes de conferir se está disponível', async () => {
+      await service.adopt('1', dto);
 
-        await expect(service.adopt('1', dto)).rejects.toThrow(
-          new BusinessRuleException(
-            `${subject} já levou esta demanda para uma disciplina.`,
-          ),
-        );
-      },
-    );
+      expect(prisma.$queryRaw.mock.calls[0][1]).toBe(10);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.demand.findUnique.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('leva de novo a demanda cujos projetos já encerraram', async () => {
+      prisma.demand.findUnique.mockResolvedValue({
+        ...baseDemand,
+        projects: [
+          projectWith([EtapaProjeto.ENCERRAMENTO]),
+          projectWith([EtapaProjeto.ENCERRAMENTO]),
+        ],
+      });
+
+      await service.adopt('1', dto);
+
+      expect(prisma.project.create).toHaveBeenCalledTimes(1);
+    });
 
     it('não disfarça outras falhas de escrita', async () => {
       const failure = new Error('conexão perdida');
@@ -206,12 +201,16 @@ describe('ProjectsService', () => {
       async (_, professorId, coTeacherIds: number[], subject) => {
         prisma.demand.findUnique.mockResolvedValue({
           ...baseDemand,
-          project: {
-            course: {
-              professorId,
-              coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
+          projects: [
+            projectWith([EtapaProjeto.ENCERRAMENTO]),
+            {
+              ...projectWith(),
+              course: {
+                professorId,
+                coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
+              },
             },
-          },
+          ],
         });
 
         await expect(service.adopt('1', dto)).rejects.toThrow(

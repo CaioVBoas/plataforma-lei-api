@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
+  EtapaProjeto,
   EtapaSubmissao,
   NivelCurso,
   TipoParceiro,
@@ -90,7 +91,7 @@ describe('DemandsService', () => {
     questions: [],
     watchers: [],
     invitations: [],
-    project: null,
+    projects: [],
     ...overrides,
   });
 
@@ -143,7 +144,6 @@ describe('DemandsService', () => {
       expect(prisma.demand.findMany).toHaveBeenCalledWith({
         where: {
           stage: EtapaSubmissao.PUBLICADA,
-          project: null,
         },
         include: expect.any(Object) as Record<string, unknown>,
         orderBy: { id: 'asc' },
@@ -205,6 +205,68 @@ describe('DemandsService', () => {
     });
   });
 
+  describe('demanda com vários projetos', () => {
+    const open = { step: EtapaProjeto.ENCERRAMENTO, doneAt: null };
+    const closed = {
+      step: EtapaProjeto.ENCERRAMENTO,
+      doneAt: new Date('2026-12-01'),
+    };
+    const project = (
+      id: number,
+      professorId: number,
+      milestone: typeof open | typeof closed,
+    ) => ({
+      id,
+      course: { professorId, coTeachers: [] },
+      milestones: [milestone],
+    });
+
+    beforeEach(() => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+    });
+
+    it('volta ao cardápio quando todos os projetos encerraram', async () => {
+      prisma.demand.findMany.mockResolvedValue([
+        createMockDemand({
+          id: 1,
+          projects: [
+            project(2, mockOtherProfessor.id, closed),
+            project(1, mockProfessor.id, closed),
+          ],
+        }),
+        createMockDemand({
+          id: 2,
+          projects: [
+            project(4, mockOtherProfessor.id, open),
+            project(3, mockProfessor.id, closed),
+          ],
+        }),
+      ]);
+
+      const result = await service.getMenu('1');
+
+      expect(result.map((d) => d.id)).toEqual(['1']);
+      expect(result[0].status).toBe('open');
+    });
+
+    it('devolve o projectId do projeto mais recente do próprio docente', async () => {
+      prisma.demand.findUnique.mockResolvedValue(
+        createMockDemand({
+          projects: [
+            project(9, mockOtherProfessor.id, open),
+            project(5, mockProfessor.id, closed),
+            project(2, mockProfessor.id, closed),
+          ],
+        }),
+      );
+
+      const result = await service.getDemand(1, '1');
+
+      expect(result.projectId).toBe('5');
+      expect(result.demand.status).toBe('in-project');
+    });
+  });
+
   describe('getDemand', () => {
     it('deve retornar detalhes da demanda com a organização formatada', async () => {
       prisma.professor.findUnique.mockResolvedValue(mockProfessor);
@@ -225,13 +287,13 @@ describe('DemandsService', () => {
 
       const demandInProject = createMockDemand({
         id: 1,
-        project: {
-          id: 99,
-          course: {
-            professorId: mockProfessor.id,
-            coTeachers: [],
+        projects: [
+          {
+            id: 99,
+            course: { professorId: mockProfessor.id, coTeachers: [] },
+            milestones: [],
           },
-        },
+        ],
       });
       prisma.demand.findUnique.mockResolvedValue(demandInProject);
 
@@ -246,10 +308,13 @@ describe('DemandsService', () => {
       prisma.demand.findUnique.mockResolvedValue(
         createMockDemand({
           watchers: [{ demandId: 1, professorId: mockProfessor.id }],
-          project: {
-            id: 99,
-            course: { professorId: mockOtherProfessor.id, coTeachers: [] },
-          },
+          projects: [
+            {
+              id: 99,
+              course: { professorId: mockOtherProfessor.id, coTeachers: [] },
+              milestones: [],
+            },
+          ],
         }),
       );
 
@@ -273,7 +338,7 @@ describe('DemandsService', () => {
         [FindArgs],
       ];
       expect(include.partner.include.demands.where).toEqual({
-        project: CLOSED_PROJECT,
+        projects: { some: CLOSED_PROJECT },
       });
     });
 
@@ -305,10 +370,11 @@ describe('DemandsService', () => {
         professorId,
         coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
       },
+      milestones: [],
     });
     const otherCourseDemand = (overrides: Record<string, unknown> = {}) =>
       createMockDemand({
-        project: projectOf(mockOtherProfessor.id),
+        projects: [projectOf(mockOtherProfessor.id)],
         ...overrides,
       });
     const refusal = new BadRequestException(
@@ -368,7 +434,9 @@ describe('DemandsService', () => {
       ['já livre no cardápio', null],
       ['em projeto do próprio docente', projectOf(mockProfessor.id)],
     ])('deve permitir desmarcar em demanda %s', async (_, project) => {
-      prisma.demand.findUnique.mockResolvedValue(createMockDemand({ project }));
+      prisma.demand.findUnique.mockResolvedValue(
+        createMockDemand({ projects: project ? [project] : [] }),
+      );
       prisma.demandWatcher.findUnique.mockResolvedValue({
         demandId: 1,
         professorId: mockProfessor.id,
@@ -392,7 +460,9 @@ describe('DemandsService', () => {
       ],
     ])('deve recusar a marcação em demanda %s', async (_, project) => {
       prisma.demandWatcher.findUnique.mockResolvedValue(null);
-      prisma.demand.findUnique.mockResolvedValue(createMockDemand({ project }));
+      prisma.demand.findUnique.mockResolvedValue(
+        createMockDemand({ projects: project ? [project] : [] }),
+      );
 
       await expect(service.toggleWatch(1, '1')).rejects.toThrow(refusal);
       expect(prisma.demandWatcher.createMany).not.toHaveBeenCalled();
@@ -472,7 +542,7 @@ describe('DemandsService', () => {
 
       const demandWithProject = createMockDemand({
         id: 1,
-        project: { id: 10 },
+        projects: [{ id: 10, milestones: [] }],
       });
       prisma.demand.findUnique.mockResolvedValue(demandWithProject);
 
