@@ -57,6 +57,19 @@ enum EtapaProjeto {
   ENCERRAMENTO
 }
 
+enum EstagioProjeto {
+  ENVIADA
+  EM_NEGOCIACAO
+  REGISTRADA
+  RECUSADA
+  DESISTIDA
+}
+
+enum ParteProjeto {
+  DOCENTE
+  ORGANIZACAO
+}
+
 // ---------------------------------------------------------------------------
 // Calendário Semestral Oficial
 // ---------------------------------------------------------------------------
@@ -357,7 +370,9 @@ model Project {
   id                Int              @id @default(autoincrement())
   demandId          Int
   courseId          Int
+  stage             EstagioProjeto   @default(ENVIADA)
   title             String
+  message           String?          @db.VarChar(600)
   agreedDeliverable String?          @db.Text
   teams             Int              @default(1)
   sigaaCode         String?
@@ -365,6 +380,9 @@ model Project {
   outcomeAdoption   AdocaoResultado?
   startDate         DateTime?
   endDate           DateTime?
+  endedAt           DateTime?
+  endedBy           ParteProjeto?
+  endReason         String?          @db.VarChar(500)
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
