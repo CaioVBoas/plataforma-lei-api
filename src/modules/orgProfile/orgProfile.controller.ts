@@ -115,7 +115,7 @@ export class OrgProfileController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary:
-      'Excluir conta da organização (preservando perfil, demandas e histórico)',
+      'Excluir conta da organização (apaga os dados do representante e preserva perfil institucional, demandas e histórico)',
   })
   @ApiResponse({ status: 204, description: 'Conta excluída' })
   deleteAccount(

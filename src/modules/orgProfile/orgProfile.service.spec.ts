@@ -1,7 +1,8 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import { OrgProfileService } from './orgProfile.service';
 
 describe('OrgProfileService', () => {
@@ -18,7 +19,13 @@ describe('OrgProfileService', () => {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
     },
+    demandQuestion: { updateMany: jest.fn() },
+    demandInvitation: { updateMany: jest.fn() },
+    user: { delete: jest.fn() },
+    $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
+
+  const authService = { discardCodes: jest.fn() };
 
   const LOGIN_EMAIL = 'renata.vasconcelos@exemplo.org.br';
 
@@ -56,6 +63,7 @@ describe('OrgProfileService', () => {
       providers: [
         OrgProfileService,
         { provide: PrismaService, useValue: prisma },
+        { provide: AuthService, useValue: authService },
       ],
     }).compile();
 
@@ -219,6 +227,52 @@ describe('OrgProfileService', () => {
       await service.updateImages('3', { cover: '' });
 
       expect(lastUpdateData().cover).toBeNull();
+    });
+  });
+
+  describe('deleteAccount', () => {
+    beforeEach(() => {
+      prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    });
+
+    it('apaga o login e os dados do representante, sem tocar no perfil', async () => {
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      expect(lastUpdateData()).toEqual({
+        userId: null,
+        focalName: 'Representante que saiu da plataforma',
+        focalRole: null,
+        phone: null,
+        contactEmail: null,
+        channel: null,
+        logo: null,
+        cover: null,
+      });
+      expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 3 } });
+      expect(authService.discardCodes).toHaveBeenCalledWith(LOGIN_EMAIL);
+    });
+
+    it('tira o nome do representante das respostas, mantendo a organização', async () => {
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      expect(prisma.demandQuestion.updateMany).toHaveBeenCalledWith({
+        where: {
+          demand: { partnerId: 7 },
+          answeredBy: { not: 'Hospital das Clínicas' },
+        },
+        data: {
+          answeredBy:
+            'Representante que saiu da plataforma, Hospital das Clínicas',
+        },
+      });
+    });
+
+    it('não mexe em nada quando o e-mail digitado não confere', async () => {
+      await expect(
+        service.deleteAccount('3', { typedEmail: 'outra@exemplo.org.br' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 

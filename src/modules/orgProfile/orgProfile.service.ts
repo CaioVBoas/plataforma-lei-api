@@ -5,10 +5,12 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { DELETED_FOCAL_NAME } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import {
   ChangePasswordDto,
   DeleteAccountDto,
@@ -48,7 +50,10 @@ const DEFAULT_CHANNEL = 'E-mail';
 
 @Injectable()
 export class OrgProfileService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authService: AuthService,
+  ) {}
 
   async getAccount(userId: string): Promise<OrgAccountDto> {
     return toAccountDto(await this.getPartner(userId));
@@ -160,19 +165,42 @@ export class OrgProfileService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.demandQuestion.updateMany({
+        where: {
+          demand: { partnerId: partner.id },
+          answeredBy: { not: partner.name },
+        },
+        data: { answeredBy: `${DELETED_FOCAL_NAME}, ${partner.name}` },
+      });
+      if (partner.focalName) {
+        await tx.demandInvitation.updateMany({
+          where: {
+            demand: { partnerId: partner.id },
+            fromName: {
+              in: [partner.focalName, `${partner.focalName}, ${partner.name}`],
+            },
+          },
+          data: { fromName: DELETED_FOCAL_NAME },
+        });
+      }
+      // Logo e capa saem junto: podem ser fotos com pessoas identificáveis.
       await tx.partner.update({
         where: { id: partner.id },
         data: {
           userId: null,
-          contactEmail: partner.contactEmail ?? email,
+          focalName: DELETED_FOCAL_NAME,
+          focalRole: null,
+          phone: null,
+          contactEmail: null,
+          channel: null,
+          logo: null,
+          cover: null,
         },
-      });
-      await tx.demandQuestion.updateMany({
-        where: { authorId: id },
-        data: { authorId: null },
       });
       await tx.user.delete({ where: { id } });
     });
+
+    this.authService.discardCodes(email);
   }
 
   private async getPartner(userId: string): Promise<OrgRecord> {
