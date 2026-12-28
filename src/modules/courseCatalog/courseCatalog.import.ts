@@ -26,9 +26,8 @@ export interface ContentVariant {
   content: string | null;
 }
 
-export interface CatalogEntry {
+export interface CatalogCourse {
   key: string;
-  code: string | null;
   name: string;
   workloadHours: number;
   syllabus: string | null;
@@ -36,6 +35,10 @@ export interface CatalogEntry {
   content: string | null;
   contentVariants: ContentVariant[] | null;
   programs: CatalogProgram[];
+}
+
+export interface CatalogEntry extends CatalogCourse {
+  code: string | null;
   source: { program: Program; page: number };
 }
 
