@@ -33,16 +33,7 @@ export function normalizeText(text: string): string {
   return indexText(text).text.trim();
 }
 
-/**
- * Procura `quote` em `source`, palavra por palavra, e devolve o trecho como
- * está em `source`, ou `null`.
- */
-export function findLiteral(source: string, quote: string): string | null {
-  const range = locate(source, quote);
-  return range && source.slice(...range).replace(/\s+/g, ' ');
-}
-
-/** Troca todas as ocorrências de `quote`, com a mesma tolerância. */
+/** Troca todas as ocorrências de `quote`, palavra por palavra. */
 export function replaceLiteral(
   source: string,
   quote: string,
@@ -62,5 +53,7 @@ function locate(source: string, quote: string): [number, number] | null {
   if (start === -1) return null;
   const first = indexed.positions[start + 1];
   const last = indexed.positions[start + wanted.length];
-  return [first, last + 1];
+  // O acento decomposto vem depois da letra e sai com ela
+  const accents = /^\p{M}*/u.exec(source.slice(last + 1))![0].length;
+  return [first, last + 1 + accents];
 }

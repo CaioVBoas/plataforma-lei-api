@@ -1,28 +1,24 @@
-import { findLiteral } from './literalText';
+import { replaceLiteral } from './literalText';
 
-const SOURCE =
-  '1. Introdução à  Computação\n• Interação Humano–Computador; HTML5 e CSS.';
+const SOURCE = 'Falar com José  Exemplo; ou com JOSE\nEXEMPLO, da rua 12.';
 
-describe('findLiteral', () => {
-  it.each([
-    ['introducao a computacao', 'Introdução à Computação'],
-    ['Interação humano-computador', 'Interação Humano–Computador'],
-    ['Computação Interação', 'Computação • Interação'],
-    ['css', 'CSS'],
-  ])('acha "%s" e devolve como está na fonte', (quote, expected) => {
-    expect(findLiteral(SOURCE, quote)).toBe(expected);
+describe('replaceLiteral', () => {
+  it('troca toda ocorrência, sem ligar para acento, caixa e espaço', () => {
+    expect(replaceLiteral(SOURCE, 'jose exemplo', '[x]')).toBe(
+      'Falar com [x]; ou com [x], da rua 12.',
+    );
   });
 
-  it.each(['HTML', 'Introdução à Programação', '', ' ... '])(
-    'não acha "%s"',
+  it.each(['Exemp', 'José da rua', '', ' ... '])(
+    'não troca "%s", que não está no texto',
     (quote) => {
-      expect(findLiteral(SOURCE, quote)).toBeNull();
+      expect(replaceLiteral(SOURCE, quote, '[x]')).toBe(SOURCE);
     },
   );
 
   it('entende acento decomposto', () => {
-    expect(findLiteral('Programação Web'.normalize('NFD'), 'programação')).toBe(
-      'Programação'.normalize('NFD'),
-    );
+    const source = 'Falar com José, hoje'.normalize('NFD');
+
+    expect(replaceLiteral(source, 'José', '[x]')).toBe('Falar com [x], hoje');
   });
 });

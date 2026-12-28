@@ -65,7 +65,24 @@ export function maskContactData(text: OrganizationText): MaskedText {
   return { ...masked, found: [...found] };
 }
 
-/** Tira as pessoas que a busca achou; ignora o que não está no texto. */
+const NOT_A_NAME =
+  /^(?:d[aeo]s?|e|dona|seu|senhora?|sr\.?a?|dra?\.?|prof\.?a?|professora?|tia|tio)$/i;
+
+/** "Dona Zefa" sozinha não identifica; "Zefa Exemplo da Silva", sim. */
+function isFullName(excerpt: string): boolean {
+  const words = excerpt
+    .trim()
+    .split(/\s+/)
+    .filter((word) => !NOT_A_NAME.test(word));
+  const capitalized = words.filter((word) => /^\p{Lu}/u.test(word));
+  // Quem escreve tudo em minúsculas não dá essa pista
+  return (capitalized.length || words.length) > 1;
+}
+
+/**
+ * Tira as pessoas que a busca achou; ignora o que não está no texto. O primeiro
+ * nome sozinho também sai, mas não conta em `found`.
+ */
 export function maskPeople(
   text: OrganizationText,
   people: SearchOutput['people'],
@@ -74,7 +91,8 @@ export function maskPeople(
   const masked = mapText(text, (original) =>
     people.reduce((part, { kind, excerpt }) => {
       const replaced = replaceLiteral(part, excerpt, PEOPLE_MASKS[kind]);
-      if (replaced !== part) found.add(kind);
+      const identifies = kind !== 'NOME' || isFullName(excerpt);
+      if (replaced !== part && identifies) found.add(kind);
       return replaced;
     }, original),
   );

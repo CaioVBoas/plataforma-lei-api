@@ -24,6 +24,7 @@ const courseSchema = z.object({
   key: z.string(),
   passage: z.int(),
   reason: text(TEXT_LENGTH),
+  // Sem enum do vocabulário: o Gemini recusa o schema por excesso de estados
   skills: z.array(z.string()).max(MAX_LIST),
 });
 
@@ -44,6 +45,7 @@ const decisionShape = {
     .describe(
       'O que falta saber e como isso mudaria o que a turma constrói; null se nada',
     ),
+  scopeFit: z.enum(['CABE_NO_SEMESTRE', 'APERTADO_EXIGE_RECORTE']).nullable(),
   blockKind: z
     .enum(['FORA_DE_COMPUTACAO', 'ILEGAL_OU_DANOSO', 'OFENSIVO'])
     .nullable()
@@ -59,7 +61,6 @@ const analysisShape = {
   title: text(TITLE_LENGTH).nullable(),
   headline: text(HEADLINE_LENGTH).nullable(),
   courses: z.array(courseSchema).max(MAX_LIST),
-  scopeFit: z.enum(['CABE_NO_SEMESTRE', 'APERTADO_EXIGE_RECORTE']).nullable(),
   scopeCut: text(TEXT_LENGTH).nullable(),
   risks: z.array(text(TEXT_LENGTH)).max(MAX_LIST),
   constraints: z.array(text(TEXT_LENGTH)).max(MAX_LIST),

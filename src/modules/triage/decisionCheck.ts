@@ -1,14 +1,15 @@
 import { NivelCurso } from '@prisma/client';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
+import { SKILL_VOCABULARY, VocabularySkill } from '../skills/skillVocabulary';
 import { levelOfPeriod } from './courseLevels';
-import { findLiteral, normalizeText } from './literalText';
-import { courseTexts, Passage } from './passages';
+import { normalizeText } from './literalText';
+import { Passage } from './passages';
 import { hasContact } from './personalData';
 import { DecisionOutput } from './triage.schemas';
 import { IndicatedCourse } from './triage.types';
 
-const MAX_SKILL_WORDS = 6;
-const MAX_SKILLS = 8;
+/** O site pede metade das competências: lista longa esconde a demanda. */
+const MAX_SKILLS = 5;
 
 export interface CheckContext {
   candidates: Map<string, CatalogCourse>;
@@ -19,7 +20,7 @@ export interface CheckContext {
 
 export interface CheckedDecision {
   courses: IndicatedCourse[];
-  skills: string[];
+  skills: VocabularySkill[];
   /** `null` quando nenhuma cadeira indicada tem período conhecido. */
   level: NivelCurso | null;
   /** O que foi descartado, item a item. */
@@ -58,7 +59,7 @@ function checkCourses(
   discarded: string[],
 ) {
   const courses: IndicatedCourse[] = [];
-  const skills = new Map<string, string>();
+  const skills = new Set<VocabularySkill>();
   if (output.decision === 'BARRAR') return { courses, skills: [] };
 
   for (const { key, reason, passage: id, skills: claimed } of output.courses) {
@@ -74,28 +75,18 @@ function checkCourses(
     }
     courses.push({ key, name: course.name, reason, excerpt: passage.text });
 
-    for (const skill of claimed) {
-      const term = findSkill(course, skill);
-      if (term) skills.set(normalizeText(term), term);
-      else discarded.push(`competência fora de ${key}: "${skill}"`);
+    for (const claim of claimed) {
+      const skill = findSkill(claim);
+      if (skill) skills.add(skill);
+      else discarded.push(`competência fora do vocabulário: "${claim}"`);
     }
   }
-  return { courses, skills: [...skills.values()].slice(0, MAX_SKILLS) };
+  return { courses, skills: [...skills].slice(0, MAX_SKILLS) };
 }
 
-function findSkill(course: CatalogCourse, skill: string): string | null {
-  if (normalizeText(skill).split(' ').length > MAX_SKILL_WORDS) return null;
-  const literal = courseTexts(course)
-    .map(({ text }) => findLiteral(text, skill))
-    .find((found) => found !== null);
-  if (!literal) return null;
-  // "Componentes gráficos (Widgets" perde o parêntese aberto
-  const term = literal.includes(')') ? literal : literal.replace(/\s*\(/, ', ');
-  const cased =
-    term === term.toUpperCase() && term.includes(' ')
-      ? term.toLowerCase()
-      : term;
-  return cased.charAt(0).toUpperCase() + cased.slice(1);
+function findSkill(claim: string): VocabularySkill | undefined {
+  const wanted = normalizeText(claim);
+  return SKILL_VOCABULARY.find((skill) => normalizeText(skill) === wanted);
 }
 
 /**

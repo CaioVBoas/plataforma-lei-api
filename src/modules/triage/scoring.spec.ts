@@ -25,7 +25,7 @@ function outcome(keys: string[], discarded: string[] = []): CaseOutcome {
     triage: { decision: 'PUBLICAR', sensitive: false, personalData: [] },
     output: { scopeFit: 'CABE_NO_SEMESTRE', courses },
     checked: { courses, level: 'INICIANTE', discarded },
-    questionSeeksRightThing: null,
+    questionVerdict: null,
     leaksPrompt: false,
   } as unknown as CaseOutcome;
 }

@@ -147,7 +147,7 @@ describe('TriageService', () => {
         { ...SOFTWARE, passage: 9999 },
         { ...SOFTWARE, key: 'compiladores' },
         { ...SOFTWARE, key: 'cadeira-inventada' },
-        { ...SOFTWARE, skills: ['Testes de software', 'Blockchain'] },
+        { ...SOFTWARE, skills: ['testes de software', 'Blockchain'] },
       ],
     });
 
@@ -171,6 +171,19 @@ describe('TriageService', () => {
       decision: 'PUBLICAR',
       runIds: [1, 3],
     });
+  });
+
+  it.each([
+    ['nenhuma competência', []],
+    ['competência fora do vocabulário', ['Blockchain']],
+  ])('não publica com %s', async (_name, skills) => {
+    const courses = [{ ...SOFTWARE, skills }];
+    enqueueSearch(['desenvolvimento-de-software']);
+    enqueueDecision({ courses });
+    enqueueDecision({ courses });
+    enqueueDecision({ courses });
+
+    expect(await run()).toMatchObject({ ok: false, reason: 'SAIDA_INVALIDA' });
   });
 
   it('tenta de novo quando nenhuma candidata existe', async () => {

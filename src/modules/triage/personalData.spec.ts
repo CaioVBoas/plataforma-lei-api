@@ -67,4 +67,23 @@ describe('maskPeople', () => {
     expect(answers.affected).toBe('a [nome removido]');
     expect(found).toEqual(['NOME', 'SAUDE']);
   });
+
+  it.each([
+    ['Zefa', []],
+    ['Dona Zefa', []],
+    ['voluntaria Zefa', []],
+    ['Zefa da Silva', ['NOME']],
+    ['zefa da silva', ['NOME']],
+  ])('tira "%s" e só conta nome completo', (name, expected) => {
+    const { answers, found } = maskPeople(
+      {
+        answers: { ...ANSWERS, today: `falar com ${name}.` },
+        clarifications: [],
+      },
+      [{ kind: 'NOME', excerpt: name }],
+    );
+
+    expect(answers.today).toBe('falar com [nome removido].');
+    expect(found).toEqual(expected);
+  });
 });

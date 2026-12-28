@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
-import { findLiteral } from './literalText';
+import { normalizeText } from './literalText';
 import { courseTexts, numberPassages, splitPassages } from './passages';
 
 const catalog = JSON.parse(
@@ -31,8 +31,8 @@ describe('numberPassages', () => {
 
     const invented = [...passages.values()].filter(
       ({ courseKey, text }) =>
-        !courseTexts(byKey.get(courseKey)!).some(
-          (source) => findLiteral(source.text, text) !== null,
+        !courseTexts(byKey.get(courseKey)!).some((source) =>
+          normalizeText(source.text).includes(normalizeText(text)),
         ),
     );
 

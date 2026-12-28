@@ -1,5 +1,6 @@
 import { NivelCurso, ViabilidadeEscopo } from '@prisma/client';
 import { AiFailureReason } from '../ai/ai.service';
+import { VocabularySkill } from '../skills/skillVocabulary';
 
 // `type`, e não `interface`: vai para uma coluna Json, que exige índice
 export type TriageAnswers = {
@@ -39,8 +40,8 @@ export interface IndicatedCourse {
 export interface TriagedProject {
   title: string;
   headline: string;
-  /** Termos que aparecem na ementa ou no conteúdo das cadeiras indicadas. */
-  skills: string[];
+  /** Trabalhadas pelas cadeiras indicadas; nunca vazia. */
+  skills: VocabularySkill[];
   /** Calculada do período das cadeiras indicadas. */
   level: NivelCurso;
   scopeFit: ViabilidadeEscopo;
