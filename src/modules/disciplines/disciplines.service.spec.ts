@@ -266,7 +266,7 @@ describe('DisciplinesService', () => {
       await service.inviteCoTeacher('7', 10, '  Colega@CIN.UFPE.BR ');
 
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
-        user: { email: { equals: 'colega@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'colega@cin.ufpe.br' },
       });
       expect(prisma.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },
@@ -348,7 +348,7 @@ describe('DisciplinesService', () => {
       expect(
         prisma.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
       ).toEqual({
-        user: { email: { equals: 'c@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'c@cin.ufpe.br' },
       });
       expect(dto.coTeachers).toEqual([]);
     });

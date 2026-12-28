@@ -213,7 +213,7 @@ export class DisciplinesService {
 
     // Sem modelo de convite pendente no schema: só entra quem já é docente.
     const colleague = await this.prisma.professor.findFirst({
-      where: { user: { email: { equals: email, mode: 'insensitive' } } },
+      where: { user: { email } },
       select: { id: true },
     });
     if (!colleague) {
@@ -260,7 +260,7 @@ export class DisciplinesService {
     const { count } = await this.prisma.courseProfessor.deleteMany({
       where: {
         courseId: id,
-        professor: { user: { email: { equals: email, mode: 'insensitive' } } },
+        professor: { user: { email } },
       },
     });
     if (count === 0) {
