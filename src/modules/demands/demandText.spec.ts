@@ -18,6 +18,25 @@ describe('título e frase derivados do texto', () => {
     expect(problemFromText('  Falta controle  ')).toBe('Falta controle');
   });
 
+  it.each([
+    [
+      '1. Falta controle de estoque.\n2. Ninguém avisa.',
+      '1. Falta controle de estoque.',
+    ],
+    ['Oi! A escola não tem horário. E agora?', 'Oi! A escola não tem horário.'],
+    ['O Dr. da unidade atende só. Há fila.', 'O Dr. da unidade atende só.'],
+  ])('não para num começo que não diz nada: %s', (text, problem) => {
+    expect(problemFromText(text)).toBe(problem);
+  });
+
+  it('corta entre palavras', () => {
+    const word = 'interinstitucional';
+    const text = Array(20).fill(word).join(' ');
+
+    expect(titleFromText(text)).toBe(`${Array(4).fill(word).join(' ')}…`);
+    expect(problemFromText(text)).toBe(`${Array(11).fill(word).join(' ')}…`);
+  });
+
   it('não passa dos limites com palavras enormes', () => {
     const text = 'a'.repeat(2000);
 
