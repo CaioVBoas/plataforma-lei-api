@@ -78,6 +78,7 @@ export interface DemandDto {
   constraints: DemandConstraintDto[];
   scopeFit: ScopeFitDto;
   scopeNote: string;
+  expectedOutcome: string;
   meetingCadence: string;
   offers: string[];
   publishedAt: string;

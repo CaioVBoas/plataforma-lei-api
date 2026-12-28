@@ -417,6 +417,7 @@ export class DemandsService {
       constraints: (demand.constraints || []) as DemandConstraintDto[],
       scopeFit,
       scopeNote: demand.scopeNote || demand.expectedOutcome || '',
+      expectedOutcome: demand.expectedOutcome ?? '',
       meetingCadence: demand.meetingCadence || '',
       offers: demand.offers || [],
       publishedAt: toIsoDate(demand.publishedAt || demand.createdAt),

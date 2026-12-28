@@ -278,6 +278,16 @@ describe('DemandsService', () => {
     ]);
   });
 
+  it('mostra ao docente o que ajudaria, separado do recorte', async () => {
+    prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+    prisma.demand.findUnique.mockResolvedValue(createMockDemand());
+
+    const { demand } = await service.getDemand(1, '1');
+
+    expect(demand.expectedOutcome).toBe('Protótipo');
+    expect(demand.scopeNote).toBe('Nota de escopo');
+  });
+
   it('mostra ao docente as perguntas da triagem, na ordem', async () => {
     const triageAnswers = [{ question: 'Quantas?', answer: 'Trinta.' }];
     prisma.professor.findUnique.mockResolvedValue(mockProfessor);

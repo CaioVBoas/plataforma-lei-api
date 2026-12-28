@@ -121,6 +121,7 @@ export interface DemandView {
   scopeFit: 'fits' | 'needs-cut';
   scopeNote: string;
   meetingCadence: string;
+  expectedOutcome: string;
   offers: string[];
   publishedAt: string;
   status: 'open' | 'in-project';
@@ -997,6 +998,7 @@ export class OrgDemandsService {
           name: r.name,
           url: r.url,
           description: r.description ?? '',
+      expectedOutcome: demand.expectedOutcome ?? '',
         })) ?? [],
       questions:
         demand.questions?.map((q) => {
