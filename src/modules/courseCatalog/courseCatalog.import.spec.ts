@@ -34,6 +34,8 @@ const sample: CatalogEntry = {
   workloadHours: 60,
   syllabus: 'Modelagem de dados',
   syllabusVariants: null,
+  content: 'Modelo relacional',
+  contentVariants: null,
   programs: [
     {
       program: 'CC',
@@ -71,6 +73,8 @@ describe('importCourseCatalog', () => {
     expect(rows.get(sample.key)).toMatchObject({
       code: 'CIN0137',
       syllabusVariants: Prisma.DbNull,
+      content: 'Modelo relacional',
+      contentVariants: Prisma.DbNull,
       sourcePage: 174,
     });
   });
@@ -119,16 +123,23 @@ describe('courseCatalog.json', () => {
     expect(JSON.stringify(catalog)).not.toContain('""');
   });
 
-  it('traz a ementa única ou as variantes, nunca as duas', () => {
-    for (const { key, syllabus, syllabusVariants, programs } of catalog) {
-      if (!syllabusVariants) {
-        expect([key, syllabus]).toEqual([key, expect.any(String)]);
+  it.each([
+    ['syllabus', 'syllabusVariants'],
+    ['content', 'contentVariants'],
+  ] as const)('traz %s único ou em variantes, nunca os dois', (text, list) => {
+    for (const entry of catalog) {
+      const variants = entry[list];
+      if (!variants) {
+        expect([entry.key, entry[text]]).toEqual([
+          entry.key,
+          expect.any(String),
+        ]);
         continue;
       }
-      expect([key, syllabus]).toEqual([key, null]);
-      expect(syllabusVariants.length).toBeGreaterThan(1);
-      expect(syllabusVariants.flatMap((v) => v.programs).sort()).toEqual(
-        programs.map((p) => p.program).sort(),
+      expect([entry.key, entry[text]]).toEqual([entry.key, null]);
+      expect(variants.length).toBeGreaterThan(1);
+      expect(variants.flatMap((v) => v.programs).sort()).toEqual(
+        entry.programs.map((p) => p.program).sort(),
       );
     }
   });

@@ -441,6 +441,9 @@ model CatalogCourse {
   // Nulo quando os PPCs divergem; nesse caso vale syllabusVariants
   syllabus         String?  @db.Text
   syllabusVariants Json?
+  // Conteúdo programático, com a mesma regra da ementa
+  content          String?  @db.Text
+  contentVariants  Json?
   // Período, obrigatoriedade, carga, requisitos e página em cada curso
   programs         Json
   sourceProgram    String

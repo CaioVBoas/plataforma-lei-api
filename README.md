@@ -87,10 +87,10 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 
 ### Catálogo de cadeiras
 
-[`prisma/data/courseCatalog.json`](prisma/data/courseCatalog.json) traz as cadeiras dos PPCs de Ciência da Computação (CC), Engenharia da Computação (EC), Sistemas de Informação (SI) e Inteligência Artificial (IA), com ementa, carga horária e, para cada curso, período, tipo, requisitos e a página do PDF. Não tem professores nem bibliografia.
+[`prisma/data/courseCatalog.json`](prisma/data/courseCatalog.json) traz as cadeiras dos PPCs de Ciência da Computação (CC), Engenharia da Computação (EC), Sistemas de Informação (SI) e Inteligência Artificial (IA), com ementa, conteúdo programático, carga horária e, para cada curso, período, tipo, requisitos e a página do PDF. Não tem professores nem bibliografia.
 
 - A maioria das cadeiras não tem código nos PPCs: a identificação é a `key`, que não deve mudar depois de importada.
-- Quando os cursos divergem na ementa, `syllabus` é nulo e cada texto fica em `syllabusVariants`.
+- Quando os cursos divergem na ementa, `syllabus` é nulo e cada texto fica em `syllabusVariants`. O conteúdo programático (`content` e `contentVariants`) segue a mesma regra.
 - A importação grava na tabela `catalog_courses`, separada do seed, e pode rodar de novo sem duplicar. Ela não apaga cadeiras que saíram do arquivo.
 
 ```bash

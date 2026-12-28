@@ -21,6 +21,11 @@ export interface SyllabusVariant {
   syllabus: string | null;
 }
 
+export interface ContentVariant {
+  programs: Program[];
+  content: string | null;
+}
+
 export interface CatalogEntry {
   key: string;
   code: string | null;
@@ -28,6 +33,8 @@ export interface CatalogEntry {
   workloadHours: number;
   syllabus: string | null;
   syllabusVariants: SyllabusVariant[] | null;
+  content: string | null;
+  contentVariants: ContentVariant[] | null;
   programs: CatalogProgram[];
   source: { program: Program; page: number };
 }
@@ -45,9 +52,9 @@ export async function importCourseCatalog(
         name: entry.name,
         workloadHours: entry.workloadHours,
         syllabus: entry.syllabus,
-        syllabusVariants: entry.syllabusVariants
-          ? (entry.syllabusVariants as unknown as Prisma.InputJsonValue)
-          : Prisma.DbNull,
+        syllabusVariants: jsonOrNull(entry.syllabusVariants),
+        content: entry.content,
+        contentVariants: jsonOrNull(entry.contentVariants),
         programs: entry.programs as unknown as Prisma.InputJsonValue,
         sourceProgram: entry.source.program,
         sourcePage: entry.source.page,
@@ -61,6 +68,13 @@ export async function importCourseCatalog(
   );
 
   return entries.length;
+}
+
+// O Prisma recusa null puro numa coluna Json: a coluna vazia é DbNull
+function jsonOrNull(variants: SyllabusVariant[] | ContentVariant[] | null) {
+  return variants
+    ? (variants as unknown as Prisma.InputJsonValue)
+    : Prisma.DbNull;
 }
 
 // Barra o arquivo inteiro antes da primeira escrita, com a cadeira no erro.

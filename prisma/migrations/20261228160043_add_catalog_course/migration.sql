@@ -7,6 +7,8 @@ CREATE TABLE "catalog_courses" (
     "workloadHours" INTEGER NOT NULL,
     "syllabus" TEXT,
     "syllabusVariants" JSONB,
+    "content" TEXT,
+    "contentVariants" JSONB,
     "programs" JSONB NOT NULL,
     "sourceProgram" TEXT NOT NULL,
     "sourcePage" INTEGER NOT NULL,
