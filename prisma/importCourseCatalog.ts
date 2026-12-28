@@ -6,6 +6,7 @@ import {
   CatalogEntry,
   importCourseCatalog,
 } from '../src/modules/courseCatalog/courseCatalog.import';
+import { SKILL_VOCABULARY } from '../src/modules/skills/skillVocabulary';
 
 // Caminho a partir da raiz: o JSON não é compilado para dist/, a imagem o leva em prisma/
 const CATALOG_PATH = 'prisma/data/courseCatalog.json';
@@ -15,6 +16,12 @@ const prisma = new PrismaClient({
 });
 
 async function main() {
+  await prisma.skill.createMany({
+    data: SKILL_VOCABULARY.map((name) => ({ name })),
+    skipDuplicates: true,
+  });
+  console.log(`Vocabulário de competências: ${SKILL_VOCABULARY.length}.`);
+
   const catalog = JSON.parse(
     readFileSync(CATALOG_PATH, 'utf-8'),
   ) as CatalogEntry[];
