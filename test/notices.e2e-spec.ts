@@ -1,0 +1,476 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { PrismaPg } from '@prisma/adapter-pg';
+import {
+  EtapaProjeto,
+  EtapaSubmissao,
+  PapelUsuario,
+  PrismaClient,
+  TipoParceiro,
+} from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import request from 'supertest';
+import { App } from 'supertest/types';
+import { AppModule } from './../src/app.module';
+import { Role } from './../src/common/enums/role.enum';
+import { PrismaService } from './../src/database/prisma.service';
+import { NoticeDispatcher } from './../src/modules/notices/noticeDispatcher.service';
+import { Notices } from './../src/modules/notices/notices.service';
+import {
+  EmailSender,
+  SendMailOptions,
+} from './../src/modules/notifications/emailSender';
+
+const SEMESTER = `e2e-${randomUUID()}`;
+const DAY_MS = 86_400_000;
+const days = (n: number) => new Date(Date.now() + n * DAY_MS);
+
+// Só com o e-mail ligado a fila existe. O remetente abaixo é falso e o servidor
+// não resolve: nada sai da máquina.
+process.env.MAIL_ENABLED = 'true';
+process.env.SMTP_HOST = 'smtp.invalid';
+process.env.MAIL_FROM = 'teste@plei.invalid';
+process.env.FRONTEND_URL = 'http://plei.invalid';
+
+interface Account {
+  id: number;
+  userId: number;
+  token: string;
+  email: string;
+}
+
+describe('E-mails de aviso (Postgres real, remetente falso)', () => {
+  const sent: SendMailOptions[] = [];
+  let failing = false;
+  const sender: EmailSender = {
+    async send(mail) {
+      if (failing) throw new Error('SMTP fora do ar');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      sent.push(mail);
+    },
+  };
+
+  let app: INestApplication<App>;
+  let db: PrismaService;
+  let notices: Notices;
+  let jwt: JwtService;
+  const partnerIds: number[] = [];
+  const userIds: number[] = [];
+
+  /** Um segundo processo: outro dispatcher, com as próprias conexões. */
+  let otherDb: PrismaClient;
+  let other: NoticeDispatcher;
+
+  const dispatcher = () => app.get(NoticeDispatcher);
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(EmailSender)
+      .useValue(sender)
+      .compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    await app.listen(0);
+    db = app.get(PrismaService);
+    notices = app.get(Notices);
+    jwt = app.get(JwtService);
+    otherDb = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+    });
+    other = new NoticeDispatcher(
+      otherDb as PrismaService,
+      sender,
+      notices,
+      app.get(ConfigService),
+    );
+    await db.academicCalendar.create({
+      data: {
+        semester: SEMESTER,
+        startsAt: days(-30),
+        linkDeadline: days(30),
+        midtermAt: days(40),
+        finalAt: days(80),
+        endsAt: days(90),
+      },
+    });
+  });
+
+  beforeEach(async () => {
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+    sent.length = 0;
+    failing = false;
+  });
+
+  afterAll(async () => {
+    const demand = { partnerId: { in: partnerIds } };
+    await db.project.deleteMany({ where: { demand } });
+    await db.demand.deleteMany({ where: demand });
+    await db.partner.deleteMany({ where: { id: { in: partnerIds } } });
+    await db.user.deleteMany({ where: { id: { in: userIds } } });
+    await db.academicCalendar.deleteMany({ where: { semester: SEMESTER } });
+    await otherDb.$disconnect();
+    await app.close();
+  });
+
+  const account = (
+    userId: number,
+    id: number,
+    email: string,
+    role: Role,
+  ): Account => {
+    userIds.push(userId);
+    return {
+      id,
+      userId,
+      email,
+      token: jwt.sign({ sub: String(userId), email, role }),
+    };
+  };
+
+  async function createProfessor() {
+    const email = `${randomUUID()}@ufpe.br`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.DOCENTE,
+        professor: { create: { name: 'Aurora', phone: '81999990000' } },
+      },
+      include: { professor: true },
+    });
+    return account(user.id, user.professor!.id, email, Role.PROFESSOR);
+  }
+
+  async function createOrganization(classLimit: number | null) {
+    const email = `${randomUUID()}@ong.org`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.PARCEIRO,
+        partner: {
+          create: {
+            name: `ONG ${email}`,
+            type: TipoParceiro.EMPRESA,
+            focalName: 'Olga',
+            phone: '81988880000',
+            classLimit,
+          },
+        },
+      },
+      include: { partner: true },
+    });
+    partnerIds.push(user.partner!.id);
+    return account(user.id, user.partner!.id, email, Role.ORGANIZATION);
+  }
+
+  const createDemand = async (organization: Account) =>
+    (
+      await db.demand.create({
+        data: {
+          partnerId: organization.id,
+          title: 'Fila da <escola>',
+          problem: 'p',
+          description: 'd',
+          affectedAudience: 'a',
+          stage: EtapaSubmissao.PUBLICADA,
+        },
+      })
+    ).id;
+
+  const createCourse = async (professor: Account) =>
+    (
+      await db.course.create({
+        data: {
+          professorId: professor.id,
+          name: 'Turma',
+          code: randomUUID(),
+          semester: SEMESTER,
+          enrolledStudents: 30,
+        },
+      })
+    ).id;
+
+  const send = (
+    method: 'post' | 'patch' | 'delete',
+    path: string,
+    who: Account,
+    body?: object,
+  ) =>
+    request(app.getHttpServer())
+      [method](path)
+      .auth(who.token, { type: 'bearer' })
+      .send(body);
+
+  async function propose(professor: Account, demandId: number) {
+    const courseId = await createCourse(professor);
+    const response = await send('post', '/projects/proposals', professor, {
+      demandId,
+      courseId,
+    }).expect(201);
+    return Number((response.body as { id: number }).id);
+  }
+
+  async function scenario(classLimit: number | null = 1) {
+    const professor = await createProfessor();
+    const organization = await createOrganization(classLimit);
+    const demandId = await createDemand(organization);
+    return { professor, organization, demandId };
+  }
+
+  const accept = (organization: Account, id: number) =>
+    send('post', `/org-portal/proposals/${id}/accept`, organization);
+
+  const queued = async (who: Account) =>
+    (
+      await db.emailNotice.findMany({
+        where: { userId: who.userId },
+        orderBy: { id: 'asc' },
+      })
+    ).map(({ kind }) => kind);
+
+  const mailsTo = (who: Account) => sent.filter(({ to }) => to === who.email);
+
+  it('avisa o outro lado em cada passo, sem telefone nem e-mail alheio', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const id = await propose(professor, demandId);
+    await send('post', `/demands/${demandId}/questions`, professor, {
+      text: 'Qual é o formato dos dados?',
+    }).expect(201);
+    const { id: questionId } = await db.demandQuestion.findFirstOrThrow({
+      where: { demandId },
+    });
+    const answer = () =>
+      send(
+        'post',
+        `/org-portal/demands/${demandId}/questions/${questionId}/answer`,
+        organization,
+        { text: 'Planilhas.' },
+      ).expect(201);
+    await answer();
+    await answer();
+    await accept(organization, id).expect(200);
+    await send('post', `/org-portal/projects/${id}/withdraw`, organization, {
+      reason: 'Mudou a <equipe>',
+    }).expect(200);
+
+    expect(await queued(organization)).toEqual([
+      'proposal_received',
+      'question_asked',
+    ]);
+    expect(await queued(professor)).toEqual([
+      'question_answered',
+      'proposal_accepted',
+      'withdrawn_by_organization',
+    ]);
+
+    await dispatcher().sendPending();
+
+    expect(mailsTo(organization)).toHaveLength(2);
+    expect(mailsTo(professor)).toHaveLength(3);
+    for (const { subject, html, text } of sent) {
+      const content = `${subject}\n${html}\n${text}`;
+      expect(content).not.toMatch(/81999990000|81988880000|@ufpe|@ong\.org/);
+      expect(content).not.toMatch(/[—–]/);
+      expect(html).not.toMatch(/<escola>|<equipe>/);
+    }
+    const last = mailsTo(professor)[2];
+    expect(last.html).toContain('Mudou a &lt;equipe&gt;');
+    expect(last.text).toContain(`http://plei.invalid/projetos/${id}`);
+  });
+
+  it('avisa a organização da desistência do docente', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const id = await propose(professor, demandId);
+
+    await send('delete', `/projects/${id}/withdraw`, professor).expect(204);
+
+    expect(await queued(organization)).toEqual([
+      'proposal_received',
+      'withdrawn_by_teacher',
+    ]);
+  });
+
+  it('não enfileira nada quando a ação é desfeita', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const other = await createProfessor();
+    const first = await propose(professor, demandId);
+    const second = await propose(other, demandId);
+    await accept(organization, first).expect(200);
+
+    await accept(organization, second).expect(422);
+
+    expect(await queued(other)).toEqual([]);
+  });
+
+  it('avisa quem pediu "Avise-me" quando a recusa não muda nada e a desistência abre lugar', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const watcher = await createProfessor();
+    const pending = await createProfessor();
+    const refused = await propose(pending, demandId);
+    const id = await propose(professor, demandId);
+    await accept(organization, id).expect(200);
+    await send('post', `/demands/${demandId}/watch`, watcher).expect(201);
+
+    await send(
+      'post',
+      `/org-portal/proposals/${refused}/refuse`,
+      organization,
+    ).expect(200);
+    expect(await queued(watcher)).toEqual([]);
+
+    await send('delete', `/projects/${id}/withdraw`, professor).expect(204);
+    expect(await queued(watcher)).toEqual(['seat_opened']);
+  });
+
+  it('avisa quando definir o limite ou excluir a conta abre lugar', async () => {
+    const unlimited = await scenario(null);
+    const watcher = await createProfessor();
+    const id = await propose(unlimited.professor, unlimited.demandId);
+    await accept(unlimited.organization, id).expect(200);
+    await send('post', `/demands/${unlimited.demandId}/watch`, watcher).expect(
+      201,
+    );
+
+    await send(
+      'post',
+      '/org-portal/account/class-limit',
+      unlimited.organization,
+      { classLimit: 2 },
+    ).expect(204);
+    expect(await queued(watcher)).toEqual(['seat_opened']);
+
+    const full = await scenario();
+    const other = await createProfessor();
+    await accept(
+      full.organization,
+      await propose(full.professor, full.demandId),
+    ).expect(200);
+    await send('post', `/demands/${full.demandId}/watch`, other).expect(201);
+
+    await send('post', '/account/me/delete', full.professor, {
+      typedEmail: full.professor.email,
+    }).expect(204);
+    expect(await queued(other)).toEqual(['seat_opened']);
+    // A conta excluída leva os próprios avisos.
+    expect(await queued(full.professor)).toEqual([]);
+  });
+
+  it('falha no envio não afeta a ação e é tentada de novo mais tarde', async () => {
+    const { professor, organization, demandId } = await scenario();
+    failing = true;
+    await propose(professor, demandId);
+    const start = new Date();
+
+    await dispatcher().sendPending();
+
+    const row = await db.emailNotice.findFirstOrThrow({
+      where: { userId: organization.userId },
+    });
+    expect(row).toMatchObject({ attempts: 1, sentAt: null, failedAt: null });
+    expect(row.nextAttemptAt.getTime() - start.getTime()).toBeGreaterThan(
+      59_000,
+    );
+
+    failing = false;
+    await dispatcher().sendPending();
+    expect(sent).toHaveLength(0);
+    await dispatcher().sendPending(() => new Date(Date.now() + 61_000));
+    expect(sent).toHaveLength(1);
+  });
+
+  it('dois processos ao mesmo tempo mandam cada aviso uma vez só', async () => {
+    const organizations = await Promise.all(
+      Array.from({ length: 40 }, () => createOrganization(1)),
+    );
+    await db.emailNotice.createMany({
+      data: organizations.map(({ userId }) => ({
+        kind: 'proposal_received',
+        userId,
+        dedupeKey: randomUUID(),
+        payload: { title: 'Demanda', path: '/organizacao/demandas/1' },
+      })),
+    });
+    const claims = [db, otherDb].map((client) =>
+      jest.spyOn(client, '$queryRaw'),
+    );
+
+    await Promise.all([dispatcher().sendPending(), other.sendPending()]);
+
+    expect(sent.map(({ to }) => to).sort()).toEqual(
+      organizations.map(({ email }) => email).sort(),
+    );
+    // Os dois trabalharam ao mesmo tempo.
+    for (const spy of claims) expect(spy.mock.calls.length).toBeGreaterThan(5);
+  });
+
+  it('avisa etapa vencida uma vez, e só de proposta aceita e projeto aberto', async () => {
+    const late = async (projectId: number) =>
+      db.projectMilestone.updateMany({
+        where: { projectId, step: EtapaProjeto.PLANO },
+        data: { dueAt: days(-1) },
+      });
+    const open = await scenario();
+    const openId = await propose(open.professor, open.demandId);
+    await accept(open.organization, openId).expect(200);
+    await late(openId);
+
+    // Projetos que não podem avisar, cada um com a etapa vencida.
+    const others = [];
+    for (const end of ['refuse', 'withdraw', 'close'] as const) {
+      const { professor, organization, demandId } = await scenario();
+      const id = await propose(professor, demandId);
+      if (end === 'refuse') {
+        await send(
+          'post',
+          `/org-portal/proposals/${id}/refuse`,
+          organization,
+        ).expect(200);
+      } else {
+        await accept(organization, id).expect(200);
+      }
+      if (end === 'withdraw') {
+        await send('delete', `/projects/${id}/withdraw`, professor).expect(204);
+      }
+      if (end === 'close') {
+        await db.project.update({
+          where: { id },
+          data: { stage: 'REGISTRADA' },
+        });
+        await db.projectMilestone.updateMany({
+          where: { projectId: id, step: EtapaProjeto.ENCERRAMENTO },
+          data: { doneAt: new Date() },
+        });
+      }
+      await late(id);
+      others.push(professor);
+    }
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+
+    await Promise.all([
+      notices.overdueSteps(db, new Date()),
+      notices.overdueSteps(otherDb, new Date()),
+    ]);
+    await notices.overdueSteps(db, new Date());
+
+    expect(await queued(open.professor)).toEqual(['step_overdue']);
+    for (const professor of others) {
+      expect(await queued(professor)).toEqual([]);
+    }
+
+    // Desistiu antes de o aviso sair: ele não vai.
+    await send('delete', `/projects/${openId}/withdraw`, open.professor).expect(
+      204,
+    );
+    await dispatcher().sendPending();
+    expect(mailsTo(open.professor)).toEqual([]);
+  });
+});
