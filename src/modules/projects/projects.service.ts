@@ -25,6 +25,19 @@ import {
   toEtapa,
 } from './projects.steps';
 
+const TAKEN_BY_SELECT = {
+  course: {
+    select: {
+      professorId: true,
+      coTeachers: { select: { professorId: true } },
+    },
+  },
+} satisfies Prisma.ProjectSelect;
+
+type TakenProject = Prisma.ProjectGetPayload<{
+  select: typeof TAKEN_BY_SELECT;
+}>;
+
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -34,32 +47,13 @@ export class ProjectsService {
 
     const demand = await this.prisma.demand.findUnique({
       where: { id: dto.demandId },
-      include: {
-        project: {
-          select: {
-            course: {
-              select: {
-                professorId: true,
-                coTeachers: { select: { professorId: true } },
-              },
-            },
-          },
-        },
-      },
+      include: { project: { select: TAKEN_BY_SELECT } },
     });
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
     if (demand.project) {
-      const { course } = demand.project;
-      const isMine =
-        course.professorId === professor.id ||
-        course.coTeachers.some((ct) => ct.professorId === professor.id);
-      throw new BusinessRuleException(
-        isMine
-          ? 'Você já levou esta demanda para uma disciplina.'
-          : 'Outro docente já levou esta demanda para uma disciplina.',
-      );
+      throw this.alreadyTaken(demand.project, professor.id);
     }
 
     const course = await this.prisma.course.findFirst({
@@ -145,9 +139,11 @@ export class ProjectsService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new BusinessRuleException(
-          'Outro docente acabou de levar esta demanda para uma disciplina.',
-        );
+        const taken = await this.prisma.project.findUnique({
+          where: { demandId: demand.id },
+          select: TAKEN_BY_SELECT,
+        });
+        throw this.alreadyTaken(taken, professor.id);
       }
       throw error;
     }
@@ -297,7 +293,29 @@ export class ProjectsService {
       );
     }
 
-    await this.prisma.project.delete({ where: { id: project.id } });
+    // deleteMany não falha se um clique duplo já tiver apagado o projeto.
+    const { count } = await this.prisma.project.deleteMany({
+      where: { id: project.id },
+    });
+    if (count === 0) {
+      throw new NotFoundException('Projeto não encontrado.');
+    }
+  }
+
+  /** Sem projeto na releitura, quem venceu a corrida já desistiu dele. */
+  private alreadyTaken(
+    project: TakenProject | null,
+    professorId: number,
+  ): BusinessRuleException {
+    const isMine =
+      project !== null &&
+      (project.course.professorId === professorId ||
+        project.course.coTeachers.some((ct) => ct.professorId === professorId));
+    return new BusinessRuleException(
+      isMine
+        ? 'Você já levou esta demanda para uma disciplina.'
+        : 'Outro docente já levou esta demanda para uma disciplina.',
+    );
   }
 
   private async getProfessor(userId: string) {

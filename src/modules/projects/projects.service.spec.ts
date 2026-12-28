@@ -81,9 +81,10 @@ describe('ProjectsService', () => {
       count: jest.fn(),
       create: jest.fn(),
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       findMany: jest.fn(),
       update: jest.fn(),
-      delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     projectMilestone: { update: jest.fn() },
     proposalSection: { update: jest.fn() },
@@ -165,20 +166,29 @@ describe('ProjectsService', () => {
       expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
-    it('na corrida entre dois docentes, devolve erro de regra ao segundo', async () => {
-      prisma.project.create.mockRejectedValue(
-        new Prisma.PrismaClientKnownRequestError('unique', {
-          code: 'P2002',
-          clientVersion: 'test',
-        }),
-      );
+    it.each([
+      ['do próprio docente (clique duplo)', 7, 'Você'],
+      ['de outro docente', 99, 'Outro docente'],
+    ])(
+      'na corrida com projeto %s, devolve erro de regra',
+      async (_, professorId, subject) => {
+        prisma.project.create.mockRejectedValue(
+          new Prisma.PrismaClientKnownRequestError('unique', {
+            code: 'P2002',
+            clientVersion: 'test',
+          }),
+        );
+        prisma.project.findUnique.mockResolvedValue({
+          course: { professorId, coTeachers: [] },
+        });
 
-      await expect(service.adopt('1', dto)).rejects.toThrow(
-        new BusinessRuleException(
-          'Outro docente acabou de levar esta demanda para uma disciplina.',
-        ),
-      );
-    });
+        await expect(service.adopt('1', dto)).rejects.toThrow(
+          new BusinessRuleException(
+            `${subject} já levou esta demanda para uma disciplina.`,
+          ),
+        );
+      },
+    );
 
     it('não disfarça outras falhas de escrita', async () => {
       const failure = new Error('conexão perdida');
@@ -354,8 +364,19 @@ describe('ProjectsService', () => {
   describe('withdraw', () => {
     it('remove o projeto, o que devolve a demanda ao cardápio', async () => {
       prisma.project.findFirst.mockResolvedValue(projectWith());
+      prisma.project.deleteMany.mockResolvedValue({ count: 1 });
       await service.withdraw('1', 1);
-      expect(prisma.project.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      expect(prisma.project.deleteMany).toHaveBeenCalledWith({
+        where: { id: 1 },
+      });
+    });
+
+    it('responde 404 quando o projeto já foi apagado por outro pedido', async () => {
+      prisma.project.findFirst.mockResolvedValue(projectWith());
+      prisma.project.deleteMany.mockResolvedValue({ count: 0 });
+      await expect(service.withdraw('1', 1)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
     });
 
     it('rejeita a desistência após o SIGAA', async () => {
@@ -369,7 +390,7 @@ describe('ProjectsService', () => {
       await expect(service.withdraw('1', 1)).rejects.toBeInstanceOf(
         BusinessRuleException,
       );
-      expect(prisma.project.delete).not.toHaveBeenCalled();
+      expect(prisma.project.deleteMany).not.toHaveBeenCalled();
     });
   });
 
