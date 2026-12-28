@@ -26,7 +26,9 @@ interface SampleSchema {
 
 /**
  * Provedor sem rede, para testes, CI e desenvolvimento. Sem nada na fila,
- * devolve a menor resposta que obedece ao schema, sempre a mesma.
+ * monta sempre a mesma resposta a partir de tipos, enums, `required` e limites
+ * mínimos do schema. Para o resto (`pattern`, `format`, `multipleOf`, `$ref`,
+ * `refine`), ela pode sair inválida: defina a resposta com `enqueue`.
  */
 export class FakeAiProvider extends AiProvider {
   readonly name = 'fake';

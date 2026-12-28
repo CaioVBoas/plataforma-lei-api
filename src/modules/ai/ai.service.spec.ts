@@ -37,9 +37,12 @@ describe('AiService', () => {
   afterEach(() => jest.useRealTimers());
   afterAll(() => jest.restoreAllMocks());
 
-  async function run(prices: AiPrices | null = null) {
+  async function run(
+    prices: AiPrices | null = null,
+    request: AiRunRequest<typeof schema> = REQUEST,
+  ) {
     const service = new AiService(prisma, { provider, prices });
-    const result = service.run(REQUEST);
+    const result = service.run(request);
     await jest.runAllTimersAsync();
     return result;
   }
@@ -134,6 +137,79 @@ describe('AiService', () => {
     expect(second.maxOutputTokens).toBe(first.maxOutputTokens * 2);
   });
 
+  it('não passa do teto de tokens nem reduz o limite pedido', async () => {
+    const limitsFrom = async (maxOutputTokens: number) => {
+      provider = new FakeAiProvider();
+      provider.enqueue(
+        { text: '{', stopReason: 'truncated' },
+        { text: '{', stopReason: 'truncated' },
+        reply(VALID),
+      );
+      await run(null, { ...REQUEST, maxOutputTokens });
+      return provider.requests.map((sent) => sent.maxOutputTokens);
+    };
+
+    expect(await limitsFrom(20_000)).toEqual([20_000, 32_768, 32_768]);
+    expect(await limitsFrom(40_000)).toEqual([40_000, 40_000, 40_000]);
+  });
+
+  it.each([
+    ['caractere nulo', '\\u0000'],
+    ['surrogate sem par', '\\ud83d'],
+  ])(
+    'trata %s na resposta como saída inválida e tenta de novo',
+    async (_name, escape) => {
+      const text = `{"summary":"a${escape}b","level":"AVANCADO"}`;
+      provider.enqueue({ text }, reply(VALID));
+
+      expect(await run()).toMatchObject({ ok: true, runId: 2 });
+      expect(rows()[0]).toMatchObject({
+        status: 'SAIDA_INVALIDA',
+        rawOutput: text,
+      });
+    },
+  );
+
+  it('aceita emoji, que é um par de surrogates', async () => {
+    provider.enqueue(reply({ ...VALID, summary: 'Agenda 📚' }));
+
+    expect(await run()).toMatchObject({ ok: true, runId: 1 });
+  });
+
+  it('envia e grava a mesma entrada, sem o que o banco recusa', async () => {
+    const input = { problem: 'a\0b\ud83d', tags: ['📚', 'c\udcda'] };
+    const clean = { problem: 'ab\uFFFD', tags: ['📚', 'c\uFFFD'] };
+
+    await run(null, { ...REQUEST, input });
+
+    expect(provider.requests[0].input).toBe(JSON.stringify(clean));
+    expect(rows()[0].input).toEqual(clean);
+  });
+
+  it('registra texto, tokens e custo quando o schema lança erro, sem repetir', async () => {
+    const throwing = schema.refine(() => {
+      throw new TypeError('A agenda é feita em papel.');
+    });
+    provider.enqueue(reply(VALID, { inputTokens: 1000, outputTokens: 200 }));
+
+    const result = await run(
+      { inputPerMtok: 0.3, outputPerMtok: 2.5 },
+      { ...REQUEST, schema: throwing },
+    );
+
+    expect(result).toMatchObject({ ok: false, reason: 'SAIDA_INVALIDA' });
+    expect(rows()).toMatchObject([
+      {
+        status: 'SAIDA_INVALIDA',
+        error: 'O schema lançou um erro (TypeError)',
+        rawOutput: JSON.stringify(VALID),
+        inputTokens: 1000,
+        outputTokens: 200,
+        costUsd: 0.0008,
+      },
+    ]);
+  });
+
   it('para na terceira tentativa e grava as três', async () => {
     provider.enqueue({ text: 'a' }, { text: 'b' }, { text: 'c' });
 
@@ -165,6 +241,19 @@ describe('AiService', () => {
     await jest.advanceTimersByTimeAsync(4999);
     expect(provider.requests).toHaveLength(1);
     await jest.advanceTimersByTimeAsync(1);
+
+    expect(provider.requests).toHaveLength(2);
+    await expect(result).resolves.toMatchObject({ ok: true });
+  });
+
+  it('não repete na hora quando o 429 pede espera zero', async () => {
+    provider.enqueue(new AiProviderError('rate-limit', '429', 0));
+    const service = new AiService(prisma, { provider, prices: null });
+
+    const result = service.run(REQUEST);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(provider.requests).toHaveLength(1);
+    await jest.runAllTimersAsync();
 
     expect(provider.requests).toHaveLength(2);
     await expect(result).resolves.toMatchObject({ ok: true });

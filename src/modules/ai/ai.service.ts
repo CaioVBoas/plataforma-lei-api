@@ -18,7 +18,10 @@ const RETRY_JITTER_MS = 250;
 const MAX_RETRY_WAIT_MS = 20_000;
 /** Inclui o raciocínio do modelo, que também gasta tokens de saída. */
 const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+/** Até onde o limite cresce quando a resposta vem cortada. */
+const MAX_OUTPUT_TOKENS_ON_RETRY = 32_768;
 const TOKENS_PER_MTOK = 1_000_000;
+const LONE_SURROGATE = /\p{Surrogate}/gu;
 
 export interface AiRunRequest<S extends z.ZodObject> {
   kind: TipoExecucaoIa;
@@ -29,6 +32,11 @@ export interface AiRunRequest<S extends z.ZodObject> {
    * ou telefone de contato.
    */
   input: Prisma.InputJsonObject;
+  /**
+   * Precisa caber em JSON Schema: `z.date()`, `z.bigint()` e afins fazem o
+   * `run` lançar erro antes de chamar o provedor. `refine` e `transform` são
+   * aceitos, mas o provedor não os conhece; só a validação os aplica.
+   */
   schema: S;
   maxOutputTokens?: number;
 }
@@ -77,9 +85,10 @@ export class AiService {
     const { provider } = this.runtime;
     if (!provider) return { ok: false, reason: 'INDISPONIVEL' };
 
+    const input = storableInput(request.input);
     let generateRequest: AiGenerateRequest = {
       system: request.prompt.system,
-      input: JSON.stringify(request.input),
+      input: JSON.stringify(input),
       jsonSchema: z.toJSONSchema(request.schema, { io: 'input' }),
       maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     };
@@ -93,7 +102,7 @@ export class AiService {
       );
       const latencyMs = Math.round(performance.now() - startedAt);
 
-      const runId = await this.record(request, outcome, {
+      const runId = await this.record({ ...request, input }, outcome, {
         provider,
         attempt,
         latencyMs,
@@ -105,7 +114,7 @@ export class AiService {
         `${request.kind} da demanda ${request.demandId ?? '-'}: tentativa ${attempt} falhou (${outcome.reason}, registro ${runId}).`,
       );
 
-      const waitMs = outcome.retryAfterMs ?? backoffMs(attempt);
+      const waitMs = Math.max(outcome.retryAfterMs ?? 0, backoffMs(attempt));
       if (
         !outcome.canRetry ||
         attempt === MAX_ATTEMPTS ||
@@ -120,7 +129,7 @@ export class AiService {
       if (outcome.usage?.stopReason === 'truncated') {
         generateRequest = {
           ...generateRequest,
-          maxOutputTokens: generateRequest.maxOutputTokens * 2,
+          maxOutputTokens: raiseTokenLimit(generateRequest.maxOutputTokens),
         };
       }
       await sleep(waitMs);
@@ -166,12 +175,15 @@ export class AiService {
       };
     }
 
-    const invalid = (error: string): AttemptOutcome<never> => ({
+    const invalid = (
+      error: string,
+      canRetry = true,
+    ): AttemptOutcome<never> => ({
       ok: false,
       reason: 'SAIDA_INVALIDA',
       status: 'SAIDA_INVALIDA',
       error,
-      canRetry: true,
+      canRetry,
       usage: generation,
     });
     if (stopReason === 'truncated') {
@@ -180,13 +192,26 @@ export class AiService {
     if (!text.trim()) return invalid('Resposta vazia');
 
     let output: unknown;
+    let isStorable = true;
     try {
-      output = JSON.parse(text);
+      output = JSON.parse(text, (key, value: unknown) => {
+        isStorable &&= isStorableText(key);
+        if (typeof value === 'string') isStorable &&= isStorableText(value);
+        return value;
+      });
     } catch {
       return invalid('A resposta não é JSON');
     }
+    if (!isStorable) {
+      return invalid('A resposta tem caracteres que o banco não aceita');
+    }
 
-    const parsed = await schema.safeParseAsync(output);
+    let parsed: z.ZodSafeParseResult<z.output<S>>;
+    try {
+      parsed = await schema.safeParseAsync(output);
+    } catch (error) {
+      return invalid(`O schema lançou um erro (${errorName(error)})`, false);
+    }
     if (!parsed.success) {
       return invalid(`Fora do schema: ${z.prettifyError(parsed.error)}`);
     }
@@ -218,8 +243,8 @@ export class AiService {
           ...(outcome.ok
             ? { output: outcome.output }
             : {
-                error: withoutNul(outcome.error),
-                rawOutput: usage?.text ? withoutNul(usage.text) : null,
+                error: storableText(outcome.error),
+                rawOutput: usage?.text ? storableText(usage.text) : null,
               }),
           inputTokens: usage?.inputTokens,
           outputTokens: usage?.outputTokens,
@@ -246,7 +271,7 @@ function describeProviderFailure(error: unknown): AttemptOutcome<never> {
       ok: false,
       reason: 'ERRO_PROVEDOR',
       status: 'ERRO_PROVEDOR',
-      error: `Erro inesperado (${error instanceof Error ? error.name : typeof error})`,
+      error: `Erro inesperado (${errorName(error)})`,
       canRetry: false,
     };
   }
@@ -262,6 +287,11 @@ function describeProviderFailure(error: unknown): AttemptOutcome<never> {
 
 function describeRecordError(error: unknown): string {
   if (error instanceof Prisma.PrismaClientKnownRequestError) return error.code;
+  return errorName(error);
+}
+
+/** Só o tipo: a mensagem pode citar os dados da demanda. */
+function errorName(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
@@ -278,9 +308,24 @@ function costOf(
   );
 }
 
-/** O Postgres recusa o caractere nulo em colunas de texto. */
-function withoutNul(text: string): string {
-  return text.replaceAll('\0', '');
+/** O Postgres recusa o caractere nulo e, em jsonb, surrogate sem par. */
+function storableText(text: string): string {
+  return text.replaceAll('\0', '').replace(LONE_SURROGATE, '\uFFFD');
+}
+
+function isStorableText(text: string): boolean {
+  return storableText(text) === text;
+}
+
+/** O provedor recebe o mesmo texto que fica gravado. */
+function storableInput(input: Prisma.InputJsonObject): Prisma.InputJsonObject {
+  return JSON.parse(JSON.stringify(input), (_key, value: unknown) =>
+    typeof value === 'string' ? storableText(value) : value,
+  ) as Prisma.InputJsonObject;
+}
+
+function raiseTokenLimit(current: number): number {
+  return Math.max(current, Math.min(current * 2, MAX_OUTPUT_TOKENS_ON_RETRY));
 }
 
 function backoffMs(attempt: number): number {
