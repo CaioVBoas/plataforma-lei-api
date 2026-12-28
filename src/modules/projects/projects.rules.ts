@@ -128,11 +128,23 @@ export interface PartnerLoad {
   demands: { id: number; _count: { projects: number } }[];
 }
 
+/** Lugares livres no limite da organização; `undefined` sem limite definido. */
+export function slotsLeft(partner: PartnerLoad): number | undefined {
+  if (partner.classLimit === null) return undefined;
+  const taken = partner.demands.reduce(
+    (total, demand) => total + demand._count.projects,
+    0,
+  );
+  return Math.max(0, partner.classLimit - taken);
+}
+
 /**
- * Diz se a organização pode receber mais uma turma na demanda. Até o PLEI-74,
- * vale uma turma por demanda.
+ * Diz se a organização pode receber mais uma turma na demanda. O limite soma
+ * todas as demandas dela; sem limite definido, vale uma turma por demanda.
  */
 export function hasSeat(partner: PartnerLoad, demandId: number): boolean {
+  const free = slotsLeft(partner);
+  if (free !== undefined) return free > 0;
   const demand = partner.demands.find(({ id }) => id === demandId);
   return !demand?._count.projects;
 }

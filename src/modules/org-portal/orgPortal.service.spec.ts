@@ -162,13 +162,16 @@ describe('OrgPortalService', () => {
       prisma.partner.findMany.mockResolvedValue([
         {
           classLimit,
-          demands: [{ id: 10, _count: { projects: taken } }],
+          demands: [
+            { id: 10, _count: { projects: 0 } },
+            { id: 11, _count: { projects: taken } },
+          ],
         },
       ]);
 
     beforeEach(() => {
       at('ENVIADA');
-      seats(1, 0);
+      seats(2, 1);
       prisma.academicCalendar.findUnique.mockResolvedValue(calendar);
       prisma.project.findUniqueOrThrow.mockResolvedValue({
         demand: { title: 'Painel das Feiras' },
@@ -204,8 +207,8 @@ describe('OrgPortalService', () => {
       expect(data.workloads.create).toHaveLength(3);
     });
 
-    it('recusa quando a demanda já tem turma', async () => {
-      seats(1, 1);
+    it('recusa quando outra demanda já tomou o último lugar', async () => {
+      seats(2, 2);
 
       await expect(service.accept('2', 1)).rejects.toThrow(
         'O limite de turmas de vocês já foi atingido. Um lugar volta quando um projeto termina ou uma turma desiste.',

@@ -7,6 +7,7 @@ import {
   isRegistered,
   nextStage,
   ProjectAction,
+  slotsLeft,
 } from './projects.rules';
 
 const STAGES = Object.values(EstagioProjeto);
@@ -74,8 +75,29 @@ describe('hasSeat', () => {
     })),
   });
 
+  it('soma as turmas de todas as demandas da organização', () => {
+    expect(hasSeat(load(3, 1, 1, 0), 3)).toBe(true);
+    expect(hasSeat(load(3, 1, 2, 0), 3)).toBe(false);
+    expect(hasSeat(load(3, 1, 2, 0), 1)).toBe(false);
+  });
+
+  it('aceita várias turmas na mesma demanda até o limite', () => {
+    expect(hasSeat(load(3, 2), 1)).toBe(true);
+    expect(hasSeat(load(3, 3), 1)).toBe(false);
+  });
+
   it('sem limite definido, vale uma turma por demanda', () => {
     expect(hasSeat(load(null, 1, 0), 1)).toBe(false);
     expect(hasSeat(load(null, 1, 0), 2)).toBe(true);
+  });
+
+  it('acima do limite continua sem lugar', () => {
+    expect(hasSeat(load(1, 1, 1), 2)).toBe(false);
+    expect(slotsLeft(load(1, 1, 1))).toBe(0);
+  });
+
+  it('diz quantos lugares restam, ou nada sem limite definido', () => {
+    expect(slotsLeft(load(3, 1, 0))).toBe(2);
+    expect(slotsLeft(load(null, 1, 0))).toBeUndefined();
   });
 });

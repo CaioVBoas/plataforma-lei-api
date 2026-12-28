@@ -31,6 +31,7 @@ import {
   isLinked,
   PARTNER_LOAD,
   PartnerLoad,
+  slotsLeft,
 } from '../projects/projects.rules';
 import { StageFields, toStageFields } from '../projects/projects.stages';
 import { SaveDraftDto } from './dto/saveDraft.dto';
@@ -154,6 +155,8 @@ export interface OrgProposalSummary {
   teams: number;
   message?: string;
   createdAt: string;
+  /** Lugares livres antes deste aceite; ausente sem limite definido. */
+  slotsLeft?: number;
 }
 
 export interface OrgProjectSummary extends StageFields {
@@ -1015,6 +1018,7 @@ export class OrgDemandsService {
       teams: project.teams,
       ...(project.message && { message: project.message }),
       createdAt: project.createdAt.toISOString().split('T')[0],
+      slotsLeft: slotsLeft(partnerLoad),
     };
   }
 

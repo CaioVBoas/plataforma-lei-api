@@ -466,6 +466,7 @@ describe('OrgDemandsService', () => {
             teams: 1,
             message: 'Temos experiência com saúde.',
             createdAt: '2026-09-05',
+            slotsLeft: 0,
           },
         ]);
       }
@@ -837,8 +838,14 @@ describe('OrgDemandsService', () => {
     });
 
     it.each([
+      [
+        'aceita resposta com turma na demanda, se cabe outra',
+        2,
+        { 1: 1 },
+        true,
+      ],
       ['rejeita resposta sem lugar na demanda', 1, { 1: 1 }, false],
-      ['aceita resposta com lugar na demanda', 1, {}, true],
+      ['rejeita resposta quando outra demanda lotou', 1, { 2: 1 }, false],
     ])('%s', async (_, limit, taken, accepts) => {
       occupy(limit, taken);
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
