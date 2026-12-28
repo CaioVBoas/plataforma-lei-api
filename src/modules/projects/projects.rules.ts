@@ -31,6 +31,21 @@ export function isDemandAvailable(projects: ProjectProgress[]): boolean {
   return !projects.some(isProjectOpen);
 }
 
+interface ProjectAge {
+  id: number;
+  createdAt: Date;
+  course: { semester: string };
+}
+
+/** Ordem do histórico: semestre mais recente primeiro, depois o projeto mais novo. */
+export function byMostRecent(a: ProjectAge, b: ProjectAge): number {
+  return (
+    b.course.semester.localeCompare(a.course.semester) ||
+    b.createdAt.getTime() - a.createdAt.getTime() ||
+    b.id - a.id
+  );
+}
+
 const LEVEL_RANK: Record<NivelCurso, number> = {
   [NivelCurso.INICIANTE]: 0,
   [NivelCurso.INTERMEDIARIO]: 1,

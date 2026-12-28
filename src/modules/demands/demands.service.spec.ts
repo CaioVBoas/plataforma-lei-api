@@ -205,6 +205,78 @@ describe('DemandsService', () => {
     });
   });
 
+  it.each([
+    ['responsável', { professorId: 1, coTeachers: [] }],
+    ['colega da turma', { professorId: 2, coTeachers: [{ professorId: 1 }] }],
+  ])(
+    'não devolve o convite a quem já levou a demanda como %s',
+    async (_, course) => {
+      prisma.professor.findUnique.mockResolvedValue({
+        ...mockProfessor,
+        id: 1,
+      });
+      prisma.demand.findMany.mockResolvedValue([
+        createMockDemand({
+          invitations: [
+            {
+              professorId: 1,
+              fromName: 'L.E.I.',
+              message: 'Convite',
+              sentAt: new Date('2026-08-20'),
+            },
+          ],
+          projects: [
+            {
+              id: 9,
+              course,
+              milestones: [
+                {
+                  step: EtapaProjeto.ENCERRAMENTO,
+                  doneAt: new Date('2026-12-01'),
+                },
+              ],
+            },
+          ],
+        }),
+      ]);
+
+      const [demand] = await service.getMenu('1');
+
+      expect(demand).not.toHaveProperty('invitation');
+    },
+  );
+
+  it('ordena o histórico da organização do mais recente ao mais antigo', () => {
+    const project = (id: number, semester: string, createdAt: string) => ({
+      id,
+      title: `Projeto ${id}`,
+      createdAt: new Date(createdAt),
+      course: { semester, name: 'Extensão', professor: { name: 'Paola' } },
+    });
+    const { partner } = createMockDemand();
+
+    const { history } = service.mapOrganization({
+      ...partner,
+      demands: [
+        { projects: [project(1, '2025.2', '2025-08-01')] },
+        {
+          projects: [
+            project(2, '2026.2', '2026-08-01'),
+            project(3, '2026.1', '2026-03-01'),
+          ],
+        },
+        { projects: [project(4, '2026.2', '2026-08-02')] },
+      ],
+    } as unknown as Parameters<DemandsService['mapOrganization']>[0]);
+
+    expect(history.map((entry) => entry.title)).toEqual([
+      'Projeto 4',
+      'Projeto 2',
+      'Projeto 3',
+      'Projeto 1',
+    ]);
+  });
+
   describe('demanda com vários projetos', () => {
     const open = { step: EtapaProjeto.ENCERRAMENTO, doneAt: null };
     const closed = {

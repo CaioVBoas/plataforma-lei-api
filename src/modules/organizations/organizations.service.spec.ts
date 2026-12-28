@@ -111,6 +111,33 @@ describe('OrganizationsService', () => {
       expect(org.history).toHaveLength(1);
     });
 
+    it('ordena o histórico do mais recente ao mais antigo', async () => {
+      const taken = (id: number, semester: string) => ({
+        ...closedProject,
+        id,
+        title: semester,
+        createdAt: new Date('2026-01-01'),
+        course: { ...closedProject.course, semester },
+      });
+      prisma.partner.findMany.mockResolvedValue([
+        partner({
+          demands: [
+            { stage: 'PUBLICADA', projects: [taken(1, '2025.2')] },
+            { stage: 'PUBLICADA', projects: [taken(2, '2026.2')] },
+            { stage: 'PUBLICADA', projects: [taken(3, '2026.1')] },
+          ],
+        }),
+      ]);
+
+      const [org] = await service.list();
+
+      expect(org.history.map((entry) => entry.semester)).toEqual([
+        '2026.2',
+        '2026.1',
+        '2025.2',
+      ]);
+    });
+
     it('nunca seleciona campo sensível do parceiro', async () => {
       prisma.partner.findMany.mockResolvedValue([]);
       await service.list();
