@@ -11,9 +11,7 @@ import {
 } from 'class-validator';
 import { COURSE_LEVELS } from '../../../common/mappers/courseLevel.mapper';
 import type { CourseLevel } from '../../../common/mappers/courseLevel.mapper';
-
-const trimText = (value: unknown): unknown =>
-  typeof value === 'string' ? value.trim() : value;
+import { trimText } from '../../../common/utils/trimText';
 
 /**
  * `semester` e `coTeachers` não entram: o semestre vem do calendário corrente

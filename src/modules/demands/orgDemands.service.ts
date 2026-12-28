@@ -30,6 +30,7 @@ import { CLARIFICATIONS } from './clarifications';
 import { CONSENT_VERSION } from './consent';
 import { problemFromText, titleFromText } from './demandText';
 import { SaveDraftDto } from './dto/saveDraft.dto';
+import { SubmitDemandDto } from './dto/submitDemand.dto';
 import { ClarificationDto } from './types';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
@@ -120,8 +121,8 @@ export interface DemandView {
   constraints: string[];
   scopeFit: 'fits' | 'needs-cut';
   scopeNote: string;
-  meetingCadence: string;
   expectedOutcome: string;
+  meetingCadence: string;
   offers: string[];
   publishedAt: string;
   status: 'open' | 'in-project';
@@ -374,7 +375,7 @@ export class OrgDemandsService {
 
   async submitForReview(
     userId: string,
-    dto: SaveDraftDto,
+    dto: SubmitDemandDto,
   ): Promise<DemandSubmission> {
     const partner = await this.getPartner(userId);
     const draft = this.cleanDraft(dto.draft);
@@ -387,7 +388,7 @@ export class OrgDemandsService {
         }
       }
       const demandId = await this.writeDraft(tx, partner, dto.id, draft);
-      await this.recordConsent(tx, demandId);
+      await this.recordSubmission(tx, demandId);
       await this.publishWithoutTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
@@ -422,7 +423,7 @@ export class OrgDemandsService {
       await tx.triageAnswer.create({
         data: { demandId, question: demand.reviewNote, answer },
       });
-      await this.recordConsent(tx, demandId);
+      await this.recordSubmission(tx, demandId);
       await this.publishWithoutTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
@@ -435,20 +436,12 @@ export class OrgDemandsService {
       throw new BadRequestException('ID inválido.');
     }
 
-    const demand = await this.prisma.demand.findFirst({
-      where: { id: demandId, partnerId: partner.id },
-    });
-
-    if (!demand) {
-      throw new NotFoundException('Demanda não encontrada.');
-    }
-
-    if (demand.stage !== EtapaSubmissao.RASCUNHO) {
-      throw new BadRequestException('Só rascunho pode ser excluído.');
-    }
-
-    await this.prisma.demand.delete({
-      where: { id: demandId },
+    await this.prisma.$transaction(async (tx) => {
+      const demand = await this.lockOwnDemand(tx, partner, demandId);
+      if (demand.stage !== EtapaSubmissao.RASCUNHO) {
+        throw new BadRequestException('Só rascunho pode ser excluído.');
+      }
+      await tx.demand.delete({ where: { id: demandId } });
     });
 
     return { id: String(demandId) };
@@ -630,19 +623,31 @@ export class OrgDemandsService {
     partner: Partner,
     draft: CleanDraft,
   ): Promise<number | undefined> {
+    const { description, affectedPublic, expectedOutcome, offers } = draft;
+    if (
+      !description ||
+      !affectedPublic ||
+      !expectedOutcome ||
+      !offers?.length
+    ) {
+      return undefined;
+    }
     // Sem linha de demanda para travar, a trava é na organização.
     await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partner.id} FOR NO KEY UPDATE`;
-    if (!draft.description) return undefined;
     const same = await tx.demand.findFirst({
       where: {
         partnerId: partner.id,
         stage: {
-          in: [EtapaSubmissao.PUBLICADA, EtapaSubmissao.EM_TRIAGEM],
+          in: [
+            EtapaSubmissao.PUBLICADA,
+            EtapaSubmissao.EM_TRIAGEM,
+            EtapaSubmissao.AJUSTE_PEDIDO,
+          ],
         },
-        description: draft.description,
-        affectedAudience: draft.affectedPublic,
-        expectedOutcome: draft.expectedOutcome,
-        offers: { equals: draft.offers },
+        description,
+        affectedAudience: affectedPublic,
+        expectedOutcome,
+        offers: { equals: offers },
         submittedAt: { gte: new Date(Date.now() - RESEND_WINDOW_MS) },
       },
       select: { id: true },
@@ -650,15 +655,34 @@ export class OrgDemandsService {
     return same?.id;
   }
 
-  /** O consentimento chega validado pelo DTO; aqui fica o registro dele. */
-  private async recordConsent(
+  /** Vale para todo envio, com ou sem triagem. O consentimento chega validado pelo DTO. */
+  private async recordSubmission(
     tx: Prisma.TransactionClient,
     demandId: number,
   ): Promise<void> {
-    await tx.demand.update({
+    const now = new Date();
+    const demand = await tx.demand.update({
       where: { id: demandId },
-      data: { consentAt: new Date(), consentVersion: CONSENT_VERSION },
+      data: {
+        submittedAt: now,
+        consentAt: now,
+        consentVersion: CONSENT_VERSION,
+      },
     });
+    this.assertComplete(demand);
+  }
+
+  private assertComplete(demand: Demand): void {
+    const missing: string[] = [];
+    if (!demand.description) missing.push('O que acontece hoje?');
+    if (!demand.affectedAudience) missing.push('Quem sofre com isso?');
+    if (!demand.expectedOutcome) missing.push('O que ajudaria?');
+    if (demand.offers.length === 0) {
+      missing.push('O que vocês podem oferecer à turma?');
+    }
+    if (missing.length > 0) {
+      throw new BadRequestException(`Falta preencher: ${missing.join(', ')}.`);
+    }
   }
 
   /**
@@ -676,18 +700,6 @@ export class OrgDemandsService {
       where: { id: demandId },
     });
 
-    const missing: string[] = [];
-    if (!demand.description) missing.push('O que acontece hoje?');
-    if (!demand.affectedAudience) missing.push('Quem sofre com isso?');
-    if (!demand.expectedOutcome) missing.push('O que ajudaria?');
-    if (demand.offers.length === 0) {
-      missing.push('O que vocês podem oferecer à turma?');
-    }
-    if (missing.length > 0) {
-      throw new BadRequestException(`Falta preencher: ${missing.join(', ')}.`);
-    }
-
-    const now = new Date();
     await tx.demandSkill.deleteMany({ where: { demandId } });
     await tx.demand.update({
       where: { id: demandId },
@@ -695,10 +707,9 @@ export class OrgDemandsService {
         title: titleFromText(demand.description),
         problem: problemFromText(demand.description),
         constraints: [],
-        meetingCadence: partner.meetingCadence,
+        meetingCadence: partner.meetingCadence || demand.meetingCadence,
         stage: EtapaSubmissao.PUBLICADA,
-        submittedAt: now,
-        publishedAt: now,
+        publishedAt: new Date(),
         reviewNote: null,
         reviewKind: null,
         reviewedBy: null,
@@ -725,17 +736,18 @@ export class OrgDemandsService {
 
   /** Apara os textos e confere os limites. Campo ausente continua ausente. */
   private cleanDraft(draft: DemandDraftDto): CleanDraft {
-    const unique = (list: string[]) => [
-      ...new Set(list.map((item) => item.trim()).filter(Boolean)),
-    ];
+    const unique = (list?: string[]) =>
+      list
+        ? [...new Set(list.map((item) => item.trim()).filter(Boolean))]
+        : undefined;
     const clean = {
       title: draft.title?.trim(),
       problem: draft.problem?.trim(),
       description: draft.description?.trim(),
       affectedPublic: draft.affectedPublic?.trim(),
       expectedOutcome: draft.expectedOutcome?.trim(),
-      skills: draft.skills && unique(draft.skills),
-      constraints: draft.constraints && unique(draft.constraints),
+      skills: unique(draft.skills),
+      constraints: unique(draft.constraints),
       meetingCadence: draft.meetingCadence?.trim(),
       offers: draft.offers?.map((o) => o.trim()).filter(Boolean),
       references: draft.references
@@ -986,6 +998,7 @@ export class OrgDemandsService {
       constraints: demand.constraints ?? [],
       scopeFit: scopeFitMap[demand.scopeFit] ?? 'fits',
       scopeNote: demand.scopeNote ?? demand.expectedOutcome ?? '',
+      expectedOutcome: demand.expectedOutcome ?? '',
       meetingCadence: demand.meetingCadence ?? '',
       offers: demand.offers ?? [],
       publishedAt: (demand.publishedAt ?? demand.createdAt)
@@ -998,7 +1011,6 @@ export class OrgDemandsService {
           name: r.name,
           url: r.url,
           description: r.description ?? '',
-      expectedOutcome: demand.expectedOutcome ?? '',
         })) ?? [],
       questions:
         demand.questions?.map((q) => {

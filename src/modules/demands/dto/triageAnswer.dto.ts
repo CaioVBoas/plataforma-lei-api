@@ -1,5 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { Equals, IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { trimText } from '../../../common/utils/trimText';
 import { CONSENT_REQUIRED } from '../consent';
 
 export class TriageAnswerDto {
@@ -7,6 +9,7 @@ export class TriageAnswerDto {
     example: 'São umas trinta pessoas por semana.',
     maxLength: 1000,
   })
+  @Transform(({ value }: { value: unknown }) => trimText(value))
   @IsString({ message: 'Escreva a resposta.' })
   @IsNotEmpty({ message: 'Escreva a resposta.' })
   @MaxLength(1000, {
