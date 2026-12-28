@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import {
+  AVAILABLE_DEMAND,
   CLOSED_PROJECT,
   isDemandAvailable,
   isProjectOpen,
@@ -114,7 +115,6 @@ export const DEMAND_INCLUDE = {
     include: {
       course: {
         include: {
-          professor: true,
           coTeachers: true,
         },
       },
@@ -165,14 +165,13 @@ export class DemandsService {
     const demands = await this.prisma.demand.findMany({
       where: {
         stage: EtapaSubmissao.PUBLICADA,
+        ...AVAILABLE_DEMAND,
       },
       include: DEMAND_INCLUDE,
       orderBy: { id: 'asc' },
     });
 
-    return demands
-      .filter((demand) => isDemandAvailable(demand.projects))
-      .map((demand) => this.mapDemand(demand, currentProfessor));
+    return demands.map((demand) => this.mapDemand(demand, currentProfessor));
   }
 
   async getDemand(id: number, userId?: string): Promise<DemandDetailDto> {
