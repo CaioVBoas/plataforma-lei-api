@@ -94,11 +94,11 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | --- | --- | --- | --- |
 | `DATABASE_URL` | Conexão com o PostgreSQL (API, migrations e seed) | Sim. No Docker local, o compose a monta com as variáveis `POSTGRES_*` | nenhum |
 | `JWT_SECRET` | Assina os tokens de login | Sim: vazia ou ausente, a API não sobe | nenhum no código; o compose local usa um valor de desenvolvimento |
-| `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
+| `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula. A primeira é o endereço do site nos links dos e-mails | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
 | `PORT` | Porta da API (no Docker local, a porta publicada no host) | Não | `3000` |
 | `APP_ENV` | `production` bloqueia o seed e o `EXPOSE_DEMO_CODE` | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
 | `RUN_SEED` | `true` roda o seed ao iniciar o container (só no Docker) | Não | `false` |
-| `MAIL_ENABLED` | `true` envia e-mails por SMTP; senão, eles só aparecem no log | Em produção, sim: o código de cadastro e de senha só chega por e-mail | `false` |
+| `MAIL_ENABLED` | `true` envia e-mails por SMTP. Senão, os códigos só aparecem no log e os [e-mails de aviso](#e-mails-de-aviso) não entram na fila | Em produção, sim: o código de cadastro e de senha só chega por e-mail | `false` |
 | `SMTP_HOST` | Servidor SMTP | Com `MAIL_ENABLED=true` | nenhum |
 | `SMTP_PORT` | Porta SMTP (`465` usa conexão segura) | Não | `587` |
 | `SMTP_USER` / `SMTP_PASS` | Login no SMTP (`SMTP_PASS` é obrigatória se houver `SMTP_USER`) | Não | sem login |
@@ -186,6 +186,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para o docente que teve uma turma aceita | `PROFESSOR` |
 | `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos | `ORGANIZATION` |
+| `notices` | sem rota | Fila e envio dos [e-mails de aviso](#e-mails-de-aviso) | Interno |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
@@ -204,6 +205,27 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O encerramento é a etapa `closing` dentro de `registered`. A tabela está em `nextStage`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts).
 
 Toda ação que mexe num projeto passa antes por `lockOrganization`, que trava a linha da organização, e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. Código novo que mude `stage` precisa fazer o mesmo.
+
+### E-mails de aviso
+
+Cada aviso nasce como uma linha em `email_notices`, na mesma transação do acontecimento. Um processo em segundo plano, dentro da própria API, envia a fila a cada 30 segundos. O endereço é o de login da conta no momento do envio e nunca fica na fila. Os e-mails não trazem telefone nem e-mail de ninguém: só o texto e o link para a tela.
+
+| Acontecimento | Quem recebe |
+| --- | --- |
+| Proposta enviada | organização |
+| Aceite, recusa e desistência da organização (com o motivo, se houver) | docentes da turma |
+| Desistência do docente (com o motivo, se houver) | organização |
+| Pergunta sobre a demanda | organização |
+| Resposta à pergunta | quem perguntou |
+| Demanda marcada com "Avise-me" abriu lugar | quem marcou |
+| Etapa vencida há até 2 dias, pela data de Recife | docentes da turma, uma vez por etapa. Não vale para proposta sem resposta, recusada, com desistência ou projeto encerrado |
+
+A indicação de demanda já tem o texto e o método `Notices.invited`, mas ainda não há rota que indique (PLEI-90). Os avisos à organização sobre pergunta da triagem e publicação ficam para o PLEI-88.
+
+- Vários processos da API podem rodar juntos: cada aviso é reservado com `FOR UPDATE SKIP LOCKED`. Se um processo morrer entre o envio e a gravação de `sentAt`, o aviso volta depois de 5 minutos e o e-mail pode chegar duas vezes.
+- Falha no SMTP não afeta a ação da pessoa. São 5 tentativas, com espera de 1, 5, 25 e 125 minutos; depois, `failedAt`.
+- Aviso com mais de 48 horas não é enviado, e com `MAIL_ENABLED` diferente de `true` nada entra na fila. Ligar o envio depois não dispara avisos antigos.
+- Para parar o envio, desligue `MAIL_ENABLED` e reinicie a API.
 
 ## Glossário do domínio
 
