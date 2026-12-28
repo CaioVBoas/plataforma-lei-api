@@ -13,6 +13,7 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import {
   byMostRecent,
   CLOSED_PROJECT,
@@ -139,7 +140,10 @@ export type ProfessorWithUser = Prisma.ProfessorGetPayload<{
 
 @Injectable()
 export class DemandsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async getProfessorByUserId(
     userId: string | number,
@@ -297,14 +301,17 @@ export class DemandsService {
       );
     }
 
-    await this.prisma.demandQuestion.create({
-      data: {
-        demandId: demand.id,
-        teacherId: professor.id,
-        authorId: professor.userId,
-        text: trimmed,
-        askedAt: new Date(),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      const question = await tx.demandQuestion.create({
+        data: {
+          demandId: demand.id,
+          teacherId: professor.id,
+          authorId: professor.userId,
+          text: trimmed,
+          askedAt: new Date(),
+        },
+      });
+      await this.notices.questionAsked(tx, question.id);
     });
 
     const updated = await this.prisma.demand.findUnique({

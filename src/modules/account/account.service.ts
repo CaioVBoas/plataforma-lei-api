@@ -8,7 +8,9 @@ import * as bcrypt from 'bcryptjs';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
+import { deletedAccountEmail } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import {
   ChangePasswordDto,
   DeleteAccountDto,
@@ -34,7 +36,10 @@ const PROFESSOR_NOT_FOUND = 'Perfil de docente não encontrado.';
 
 @Injectable()
 export class AccountService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async get(userId: string): Promise<AccountDto> {
     const professor = await this.prisma.professor.findUnique({
@@ -151,15 +156,23 @@ export class AccountService {
         data: { authorId: null },
       });
 
+      const announce = await this.notices.trackSeats(tx, {
+        demands: {
+          some: {
+            projects: { some: { course: { professorId: professor.id } } },
+          },
+        },
+      });
       for (const project of unregistered) {
         await tx.project.delete({ where: { id: project.id } });
       }
+      await announce(`account-${professor.id}`);
 
       if (hasRegistered) {
         await tx.user.update({
           where: { id: professor.userId },
           data: {
-            email: `excluido+${professor.userId}+${Date.now()}@deleted.local`,
+            email: deletedAccountEmail(professor.userId),
             passwordHash: '',
           },
         });

@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { EstagioProjeto, EtapaProjeto } from '@prisma/client';
@@ -34,6 +36,8 @@ const dbProject = {
   demand: { id: 10, title: 'Painel das Feiras' },
 };
 
+const notices = fakeNotices();
+
 describe('OrgPortalService', () => {
   let service: OrgPortalService;
 
@@ -63,6 +67,7 @@ describe('OrgPortalService', () => {
     const module = await Test.createTestingModule({
       providers: [
         OrgPortalService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();

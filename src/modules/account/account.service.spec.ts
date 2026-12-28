@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import {
   BadRequestException,
   NotFoundException,
@@ -7,6 +9,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
 import { AccountService } from './account.service';
+
+const notices = fakeNotices();
 
 describe('AccountService', () => {
   let service: AccountService;
@@ -54,7 +58,11 @@ describe('AccountService', () => {
     jest.clearAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [AccountService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        AccountService,
+        { provide: Notices, useValue: notices },
+        { provide: PrismaService, useValue: prisma },
+      ],
     }).compile();
 
     service = module.get<AccountService>(AccountService);

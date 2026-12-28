@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -15,6 +17,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { OrgDemandsService } from './orgDemands.service';
+
+const notices = fakeNotices();
 
 describe('OrgDemandsService', () => {
   let service: OrgDemandsService;
@@ -57,6 +61,9 @@ describe('OrgDemandsService', () => {
       createMany: jest.fn(),
     },
   };
+  Object.assign(prismaMock, {
+    $transaction: (run: (tx: unknown) => unknown) => run(prismaMock),
+  });
 
   /** Lotação da organização: quantas turmas em cada demanda. */
   const occupy = (
@@ -78,6 +85,7 @@ describe('OrgDemandsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrgDemandsService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prismaMock },
       ],
     }).compile();

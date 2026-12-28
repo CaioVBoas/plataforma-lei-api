@@ -1,9 +1,13 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { OrgProfileService } from './orgProfile.service';
+
+const notices = fakeNotices();
 
 describe('OrgProfileService', () => {
   let service: OrgProfileService;
@@ -21,6 +25,9 @@ describe('OrgProfileService', () => {
       updateMany: jest.fn<Promise<{ count: number }>, [object]>(),
     },
   };
+  Object.assign(prisma, {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+  });
 
   const LOGIN_EMAIL = 'renata.vasconcelos@exemplo.org.br';
 
@@ -59,6 +66,7 @@ describe('OrgProfileService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrgProfileService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();

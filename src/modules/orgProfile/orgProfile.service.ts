@@ -10,6 +10,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import {
   ChangePasswordDto,
   DeleteAccountDto,
@@ -51,7 +52,10 @@ const DEFAULT_CHANNEL = 'E-mail';
 
 @Injectable()
 export class OrgProfileService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async getAccount(userId: string): Promise<OrgAccountDto> {
     return toAccountDto(await this.getPartner(userId));
@@ -77,14 +81,19 @@ export class OrgProfileService {
   async setClassLimit(userId: string, dto: SetClassLimitDto): Promise<void> {
     const partner = await this.getPartner(userId);
 
-    // A condição vai na própria gravação: num clique duplo, só uma passa.
-    const { count } = await this.prisma.partner.updateMany({
-      where: { id: partner.id, classLimit: null },
-      data: { classLimit: dto.classLimit },
+    await this.prisma.$transaction(async (tx) => {
+      // Sem limite valia uma turma por demanda; definir um pode abrir lugares.
+      const announce = await this.notices.trackSeats(tx, { id: partner.id });
+      // A condição vai na própria gravação: num clique duplo, só uma passa.
+      const { count } = await tx.partner.updateMany({
+        where: { id: partner.id, classLimit: null },
+        data: { classLimit: dto.classLimit },
+      });
+      if (count === 0) {
+        throw new BusinessRuleException('O limite de turmas já foi definido.');
+      }
+      await announce(`limit-${partner.id}`);
     });
-    if (count === 0) {
-      throw new BusinessRuleException('O limite de turmas já foi definido.');
-    }
   }
 
   async getProfile(userId: string): Promise<OrgProfileDto> {

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices, ProjectEvent } from '../notices/notices.service';
 import {
   buildAcceptedProject,
   isLinked,
@@ -101,7 +102,10 @@ function toOrgResponse(project: OrgProject) {
 
 @Injectable()
 export class OrgPortalService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async findAll(userId: string) {
     const partner = await this.getPartner(userId);
@@ -123,7 +127,8 @@ export class OrgPortalService {
   }
 
   async accept(userId: string, id: number) {
-    return this.changeProject(userId, id, async (tx, project) => {
+    const event = 'proposal_accepted';
+    return this.changeProject(userId, id, event, async (tx, project) => {
       const stage = requireNextStage(
         project.stage,
         'accept',
@@ -165,7 +170,9 @@ export class OrgPortalService {
     action: 'refuse' | 'withdraw',
     reason?: string,
   ) {
-    return this.changeProject(userId, id, (_tx, project) =>
+    const event =
+      action === 'refuse' ? 'proposal_refused' : 'withdrawn_by_organization';
+    return this.changeProject(userId, id, event, (_tx, project) =>
       endingData(project.stage, action, ParteProjeto.ORGANIZACAO, reason),
     );
   }
@@ -174,6 +181,7 @@ export class OrgPortalService {
   private async changeProject(
     userId: string,
     id: number,
+    event: ProjectEvent,
     change: (
       tx: Prisma.TransactionClient,
       project: OrgProject,
@@ -184,11 +192,15 @@ export class OrgPortalService {
       const { demand } = await this.getOwnProject(tx, partner.id, id);
       await lockOrganization(tx, demand.id);
       const project = await this.getOwnProject(tx, partner.id, id);
-      return tx.project.update({
+      const announce = await this.notices.trackSeats(tx, { id: partner.id });
+      const changed = await tx.project.update({
         where: { id },
         data: await change(tx, project),
         select: orgProjectSelect,
       });
+      await this.notices.project(tx, id, event);
+      await announce(`project-${id}`);
+      return changed;
     });
     return toOrgResponse(updated);
   }

@@ -25,6 +25,7 @@ import {
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import {
   countsTowardLimit,
   hasSeat,
@@ -207,7 +208,10 @@ const SUBMISSION_LIMITS = {
 
 @Injectable()
 export class OrgDemandsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async getPartner(userId: string | number): Promise<Partner> {
     const parsedId =
@@ -629,13 +633,16 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.demandQuestion.update({
-      where: { id: questionId },
-      data: {
-        answerText: answer,
-        answeredBy,
-        answeredAt: new Date(),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.demandQuestion.update({
+        where: { id: questionId },
+        data: {
+          answerText: answer,
+          answeredBy,
+          answeredAt: new Date(),
+        },
+      });
+      await this.notices.questionAnswered(tx, questionId);
     });
 
     const updatedDemand = await this.prisma.demand.findUnique({
