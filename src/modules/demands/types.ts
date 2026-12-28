@@ -53,13 +53,7 @@ export interface DemandInvitationDto {
   sentAt: string;
 }
 
-export type DemandStatusDto = 'open' | 'reserved' | 'in-project';
-
-export interface ReservationDto {
-  teacherName: string;
-  mine: boolean;
-  until: string;
-}
+export type DemandStatusDto = 'open' | 'in-project';
 
 export interface ReferenceDto {
   name: string;
@@ -83,7 +77,6 @@ export interface DemandDto {
   offers: string[];
   publishedAt: string;
   status: DemandStatusDto;
-  reservation?: ReservationDto;
   watching: boolean;
   references: ReferenceDto[];
   questions: DemandQuestionDto[];

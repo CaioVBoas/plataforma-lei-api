@@ -109,7 +109,6 @@ describe('OrgDemandsService', () => {
           skills: [],
           references: [],
           project: null,
-          reservedByProfessor: null,
         },
         {
           id: 2,
@@ -123,7 +122,6 @@ describe('OrgDemandsService', () => {
           skills: [],
           references: [],
           project: null,
-          reservedByProfessor: null,
         },
         {
           id: 3,
@@ -139,7 +137,6 @@ describe('OrgDemandsService', () => {
           skills: [],
           references: [],
           project: null,
-          reservedByProfessor: null,
         },
         {
           id: 4,
@@ -153,7 +150,6 @@ describe('OrgDemandsService', () => {
           skills: [],
           references: [],
           project: null,
-          reservedByProfessor: null,
         },
         {
           id: 5,
@@ -175,7 +171,6 @@ describe('OrgDemandsService', () => {
               },
             ],
           },
-          reservedByProfessor: null,
         },
       ];
 
