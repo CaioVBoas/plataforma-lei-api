@@ -1,0 +1,163 @@
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EmailNotice } from '@prisma/client';
+import { isDeletedAccountEmail } from '../../common/utils/deletedAccount';
+import { recifeDay } from '../../common/utils/recifeDay';
+import { PrismaService } from '../../database/prisma.service';
+import { EmailSender } from '../notifications/emailSender';
+import { NoticePayload, renderNotice } from '../notifications/templates/notice';
+import { Notices } from './notices.service';
+
+const TICK_MS = 30_000;
+const BATCH = 50;
+export const MAX_ATTEMPTS = 5;
+/** Aviso que não saiu nesse prazo já não interessa a ninguém. */
+const VALIDITY_MS = 48 * 60 * 60 * 1000;
+/**
+ * Enquanto um processo envia, os outros não pegam o mesmo aviso. Tem de passar
+ * com folga dos prazos do SMTP; se o processo morrer no meio, o aviso volta.
+ */
+const LEASE_MS = 5 * 60 * 1000;
+/** Espera depois de cada falha: 1, 5, 25 e 125 minutos. */
+const backoffMs = (attempts: number) => 60_000 * 5 ** (attempts - 1);
+
+@Injectable()
+export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(NoticeDispatcher.name);
+  private readonly siteUrl: string;
+  private timer?: NodeJS.Timeout;
+  private running = false;
+  private sweptDay?: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly emailSender: EmailSender,
+    private readonly notices: Notices,
+    config: ConfigService,
+  ) {
+    // A primeira origem do CORS é o endereço do site.
+    this.siteUrl = (
+      config.get<string>('FRONTEND_URL') || 'http://localhost:5173'
+    )
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
+  }
+
+  onModuleInit() {
+    if (!this.notices.enabled) return;
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.timer);
+  }
+
+  /** Uma vez por dia procura etapas atrasadas; a cada passo, envia a fila. */
+  async tick(now = new Date()): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const day = recifeDay(now);
+      if (day !== this.sweptDay) {
+        await this.notices.overdueSteps(this.prisma, now);
+        this.sweptDay = day;
+      }
+      await this.sendPending();
+    } catch (error) {
+      this.logger.error(`Falha na rotina de avisos: ${String(error)}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** `clock` existe para o teste andar no tempo. */
+  async sendPending(clock = () => new Date()): Promise<void> {
+    for (let sent = 0; sent < BATCH; sent++) {
+      // Lida a cada aviso: a reserva conta a partir de quando ele é pego.
+      const now = clock();
+      const notice = await this.claim(now);
+      if (!notice) return;
+      await this.deliver(notice, now);
+    }
+  }
+
+  /** `SKIP LOCKED`: dois processos nunca reservam a mesma linha. */
+  private async claim(now: Date): Promise<EmailNotice | undefined> {
+    const lease = new Date(now.getTime() + LEASE_MS);
+    const [notice] = await this.prisma.$queryRaw<EmailNotice[]>`
+      UPDATE email_notices SET attempts = attempts + 1, "nextAttemptAt" = ${lease}
+      WHERE id = (
+        SELECT id FROM email_notices
+        WHERE "sentAt" IS NULL AND "failedAt" IS NULL AND "nextAttemptAt" <= ${now}
+        ORDER BY id
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING *`;
+    return notice;
+  }
+
+  private async deliver(notice: EmailNotice, now: Date): Promise<void> {
+    const where = { id: notice.id };
+    // `attempts` passa do limite quando o processo morre no meio do envio.
+    if (
+      now.getTime() - notice.createdAt.getTime() > VALIDITY_MS ||
+      notice.attempts > MAX_ATTEMPTS
+    ) {
+      await this.prisma.emailNotice.update({
+        where,
+        data: { failedAt: now },
+      });
+      return;
+    }
+
+    // O endereço é o de agora, não o de quando o aviso nasceu.
+    const user = await this.prisma.user.findUnique({
+      where: { id: notice.userId },
+      select: { email: true },
+    });
+    if (!user || isDeletedAccountEmail(user.email)) {
+      await this.prisma.emailNotice.deleteMany({
+        where: { userId: notice.userId },
+      });
+      return;
+    }
+
+    const payload = notice.payload as unknown as NoticePayload;
+    if (await this.notices.isStale(this.prisma, notice.kind, payload)) {
+      await this.prisma.emailNotice.delete({ where });
+      return;
+    }
+
+    try {
+      await this.emailSender.send({
+        to: user.email,
+        ...renderNotice(notice.kind, payload, this.siteUrl),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Aviso ${notice.id} (${notice.kind}) não saiu na tentativa ${notice.attempts}: ${String(error)}`,
+      );
+      await this.prisma.emailNotice.update({
+        where,
+        data:
+          notice.attempts >= MAX_ATTEMPTS
+            ? { failedAt: now }
+            : {
+                nextAttemptAt: new Date(
+                  now.getTime() + backoffMs(notice.attempts),
+                ),
+              },
+      });
+      return;
+    }
+    await this.prisma.emailNotice.update({ where, data: { sentAt: now } });
+  }
+}

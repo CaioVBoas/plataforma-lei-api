@@ -1,0 +1,337 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
+import { recifeDay } from '../../common/utils/recifeDay';
+import { isMailEnabled } from '../notifications/mailEnabled';
+import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
+import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
+import { findDemandIdsWithSeat } from '../projects/projects.workflow';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Até quantos dias depois do vencimento ainda se avisa: aviso velho não sai. */
+const OVERDUE_WINDOW_DAYS = 2;
+
+const STEP_NAMES: Record<EtapaProjeto, string> = {
+  [EtapaProjeto.PLANO]: 'Revisar o plano',
+  [EtapaProjeto.KICKOFF]: 'Reunião de abertura',
+  [EtapaProjeto.SIGAA]: 'Registro no SIGAA',
+  [EtapaProjeto.PARCIAL]: 'Entrega parcial',
+  [EtapaProjeto.FINAL]: 'Entrega final',
+  [EtapaProjeto.ENCERRAMENTO]: 'Encerramento',
+};
+
+const teacherPath = {
+  demand: (id: number) => `/cardapio/${id}`,
+  project: (id: number) => `/projetos/${id}`,
+};
+const organizationPath = (demandId: number) =>
+  `/organizacao/demandas/${demandId}`;
+
+const TEACHERS_OF_COURSE = {
+  select: {
+    professor: { select: { userId: true } },
+    coTeachers: { select: { professor: { select: { userId: true } } } },
+  },
+} satisfies Prisma.CourseDefaultArgs;
+
+type CourseTeachers = Prisma.CourseGetPayload<typeof TEACHERS_OF_COURSE>;
+
+const teachersOf = ({ professor, coTeachers }: CourseTeachers) => [
+  professor.userId,
+  ...coTeachers.map((coTeacher) => coTeacher.professor.userId),
+];
+
+export type ProjectEvent = Extract<
+  NoticeKind,
+  | 'proposal_received'
+  | 'proposal_accepted'
+  | 'proposal_refused'
+  | 'withdrawn_by_organization'
+  | 'withdrawn_by_teacher'
+>;
+
+const FOR_ORGANIZATION: ProjectEvent[] = [
+  'proposal_received',
+  'withdrawn_by_teacher',
+];
+
+interface Notice {
+  kind: NoticeKind;
+  /** Nulo quando a conta não existe mais: o aviso não entra na fila. */
+  userId: number | null;
+  /** O que torna o acontecimento único: o mesmo não gera dois e-mails. */
+  key: string;
+  payload: NoticePayload;
+}
+
+/**
+ * Coloca avisos na fila, na transação do acontecimento que os gerou. Quem envia
+ * é o `NoticeDispatcher`. Com o e-mail desligado, nada entra.
+ */
+@Injectable()
+export class Notices {
+  readonly enabled: boolean;
+
+  constructor(config: ConfigService) {
+    this.enabled = isMailEnabled(config);
+  }
+
+  async project(
+    tx: Prisma.TransactionClient,
+    projectId: number,
+    event: ProjectEvent,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const { demand, course, endReason } = await tx.project.findUniqueOrThrow({
+      where: { id: projectId },
+      select: {
+        endReason: true,
+        demand: {
+          select: {
+            id: true,
+            title: true,
+            partner: { select: { userId: true } },
+          },
+        },
+        course: TEACHERS_OF_COURSE,
+      },
+    });
+    const forOrganization = FOR_ORGANIZATION.includes(event);
+    const recipients = forOrganization
+      ? [demand.partner.userId]
+      : teachersOf(course);
+    const payload = {
+      title: demand.title,
+      path: forOrganization
+        ? organizationPath(demand.id)
+        : teacherPath.project(projectId),
+      ...(endReason && { reason: endReason }),
+    };
+    await this.add(
+      tx,
+      recipients.map((userId) => ({
+        kind: event,
+        userId,
+        key: `project-${projectId}`,
+        payload,
+      })),
+    );
+  }
+
+  async questionAsked(
+    tx: Prisma.TransactionClient,
+    questionId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const { demand } = await tx.demandQuestion.findUniqueOrThrow({
+      where: { id: questionId },
+      select: {
+        demand: {
+          select: {
+            id: true,
+            title: true,
+            partner: { select: { userId: true } },
+          },
+        },
+      },
+    });
+    await this.add(tx, [
+      {
+        kind: 'question_asked',
+        userId: demand.partner.userId,
+        key: `question-${questionId}`,
+        payload: { title: demand.title, path: organizationPath(demand.id) },
+      },
+    ]);
+  }
+
+  async questionAnswered(
+    tx: Prisma.TransactionClient,
+    questionId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const { demand, teacher, answerText } =
+      await tx.demandQuestion.findUniqueOrThrow({
+        where: { id: questionId },
+        select: {
+          answerText: true,
+          teacher: { select: { userId: true } },
+          demand: { select: { id: true, title: true } },
+        },
+      });
+    // Gravar a mesma resposta de novo não avisa; mudar a resposta avisa.
+    const answer = createHash('sha256')
+      .update(answerText ?? '')
+      .digest('hex');
+    await this.add(tx, [
+      {
+        kind: 'question_answered',
+        userId: teacher.userId,
+        key: `question-${questionId}-${answer}`,
+        payload: { title: demand.title, path: teacherPath.demand(demand.id) },
+      },
+    ]);
+  }
+
+  /** Para a indicação de demanda (PLEI-90), que ainda não tem rota. */
+  async invited(
+    tx: Prisma.TransactionClient,
+    invitationId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const { demand, professor } = await tx.demandInvitation.findUniqueOrThrow({
+      where: { id: invitationId },
+      select: {
+        professor: { select: { userId: true } },
+        demand: { select: { id: true, title: true } },
+      },
+    });
+    await this.add(tx, [
+      {
+        kind: 'invitation',
+        userId: professor.userId,
+        key: `invitation-${invitationId}`,
+        payload: { title: demand.title, path: teacherPath.demand(demand.id) },
+      },
+    ]);
+  }
+
+  /**
+   * Chame antes da mudança, na mesma transação; o que ela devolve, depois.
+   * Quem pediu "Avise-me" numa demanda que passou a ter lugar é avisado.
+   */
+  async trackSeats(
+    tx: Prisma.TransactionClient,
+    partners: Prisma.PartnerWhereInput,
+  ): Promise<(cause: string) => Promise<void>> {
+    if (!this.enabled) return async () => {};
+
+    // A mudança pode apagar o que o filtro usa; os ids são lidos antes.
+    const found = await tx.partner.findMany({
+      where: partners,
+      select: { id: true },
+    });
+    const where = { id: { in: found.map(({ id }) => id) } };
+    const before = await findDemandIdsWithSeat(tx, where);
+
+    return async (cause) => {
+      const after = await findDemandIdsWithSeat(tx, where);
+      const opened = [...after].filter((id) => !before.has(id));
+      if (opened.length === 0) return;
+
+      const watchers = await tx.demandWatcher.findMany({
+        where: {
+          demandId: { in: opened },
+          demand: { stage: EtapaSubmissao.PUBLICADA },
+        },
+        select: {
+          demandId: true,
+          demand: { select: { title: true } },
+          professor: { select: { userId: true } },
+        },
+      });
+      await this.add(
+        tx,
+        watchers.map(({ demandId, demand, professor }) => ({
+          kind: 'seat_opened',
+          userId: professor.userId,
+          key: `demand-${demandId}-${cause}`,
+          payload: { title: demand.title, path: teacherPath.demand(demandId) },
+        })),
+      );
+    };
+  }
+
+  /** Etapas vencidas há pouco, de propostas aceitas e projetos não encerrados. */
+  async overdueSteps(db: Prisma.TransactionClient, now: Date): Promise<void> {
+    if (!this.enabled) return;
+    // `dueAt` guarda o dia na data UTC, como o calendário.
+    const today = new Date(`${recifeDay(now)}T00:00:00Z`);
+    const milestones = await db.projectMilestone.findMany({
+      where: {
+        doneAt: null,
+        dueAt: {
+          gte: new Date(today.getTime() - OVERDUE_WINDOW_DAYS * DAY_MS),
+          lt: today,
+        },
+        project: COUNTING_PROJECT,
+      },
+      select: {
+        id: true,
+        step: true,
+        dueAt: true,
+        project: {
+          select: {
+            id: true,
+            stage: true,
+            demand: { select: { title: true } },
+            course: TEACHERS_OF_COURSE,
+          },
+        },
+      },
+    });
+
+    await this.add(
+      db,
+      milestones.flatMap(({ id, step, dueAt, project }) =>
+        teachersOf(project.course).map((userId) => ({
+          kind: 'step_overdue' as const,
+          userId,
+          key: `milestone-${id}`,
+          payload: {
+            milestoneId: id,
+            title: project.demand.title,
+            path: teacherPath.project(project.id),
+            step: STEP_NAMES[step],
+            due: dueAt
+              .toISOString()
+              .slice(0, 10)
+              .split('-')
+              .reverse()
+              .join('/'),
+            registered: isRegistered(project),
+          },
+        })),
+      ),
+    );
+  }
+
+  /** A etapa pode ter sido feita, ou o projeto encerrado, enquanto o aviso esperava. */
+  async isStale(
+    db: Prisma.TransactionClient,
+    kind: string,
+    { milestoneId }: NoticePayload,
+  ): Promise<boolean> {
+    if (kind !== 'step_overdue') return false;
+    const pending = await db.projectMilestone.count({
+      where: { id: milestoneId, doneAt: null, project: COUNTING_PROJECT },
+    });
+    return pending === 0;
+  }
+
+  private async add(
+    db: Prisma.TransactionClient,
+    notices: Notice[],
+  ): Promise<void> {
+    const now = new Date();
+    const data = notices.flatMap(({ kind, userId, key, payload }) =>
+      userId === null
+        ? []
+        : [
+            {
+              kind,
+              userId,
+              dedupeKey: `${kind}:${key}:${userId}`,
+              payload: { ...payload },
+              createdAt: now,
+              nextAttemptAt: now,
+            },
+          ],
+    );
+    if (data.length > 0) {
+      await db.emailNotice.createMany({ data, skipDuplicates: true });
+    }
+  }
+}

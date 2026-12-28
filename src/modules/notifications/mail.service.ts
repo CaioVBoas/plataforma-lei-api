@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createTransport, Transporter } from 'nodemailer';
 import { EmailSender, SendMailOptions } from './emailSender';
+import { isMailEnabled } from './mailEnabled';
 
 export type { SendMailOptions } from './emailSender';
 
@@ -24,8 +25,7 @@ export class MailService implements EmailSender {
   private readonly logOnly: boolean;
 
   constructor(config: ConfigService) {
-    const enabled =
-      config.get<string>('MAIL_ENABLED')?.trim().toLowerCase() === 'true';
+    const enabled = isMailEnabled(config);
     const host = config.get<string>('SMTP_HOST')?.trim();
     const from = config.get<string>('MAIL_FROM')?.trim();
 
