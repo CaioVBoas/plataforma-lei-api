@@ -50,6 +50,10 @@ export class AuthController {
     summary: 'Validar dados do parceiro e gerar código de verificação',
   })
   @ApiResponse({ status: 200, type: CodeSentDto })
+  @ApiResponse({
+    status: 409,
+    description: 'E-mail ou nome de organização já cadastrado',
+  })
   requestPartnerSignupCode(
     @Body() dto: RegisterPartnerDto,
   ): Promise<CodeSentDto> {
@@ -98,7 +102,10 @@ export class AuthController {
   @Post('register/partner')
   @ApiOperation({ summary: 'Registrar parceiro' })
   @ApiResponse({ status: 201, type: AuthResponseDto })
-  @ApiResponse({ status: 409, description: 'E-mail já cadastrado' })
+  @ApiResponse({
+    status: 409,
+    description: 'E-mail ou nome de organização já cadastrado',
+  })
   registerPartner(@Body() dto: RegisterPartnerDto): Promise<AuthResponseDto> {
     return this.authService.registerPartner(dto);
   }
