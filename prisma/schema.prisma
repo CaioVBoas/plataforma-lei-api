@@ -265,41 +265,41 @@ model CourseSkill {
 // ---------------------------------------------------------------------------
 
 model Demand {
-  id                    Int               @id @default(autoincrement())
-  partnerId             Int
-  title                 String
-  problem               String            @db.Text
-  description           String            @db.Text
-  affectedAudience      String
-  expectedOutcome       String?           @db.Text
-  location              String?
-  since                 String?
-  level                 NivelCurso        @default(INTERMEDIARIO)
-  scopeFit              ViabilidadeEscopo @default(CABE_NO_SEMESTRE)
-  scopeNote             String?           @db.Text
-  meetingCadence        String?
-  constraints           String[]
-  offers                String[]
+  id               Int               @id @default(autoincrement())
+  partnerId        Int
+  title            String
+  problem          String            @db.Text
+  description      String            @db.Text
+  affectedAudience String
+  expectedOutcome  String?           @db.Text
+  location         String?
+  since            String?
+  level            NivelCurso        @default(INTERMEDIARIO)
+  scopeFit         ViabilidadeEscopo @default(CABE_NO_SEMESTRE)
+  scopeNote        String?           @db.Text
+  meetingCadence   String?
+  constraints      String[]
+  offers           String[]
 
   // Triagem e ciclo de vida
-  stage                 EtapaSubmissao    @default(PUBLICADA)
-  submittedAt           DateTime?
-  reviewNote            String?           @db.Text
-  reviewedBy            String?
-  reviewedAt            DateTime?
-  publishedAt           DateTime?
+  stage       EtapaSubmissao @default(PUBLICADA)
+  submittedAt DateTime?
+  reviewNote  String?        @db.Text
+  reviewedBy  String?
+  reviewedAt  DateTime?
+  publishedAt DateTime?
 
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  skills              DemandSkill[]
-  references          Reference[]
-  questions           DemandQuestion[]
-  watchers            DemandWatcher[]
-  invitations         DemandInvitation[]
-  project             Project?
-  aiRuns              AiRun[]
+  partner     Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  skills      DemandSkill[]
+  references  Reference[]
+  questions   DemandQuestion[]
+  watchers    DemandWatcher[]
+  invitations DemandInvitation[]
+  project     Project?
+  aiRuns      AiRun[]
 
   @@map("demands")
 }
@@ -462,4 +462,32 @@ model AiRun {
 
   @@index([demandId, createdAt])
   @@map("ai_runs")
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo de Cadeiras (PPCs dos cursos do CIn)
+// ---------------------------------------------------------------------------
+
+// Carregado de prisma/data/courseCatalog.json. Não se liga a Course, que é a turma do semestre.
+model CatalogCourse {
+  id               Int      @id @default(autoincrement())
+  // Identificador estável da importação: a maioria das cadeiras não tem código no PPC
+  key              String   @unique
+  code             String?  @unique
+  name             String
+  workloadHours    Int
+  // Nulo quando os PPCs divergem; nesse caso vale syllabusVariants
+  syllabus         String?  @db.Text
+  syllabusVariants Json?
+  // Conteúdo programático, com a mesma regra da ementa
+  content          String?  @db.Text
+  contentVariants  Json?
+  // Período, obrigatoriedade, carga, requisitos e página em cada curso
+  programs         Json
+  sourceProgram    String
+  sourcePage       Int
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("catalog_courses")
 }

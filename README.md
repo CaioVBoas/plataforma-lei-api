@@ -85,6 +85,21 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 >
 > Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
 
+### Catálogo de cadeiras
+
+[`prisma/data/courseCatalog.json`](prisma/data/courseCatalog.json) traz as cadeiras dos PPCs de Ciência da Computação (CC), Engenharia da Computação (EC), Sistemas de Informação (SI) e Inteligência Artificial (IA), com ementa, conteúdo programático, carga horária e, para cada curso, período, tipo, requisitos e a página do PDF. Não tem professores nem bibliografia.
+
+- A maioria das cadeiras não tem código nos PPCs: a identificação é a `key`, que não deve mudar depois de importada.
+- Quando os cursos divergem na ementa, `syllabus` é nulo e cada texto fica em `syllabusVariants`. O conteúdo programático (`content` e `contentVariants`) segue a mesma regra.
+- A importação grava na tabela `catalog_courses`, separada do seed, e pode rodar de novo sem duplicar. Ela não apaga cadeiras que saíram do arquivo.
+
+```bash
+npm run catalog:import                                        # no host
+docker compose exec api node dist/prisma/importCourseCatalog.js   # no container, inclusive em produção
+```
+
+O catálogo ainda não se liga às disciplinas (`Course`) nem aparece em endpoints.
+
 ## Variáveis de ambiente
 
 O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
@@ -165,7 +180,7 @@ O script usa bancos próprios (`cimig_zero` e `cimig_upgrade`) e não toca no se
 - **Jest, ESLint e Prettier**: testes e estilo
 
 ```text
-prisma/          schema, migrations e seed
+prisma/          schema, migrations, seed e catálogo de cadeiras
 scripts/         checagem de migrations do CI
 src/
   main.ts        CORS, validação global e Swagger
