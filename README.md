@@ -190,6 +190,15 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 
 O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
 
+### Exclusão de conta
+
+Tudo roda em uma transação, e o token antigo deixa de valer na hora.
+
+- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Se não sobra nada disso, o cadastro inteiro é apagado.
+- **Organização:** o login, os dados do representante, a logo e a capa são apagados. O perfil institucional, as demandas e as respostas ficam, assinadas como "Representante que saiu da plataforma".
+
+Textos livres (demanda, pergunta, resposta, plano) não são reescritos. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+
 ## Glossário do domínio
 
 | Termo | Significado | No código |
