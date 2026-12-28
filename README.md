@@ -86,6 +86,10 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 >
 > Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
 
+## Aceite dos termos
+
+O cadastro de docente e de organização, inclusive o pedido de código, exige `acceptedTermsVersion` igual à versão que `GET /terms` devolve. Sem o campo, `400` com `code: "TERMS_NOT_ACCEPTED"`; com outra versão, `409` com `code: "TERMS_OUTDATED"`. O aceite é gravado com data junto da conta e some com ela. Contas anteriores não são cobradas. A versão vigente está em [`terms.ts`](src/modules/terms/terms.ts), ainda provisória.
+
 ## Variáveis de ambiente
 
 O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
@@ -176,6 +180,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | Módulo | Prefixo | Responsabilidade | Acesso |
 | --- | --- | --- | --- |
 | `auth` | `/auth` | Cadastro, login e recuperação de senha por código | Público; `/auth/me` exige login |
+| `terms` | `/terms` | Versão vigente dos termos de uso e da política de privacidade | Público |
 | `account` | `/account` | Dados, senha e exclusão da conta do docente | `PROFESSOR` |
 | `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
 | `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |

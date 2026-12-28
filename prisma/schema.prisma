@@ -95,8 +95,22 @@ model User {
   partner   Partner?
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
+  termsAcceptances  TermsAcceptance[]
 
   @@map("users")
+}
+
+/// Que versão dos termos a pessoa aceitou, e quando.
+model TermsAcceptance {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  version    String
+  acceptedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, version])
+  @@map("terms_acceptances")
 }
 
 model Professor {

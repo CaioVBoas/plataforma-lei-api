@@ -16,6 +16,7 @@ import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailSender } from '../notifications/emailSender';
 import { renderVerificationCode } from '../notifications/templates/verificationCode';
+import { assertCurrentTerms, TERMS_VERSION } from '../terms/terms';
 import { AuthResponseDto, UserResponseDto } from './dto/authResponse.dto';
 import { CodeSentDto } from './dto/codeSent.dto';
 import { LoginDto } from './dto/login.dto';
@@ -95,6 +96,7 @@ export class AuthService {
   async requestProfessorSignupCode(
     dto: RegisterProfessorDto,
   ): Promise<CodeSentDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({
@@ -112,6 +114,7 @@ export class AuthService {
   async requestPartnerSignupCode(
     dto: RegisterPartnerDto,
   ): Promise<CodeSentDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({
@@ -141,6 +144,7 @@ export class AuthService {
   }
 
   async registerProfessor(dto: RegisterProfessorDto): Promise<AuthResponseDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     this.verifyCode(
       'cadastro',
@@ -148,15 +152,17 @@ export class AuthService {
       dto.email,
       this.requireCode(dto.code),
     );
-    return this.register(dto, Role.PROFESSOR, (tx, userId) =>
-      tx.professor.create({
+    return this.register(dto, Role.PROFESSOR, async (tx, userId) => {
+      await this.recordTerms(tx, userId);
+      return tx.professor.create({
         data: { userId, name: dto.name, department: dto.department },
         select: { name: true },
-      }),
-    );
+      });
+    });
   }
 
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     this.verifyCode(
       'cadastro',
@@ -169,6 +175,7 @@ export class AuthService {
       // isso, dois simultâneos passariam pela checagem.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${normalizePartnerName(dto.name)}))`;
       await this.ensurePartnerNameAvailable(tx, dto.name);
+      await this.recordTerms(tx, userId);
       return tx.partner.create({
         data: {
           userId,
@@ -181,6 +188,16 @@ export class AuthService {
         },
         select: { name: true },
       });
+    });
+  }
+
+  /** Na transação da conta: não existe conta nova sem o aceite registrado. */
+  private async recordTerms(
+    tx: Prisma.TransactionClient,
+    userId: number,
+  ): Promise<void> {
+    await tx.termsAcceptance.create({
+      data: { userId, version: TERMS_VERSION },
     });
   }
 

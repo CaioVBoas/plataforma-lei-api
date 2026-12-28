@@ -1,11 +1,11 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEmail, IsNotEmpty, IsString, Matches } from 'class-validator';
-import { BaseRegisterDto } from './baseRegister.dto';
+import { TermsRegisterDto } from './termsRegister.dto';
 
 /** Docente só entra com e-mail institucional da UFPE ou do CIn. */
 export const UFPE_EMAIL_PATTERN = /@(cin\.)?ufpe\.br$/i;
 
-export class RegisterProfessorDto extends BaseRegisterDto {
+export class RegisterProfessorDto extends TermsRegisterDto {
   @ApiProperty({
     example: 'maria.silva@cin.ufpe.br',
     description: 'E-mail institucional: @ufpe.br ou @cin.ufpe.br',
