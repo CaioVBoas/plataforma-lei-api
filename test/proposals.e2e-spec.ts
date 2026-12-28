@@ -270,6 +270,27 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     return scenario;
   }
 
+  async function closedProject() {
+    const scenario = await readyToRegister();
+    const { professor, id } = scenario;
+    await register(professor, id);
+    await complete(professor, id, 'midterm');
+    await complete(professor, id, 'final');
+    const closed = await complete(professor, id, 'closing', {
+      outcome: { summary: 'Em uso', adoption: 'in_use' },
+    });
+    expect(closed.status).toBe(200);
+    return scenario;
+  }
+
+  const confirmDelivery = (organization: Account, id: number, body?: object) =>
+    send(
+      'post',
+      `/org-portal/projects/${id}/confirm-delivery`,
+      organization,
+      body,
+    );
+
   const stageOf = async (id: number) =>
     (await db.project.findUniqueOrThrow({ where: { id } })).stage;
 
@@ -855,6 +876,116 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     });
   });
 
+  describe('entrega', () => {
+    const COMMENT = 'A equipe já usa todo dia.';
+
+    it('confirma uma vez, sem mexer em vaga nem no cardápio', async () => {
+      const { professor, organization, demandId, id } = await closedProject();
+      const menu = await menuOf(professor, organization);
+      expect(menu).toMatchObject([{ id: String(demandId), status: 'open' }]);
+      const long = { comment: 'x'.repeat(1001) };
+      expect((await confirmDelivery(organization, id, long)).status).toBe(400);
+
+      const confirmed = await confirmDelivery(organization, id, {
+        comment: ` ${COMMENT} `,
+      });
+
+      expect(confirmed.status).toBe(200);
+      const delivery = {
+        stage: 'registered',
+        deliveryConfirmedAt: expect.any(String) as string,
+        deliveryComment: COMMENT,
+      };
+      expect(confirmed.body).toMatchObject(delivery);
+      expect(
+        (await send('get', `/projects/${id}`, professor)).body,
+      ).toMatchObject(delivery);
+      const demand = await send(
+        'get',
+        `/org-portal/demands/${demandId}`,
+        organization,
+      );
+      expect(demand.body).toMatchObject({ projects: [delivery] });
+      expect(await menuOf(professor, organization)).toEqual(menu);
+
+      const again = await confirmDelivery(organization, id, { comment: 'b' });
+      expect(again.status).toBe(422);
+      expect(
+        (await send('get', `/projects/${id}`, professor)).body,
+      ).toMatchObject({ deliveryComment: COMMENT });
+    });
+
+    it('mostra a confirmação a outros docentes, nunca o comentário', async () => {
+      const { organization, demandId, id } = await closedProject();
+      const outsider = await createProfessor();
+      const paths = [
+        `/organizations/${organization.id}`,
+        '/organizations',
+        `/demands/${demandId}`,
+        '/demands/menu',
+      ];
+      const history = async (path: string) => {
+        const body = (await send('get', path, outsider)).body as {
+          organization: { history: object[] };
+        };
+        return body.organization.history;
+      };
+      const outcome = { result: 'Em uso', outcomeAdoption: 'in_use' };
+      expect(await history(paths[0])).toMatchObject([
+        { ...outcome, deliveryConfirmed: false },
+      ]);
+
+      await confirmDelivery(organization, id, { comment: COMMENT });
+
+      for (const path of [paths[0], paths[2]]) {
+        expect(await history(path)).toMatchObject([
+          { ...outcome, deliveryConfirmed: true },
+        ]);
+      }
+      for (const path of paths) {
+        const response = await send('get', path, outsider);
+        expect(response.status).toBe(200);
+        expect(response.text).not.toContain(COMMENT);
+        expect(response.text).not.toContain('deliveryComment');
+      }
+      expect((await send('get', `/projects/${id}`, outsider)).status).toBe(404);
+
+      // Projeto antigo, encerrado sem dizer se foi adotado.
+      await db.project.update({
+        where: { id },
+        data: { outcomeAdoption: null, outcomeSummary: null },
+      });
+      for (const path of [paths[0], paths[2]]) {
+        expect(await history(path)).toMatchObject([
+          { result: '', outcomeAdoption: null },
+        ]);
+      }
+    });
+
+    it('só a dona confirma, e só depois do encerramento', async () => {
+      const { professor, organization, id } = await readyToRegister();
+      expect((await confirmDelivery(organization, id)).status).toBe(422);
+      await register(professor, id);
+      expect((await confirmDelivery(organization, id)).status).toBe(422);
+      expect((await confirmDelivery(professor, id)).status).toBe(403);
+
+      const refused = await sentProposal();
+      expect(
+        (await confirmDelivery(refused.organization, refused.id)).status,
+      ).toBe(404);
+      await refuse(refused.organization, refused.id);
+      expect(
+        (await confirmDelivery(refused.organization, refused.id)).status,
+      ).toBe(404);
+
+      const closed = await closedProject();
+      expect((await confirmDelivery(organization, closed.id)).status).toBe(404);
+      expect(
+        (await confirmDelivery(closed.organization, closed.id)).status,
+      ).toBe(200);
+    });
+  });
+
   describe('corridas', () => {
     async function waitForBlocked(count: number) {
       const deadline = Date.now() + 4000;
@@ -1068,6 +1199,25 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
             edited === (editedFirst ? 200 : 404) &&
             (await db.panelChange.count({ where: { projectId: id } })) ===
               (editedFirst ? 1 : 0),
+        };
+      },
+
+      'duas confirmações da mesma entrega': async () => {
+        const { organization, id } = await closedProject();
+        const confirm = (comment: string) => () =>
+          confirmDelivery(organization, id, { comment });
+        return {
+          partnerId: organization.id,
+          calls: [confirm('primeira'), confirm('segunda')],
+          isCoherent: async (statuses, secondCallFirst) => {
+            const { deliveryComment } = await db.project.findUniqueOrThrow({
+              where: { id },
+            });
+            return (
+              oneWins(statuses) &&
+              deliveryComment === (secondCallFirst ? 'segunda' : 'primeira')
+            );
+          },
         };
       },
 

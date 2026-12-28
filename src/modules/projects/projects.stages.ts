@@ -36,6 +36,9 @@ export interface StageFields {
   endedAt?: string;
   endedBy?: ProjectSide;
   endReason?: string;
+  deliveryConfirmedAt?: string;
+  /** Só para a organização e os docentes da turma. */
+  deliveryComment?: string;
 }
 
 /** Campos de proposta comuns a toda resposta de projeto. */
@@ -45,6 +48,8 @@ export function toStageFields(project: {
   endedAt: Date | null;
   endedBy: ParteProjeto | null;
   endReason: string | null;
+  deliveryConfirmedAt: Date | null;
+  deliveryComment: string | null;
 }): StageFields {
   return {
     stage: toProjectStage(project.stage),
@@ -52,5 +57,11 @@ export function toStageFields(project: {
     ...(project.endedAt && { endedAt: project.endedAt.toISOString() }),
     ...(project.endedBy && { endedBy: toProjectSide(project.endedBy) }),
     ...(project.endReason && { endReason: project.endReason }),
+    ...(project.deliveryConfirmedAt && {
+      deliveryConfirmedAt: project.deliveryConfirmedAt.toISOString(),
+    }),
+    ...(project.deliveryComment && {
+      deliveryComment: project.deliveryComment,
+    }),
   };
 }

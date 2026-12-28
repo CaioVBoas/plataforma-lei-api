@@ -375,26 +375,28 @@ model Reference {
 // ---------------------------------------------------------------------------
 
 model Project {
-  id                Int              @id @default(autoincrement())
-  demandId          Int
-  courseId          Int
-  stage             EstagioProjeto   @default(ENVIADA)
-  title             String
-  message           String?          @db.VarChar(600)
-  agreedDeliverable String?          @db.Text
-  scope             String?          @db.VarChar(2000)
-  panelVersion      Int              @default(1)
-  teams             Int              @default(1)
-  sigaaCode         String?
-  outcomeSummary    String?          @db.Text
-  outcomeAdoption   AdocaoResultado?
-  startDate         DateTime?
-  endDate           DateTime?
-  endedAt           DateTime?
-  endedBy           ParteProjeto?
-  endReason         String?          @db.VarChar(500)
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  id                  Int              @id @default(autoincrement())
+  demandId            Int
+  courseId            Int
+  stage               EstagioProjeto   @default(ENVIADA)
+  title               String
+  message             String?          @db.VarChar(600)
+  agreedDeliverable   String?          @db.Text
+  scope               String?          @db.VarChar(2000)
+  panelVersion        Int              @default(1)
+  teams               Int              @default(1)
+  sigaaCode           String?
+  outcomeSummary      String?          @db.Text
+  outcomeAdoption     AdocaoResultado?
+  deliveryConfirmedAt DateTime?
+  deliveryComment     String?          @db.VarChar(1000)
+  startDate           DateTime?
+  endDate             DateTime?
+  endedAt             DateTime?
+  endedBy             ParteProjeto?
+  endReason           String?          @db.VarChar(500)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
 
   demand           Demand             @relation(fields: [demandId], references: [id])
   course           Course             @relation(fields: [courseId], references: [id])

@@ -297,6 +297,36 @@ describe('DemandsService', () => {
     ]);
   });
 
+  it('põe adoção e confirmação no histórico, sem o comentário', () => {
+    const { partner } = createMockDemand();
+    const closed = {
+      title: 'Projeto',
+      createdAt: new Date(),
+      outcomeSummary: 'Em uso',
+      outcomeAdoption: 'EM_USO',
+      deliveryConfirmedAt: new Date(),
+      deliveryComment: 'Só para a turma',
+      course: { semester: '2026.2', name: 'Extensão', professor: null },
+    };
+
+    const { history } = service.mapOrganization({
+      ...partner,
+      demands: [{ projects: [closed] }],
+    } as unknown as Parameters<DemandsService['mapOrganization']>[0]);
+
+    expect(history).toEqual([
+      {
+        title: 'Projeto',
+        semester: '2026.2',
+        disciplineName: 'Extensão',
+        teacherName: '',
+        result: 'Em uso',
+        outcomeAdoption: 'in_use',
+        deliveryConfirmed: true,
+      },
+    ]);
+  });
+
   describe('demanda com vários projetos', () => {
     const open = { step: EtapaProjeto.ENCERRAMENTO, doneAt: null };
     const closed = {

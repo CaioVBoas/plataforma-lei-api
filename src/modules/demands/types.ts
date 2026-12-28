@@ -1,4 +1,5 @@
 import { ProjectStage } from '../projects/projects.stages';
+import { Adoption } from '../projects/projects.steps';
 
 export interface OrganizationRefDto {
   id: string;
@@ -13,6 +14,8 @@ export interface OrganizationHistoryEntryDto {
   disciplineName: string;
   teacherName: string;
   result: string;
+  outcomeAdoption: Adoption | null;
+  deliveryConfirmed: boolean;
 }
 
 export interface OrganizationDto extends OrganizationRefDto {

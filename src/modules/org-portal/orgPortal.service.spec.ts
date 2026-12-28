@@ -19,6 +19,8 @@ const dbProject = {
   endDate: null,
   outcomeSummary: null,
   outcomeAdoption: null,
+  deliveryConfirmedAt: null,
+  deliveryComment: null,
   milestones: [{ step: EtapaProjeto.PARCIAL, dueAt: new Date(), doneAt: null }],
   course: {
     name: 'Desenvolvimento de Software',
@@ -148,6 +150,55 @@ describe('OrgPortalService', () => {
       });
     },
   );
+
+  describe('confirmDelivery', () => {
+    const closed = {
+      ...dbProject,
+      stage: EstagioProjeto.REGISTRADA,
+      milestones: [
+        {
+          step: EtapaProjeto.ENCERRAMENTO,
+          dueAt: new Date(),
+          doneAt: new Date(),
+        },
+      ],
+    };
+
+    it('grava só a confirmação e o comentário', async () => {
+      prisma.project.findFirst.mockResolvedValue(closed);
+
+      await service.confirmDelivery('2', 1, '  Obrigada!  ');
+      await service.confirmDelivery('2', 1, '   ');
+
+      const saved = prisma.project.update.mock.calls as [{ data: object }][];
+      expect(saved.map(([{ data }]) => data)).toEqual([
+        {
+          deliveryConfirmedAt: expect.any(Date) as Date,
+          deliveryComment: 'Obrigada!',
+        },
+        {
+          deliveryConfirmedAt: expect.any(Date) as Date,
+          deliveryComment: null,
+        },
+      ]);
+    });
+
+    it.each([
+      ['sem encerramento', { ...closed, milestones: [] }, 422],
+      ['já confirmado', { ...closed, deliveryConfirmedAt: new Date() }, 422],
+      ['em negociação', dbProject, 422],
+      ['sem aceite', { ...dbProject, stage: EstagioProjeto.ENVIADA }, 404],
+      ['recusado', { ...dbProject, stage: EstagioProjeto.RECUSADA }, 404],
+      ['desistido', { ...dbProject, stage: EstagioProjeto.DESISTIDA }, 404],
+    ])('%s: não grava', async (_, project, status) => {
+      prisma.project.findFirst.mockResolvedValue(project);
+
+      await expect(service.confirmDelivery('2', 1)).rejects.toMatchObject({
+        status,
+      });
+      expect(prisma.project.update).not.toHaveBeenCalled();
+    });
+  });
 
   describe('accept', () => {
     const days = (n: number) => new Date(Date.now() + n * 86_400_000);

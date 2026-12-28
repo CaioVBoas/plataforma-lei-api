@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { EtapaSubmissao, Prisma } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { toHistoryOutcome } from '../projects/projects.mapper';
 import {
   byMostRecent,
   CLOSED_PROJECT,
@@ -42,6 +43,8 @@ const PUBLIC_SELECT = {
           createdAt: true,
           title: true,
           outcomeSummary: true,
+          outcomeAdoption: true,
+          deliveryConfirmedAt: true,
           course: {
             select: {
               semester: true,
@@ -185,6 +188,7 @@ export class OrganizationsService {
           disciplineName: project.course.name,
           teacherName: project.course.professor.name,
           result: project.outcomeSummary ?? '',
+          ...toHistoryOutcome(project),
         })),
     };
   }

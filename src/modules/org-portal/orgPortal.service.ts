@@ -4,6 +4,7 @@ import { BusinessRuleException } from '../../common/exceptions/businessRule.exce
 import { PrismaService } from '../../database/prisma.service';
 import {
   buildAcceptedProject,
+  isClosed,
   isLinked,
   LINKED_PROJECT,
 } from '../projects/projects.rules';
@@ -34,6 +35,8 @@ const orgProjectSelect = {
   endDate: true,
   outcomeSummary: true,
   outcomeAdoption: true,
+  deliveryConfirmedAt: true,
+  deliveryComment: true,
   milestones: {
     select: { step: true, dueAt: true, doneAt: true },
     orderBy: { id: 'asc' },
@@ -74,13 +77,23 @@ function toOrgResponse(project: OrgProject) {
     endedAt,
     endedBy,
     endReason,
+    deliveryConfirmedAt,
+    deliveryComment,
     ...rest
   } = project;
   const { professor, coTeachers, ...courseInfo } = course;
   const linked = isLinked(project);
   return {
     ...rest,
-    ...toStageFields({ stage, message, endedAt, endedBy, endReason }),
+    ...toStageFields({
+      stage,
+      message,
+      endedAt,
+      endedBy,
+      endReason,
+      deliveryConfirmedAt,
+      deliveryComment,
+    }),
     course: courseInfo,
     professor: {
       name: professor.name,
@@ -157,6 +170,29 @@ export class OrgPortalService {
 
   async withdraw(userId: string, id: number, reason?: string) {
     return this.end(userId, id, 'withdraw', reason);
+  }
+
+  /** Opcional e uma vez só. Não muda estágio, vaga nem cardápio. */
+  async confirmDelivery(userId: string, id: number, comment?: string) {
+    return this.changeProject(userId, id, (_tx, project) => {
+      if (!isLinked(project)) {
+        throw new NotFoundException('Projeto não encontrado.');
+      }
+      if (!isClosed(project)) {
+        throw new BusinessRuleException(
+          'A entrega só pode ser confirmada depois que o projeto encerra.',
+        );
+      }
+      if (project.deliveryConfirmedAt) {
+        throw new BusinessRuleException(
+          'A entrega deste projeto já foi confirmada.',
+        );
+      }
+      return {
+        deliveryConfirmedAt: new Date(),
+        deliveryComment: comment?.trim() || null,
+      };
+    });
   }
 
   private end(

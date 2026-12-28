@@ -187,7 +187,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `panel` | `/projects/:id/panel` | Painel da proposta: escopo, entregáveis, datas, histórico e pedidos de ajuste resolvidos | `PROFESSOR` |
 | `panel` | `/org-portal/projects/:id/panel` | O mesmo painel, e a criação de pedidos de ajuste | `ORGANIZATION` |
-| `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos | `ORGANIZATION` |
+| `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos e confirmação da entrega | `ORGANIZATION` |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
@@ -217,6 +217,10 @@ Existe a partir do aceite e é o mesmo para os dois lados. Os dois editam em `ne
 - **Conta excluída.** O painel segue o projeto: some quando o projeto é apagado e fica quando o projeto fica. Os textos não são reescritos.
 
 As regras de datas estão em [`panel.rules.ts`](src/modules/panel/panel.rules.ts), e a edição usa a mesma trava das propostas.
+
+### Confirmação da entrega
+
+Depois da etapa `closing`, a organização pode confirmar a entrega uma vez, em `POST /org-portal/projects/:id/confirm-delivery`, com um comentário opcional. A confirmação não trava nada: o lugar da turma já voltou no encerramento. O histórico público da organização mostra o resultado, a adoção e se a entrega foi confirmada. O comentário só vai para a organização e os docentes da turma, e continua no projeto se a conta da organização for excluída. Não se guarda quem confirmou.
 
 ## Glossário do domínio
 

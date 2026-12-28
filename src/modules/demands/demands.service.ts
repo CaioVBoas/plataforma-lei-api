@@ -19,6 +19,7 @@ import {
   countsTowardLimit,
   isLinked,
 } from '../projects/projects.rules';
+import { toHistoryOutcome } from '../projects/projects.mapper';
 import { toProjectStage } from '../projects/projects.stages';
 import {
   demandHasSeat,
@@ -472,6 +473,7 @@ export class DemandsService {
         disciplineName: project.course.name,
         teacherName: project.course.professor?.name || '',
         result: project.outcomeSummary || project.agreedDeliverable || '',
+        ...toHistoryOutcome(project),
       });
     }
 

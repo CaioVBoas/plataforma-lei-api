@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { AdocaoResultado, Prisma } from '@prisma/client';
 import { toStageFields } from './projects.stages';
 import { toAdoption, toStep } from './projects.steps';
 
@@ -26,15 +26,41 @@ export function toProjectResponse(project: ProjectDetail) {
     endedAt,
     endedBy,
     endReason,
+    deliveryConfirmedAt,
+    deliveryComment,
     ...rest
   } = project;
   return {
     ...rest,
-    ...toStageFields({ stage, message, endedAt, endedBy, endReason }),
+    ...toStageFields({
+      stage,
+      message,
+      endedAt,
+      endedBy,
+      endReason,
+      deliveryConfirmedAt,
+      deliveryComment,
+    }),
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,
       step: toStep(step),
     })),
     outcomeAdoption: outcomeAdoption ? toAdoption(outcomeAdoption) : null,
+  };
+}
+
+/**
+ * O resultado no histórico público da organização. O comentário dela fica de
+ * fora: só a turma lê. Projeto encerrado antigo pode não ter adoção.
+ */
+export function toHistoryOutcome(project: {
+  outcomeAdoption: AdocaoResultado | null;
+  deliveryConfirmedAt: Date | null;
+}) {
+  return {
+    outcomeAdoption: project.outcomeAdoption
+      ? toAdoption(project.outcomeAdoption)
+      : null,
+    deliveryConfirmed: Boolean(project.deliveryConfirmedAt),
   };
 }
