@@ -31,6 +31,11 @@ export function isDemandAvailable(projects: ProjectProgress[]): boolean {
   return !projects.some(isProjectOpen);
 }
 
+/** A mesma regra de `isDemandAvailable`, para o banco filtrar. */
+export const AVAILABLE_DEMAND = {
+  projects: { none: OPEN_PROJECT },
+} satisfies Prisma.DemandWhereInput;
+
 interface ProjectAge {
   id: number;
   createdAt: Date;

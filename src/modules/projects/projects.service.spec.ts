@@ -119,6 +119,30 @@ describe('ProjectsService', () => {
       );
     });
 
+    it('trava a linha da demanda dentro da transação', async () => {
+      const tx = {
+        ...prisma,
+        demand: { findUnique: jest.fn().mockResolvedValue(baseDemand) },
+        $queryRaw: jest.fn<Promise<unknown>, [TemplateStringsArray, number]>(),
+      };
+      prisma.$transaction.mockImplementation(
+        (run: (client: unknown) => unknown) => run(tx),
+      );
+
+      await service.adopt('1', dto);
+
+      const [[sql, demandId]] = tx.$queryRaw.mock.calls;
+      expect(sql.join('?')).toBe(
+        'SELECT id FROM demands WHERE id = ? FOR UPDATE',
+      );
+      expect(demandId).toBe(10);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.demand.findUnique.mock.invocationCallOrder[0],
+      );
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.demand.findUnique).not.toHaveBeenCalled();
+    });
+
     it('cria o projeto com 6 etapas, plano e carga horária', async () => {
       await service.adopt('1', dto);
 

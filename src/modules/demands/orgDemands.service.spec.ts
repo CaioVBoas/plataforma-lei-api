@@ -222,10 +222,29 @@ describe('OrgDemandsService', () => {
             include: expect.objectContaining({
               milestones: { orderBy: { id: 'asc' } },
             }) as Record<string, unknown>,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           }) as Record<string, unknown>,
         }) as Record<string, unknown>,
       }),
     );
+  });
+
+  it('pede os projetos do detalhe do mais recente ao mais antigo', async () => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    prismaMock.demand.findFirst.mockResolvedValue(null);
+
+    await expect(service.getDemand('10', '1')).rejects.toThrow(
+      NotFoundException,
+    );
+
+    type FindArgs = { include: { projects: { orderBy: unknown } } };
+    const [[{ include }]] = prismaMock.demand.findFirst.mock.calls as [
+      [FindArgs],
+    ];
+    expect(include.projects.orderBy).toEqual([
+      { createdAt: 'desc' },
+      { id: 'desc' },
+    ]);
   });
 
   describe('listQuestionDemands', () => {
