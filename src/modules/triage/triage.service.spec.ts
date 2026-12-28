@@ -260,6 +260,32 @@ describe('TriageService', () => {
       expect(await triage()).toMatchObject({ decision: 'PERGUNTAR', question });
     });
 
+    it('pergunta por onde começar, uma vez só, se o modelo publica pedido grande demais', async () => {
+      const large = {
+        scopeFit: 'APERTADO_EXIGE_RECORTE',
+        scopeCut: 'Só a marcação de consultas.',
+      } as const;
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision(large);
+
+      const first = await triage();
+
+      if (first.decision !== 'PERGUNTAR') throw new Error(first.decision);
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision(large);
+      expect(
+        await triage({
+          round: 1,
+          clarifications: [
+            { question: first.question.text, answer: 'Tudo é urgente.' },
+          ],
+        }),
+      ).toMatchObject({
+        decision: 'PUBLICAR',
+        project: { scopeCut: large.scopeCut },
+      });
+    });
+
     it('não aceita PERGUNTAR na última rodada e escreve a lacuna nos riscos', async () => {
       enqueueSearch(['desenvolvimento-de-software']);
       enqueueDecision({ decision: 'PERGUNTAR', question });

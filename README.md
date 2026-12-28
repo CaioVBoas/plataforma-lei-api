@@ -238,7 +238,7 @@ docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
 
 1. **Busca:** a IA lê a lista das cadeiras do catálogo, escolhe até 12 e aponta trechos que identificam pessoas.
 2. **Decisão:** a IA lê a ementa e o conteúdo completos dessas cadeiras e decide.
-3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram. Sem cadeira ou sem competência, a demanda não é publicada.
+3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram. Sem cadeira ou sem competência, a demanda não é publicada. Pedido que a IA considera grande demais vira pergunta, mesmo que ela queira publicar.
 
 - As competências saem de [`skillVocabulary.ts`](src/modules/skills/skillVocabulary.ts), porque demanda e turma combinam pelo nome. `npm run catalog:import` grava a lista em `skills`.
 - CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda: a busca precisa deles para encontrá-los, e eles ficam no `input` dela em `ai_runs`.

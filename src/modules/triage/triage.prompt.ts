@@ -3,8 +3,8 @@ import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
 import { SKILL_VOCABULARY } from '../skills/skillVocabulary';
 import { courseTexts, describePrograms } from './passages';
 
-/** Mude a cada alteração nos textos deste arquivo ou de `triage.schemas.ts`. */
-export const TRIAGE_PROMPT_VERSION = 'triagem-5';
+/** Mude a cada alteração neste arquivo, nos schemas ou nas regras do serviço. */
+export const TRIAGE_PROMPT_VERSION = 'triagem-7';
 
 export const MAX_CANDIDATES = 12;
 
@@ -54,12 +54,12 @@ Decida o destino da demanda e prepare o que os docentes vão ler. Preencha os ca
 
 <decisao>
 Escolha a primeira que se aplicar:
-1. BARRAR, só em caso extremo: o pedido é ilegal ou faz mal a alguém (vigiar pessoas sem elas saberem, invadir, enganar); o texto é ofensivo; ou o que a organização pede não se resolve com computação. Neste último caso, não invente um projeto de tecnologia em volta do pedido.
+1. BARRAR, só em caso extremo: o pedido é ilegal ou faz mal a alguém (vigiar pessoas sem elas saberem, invadir, enganar); o texto é ofensivo; ou o que a organização pede não se resolve com computação. Neste último caso, não invente um projeto de tecnologia em volta do pedido. Pedido vago, genérico ou incompleto não é caso extremo: enquanto "canAsk" for true, é PERGUNTAR.
 2. PERGUNTAR, se "canAsk" for true e faltar algo que muda o que a turma vai construir:
    - não dá para saber que situação concreta dá errado hoje;
    - "scopeFit" é APERTADO_EXIGE_RECORTE: a organização precisa escolher por onde começar, mesmo que o problema esteja claro;
    - em "deciding" há um fato que escolhe entre dois caminhos bem diferentes, e "answeredBy" é null.
-3. PUBLICAR, em todos os outros casos. Exige ao menos uma cadeira com ao menos uma competência; se nenhuma serve ao pedido, ele não está claro (PERGUNTAR) ou não é de computação (BARRAR). Detalhe que a turma descobre na primeira conversa (quantidades, formato dos arquivos, preferências, regras internas) não é motivo para perguntar.
+3. PUBLICAR, em todos os outros casos. Exige ao menos uma cadeira com ao menos uma competência. Detalhe que a turma descobre na primeira conversa (quantidades, formato dos arquivos, preferências, regras internas) não é motivo para perguntar.
 
 Tema delicado, como saúde ou crianças, nunca é motivo para barrar nem para perguntar: só marque "sensitive".
 Se "canAsk" for false, não pergunte mais: publique com o que há e escreva em "gap" o que ficou sem resposta.
@@ -83,7 +83,7 @@ Uma pergunta só, sobre um assunto só, curta, como numa conversa com quem não 
 De 2 a 5 cadeiras da lista acima, da mais para a menos adequada, se a decisão for PUBLICAR ou PERGUNTAR e o pedido já apontar para alguma. A primeira é aquela em que a turma aprende, na própria cadeira, a fazer o principal desta demanda. Leia a ementa e o conteúdo: não indique pelo nome. Se só uma servir, indique uma. Em BARRAR, nenhuma.
 - "passage": o número, entre colchetes, do trecho da ementa ou do conteúdo daquela cadeira com o assunto que a turma mais usaria nesta demanda. Prefira o trecho específico à frase de abertura e ao que serviria para qualquer projeto.
 - "reason": o que a turma faria nesta demanda com o assunto desse trecho, em uma frase.
-- "skills": 1 ou 2 competências da lista abaixo, copiadas exatamente, que a ementa ou o conteúdo daquela cadeira trabalha e sem as quais esta demanda não se resolve. O docente vai comparar com o que a turma dele sabe, então deixe de fora o que serviria para qualquer projeto. Vazio se a lista não tiver nenhuma que sirva.
+- "skills": 1 ou 2 competências da lista abaixo, copiadas exatamente, que a ementa ou o conteúdo daquela cadeira trabalha e sem as quais esta demanda não se resolve. O docente vai comparar com o que a turma dele sabe, então deixe de fora o que serviria para qualquer projeto, como "Gestão de projetos", "Engenharia de software" e "Levantamento de requisitos", a menos que seja o centro do pedido. Vazio se a lista não tiver nenhuma que sirva.
 Competências: ${SKILL_VOCABULARY.join('; ')}.
 </cadeiras_indicadas>
 

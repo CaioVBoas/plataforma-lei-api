@@ -29,6 +29,15 @@ export const MAX_QUESTION_ROUNDS = 2;
  */
 export const PERSONAL_DATA_POLICY = 'RETURN' as 'RETURN' | 'FLAG';
 
+/** Para quando o modelo diz que o pedido não cabe no semestre e publica assim mesmo. */
+const SCOPE_QUESTION = {
+  text: 'O pedido de vocês é maior do que uma turma consegue fazer de uma vez. Qual parte ajudaria mais se ficasse pronta primeiro?',
+  exampleAnswer:
+    'A lista de espera, porque é o que mais dá confusão toda semana.',
+};
+const SCOPE_REASON =
+  'Entendemos o problema, mas o pedido é grande para uma turma só. Precisamos saber por onde começar.';
+
 const PERSONAL_DATA_NAMES: Record<PersonalDataKind, string> = {
   NOME: 'nome completo',
   DOCUMENTO: 'número de documento',
@@ -103,6 +112,11 @@ export class TriageService {
       ok: true,
       triage: toTriage(decision.data, checkDecision(decision.data, context), {
         canAsk,
+        canAskScope:
+          canAsk &&
+          !request.clarifications.some(
+            ({ question }) => question === SCOPE_QUESTION.text,
+          ),
         personalData: [...contacts, ...people],
         promptVersion: version,
         runIds: [search.runId, decision.runId],
@@ -121,6 +135,7 @@ function toTriage(
   checked: CheckedDecision,
   run: {
     canAsk: boolean;
+    canAskScope: boolean;
     personalData: PersonalDataKind[];
     promptVersion: string;
     runIds: number[];
@@ -157,6 +172,14 @@ function toTriage(
   }
   if (output.decision === 'PERGUNTAR') {
     return { ...analysis, decision: 'PERGUNTAR', question: output.question! };
+  }
+  if (output.scopeFit === 'APERTADO_EXIGE_RECORTE' && run.canAskScope) {
+    return {
+      ...analysis,
+      decision: 'PERGUNTAR',
+      reason: SCOPE_REASON,
+      question: SCOPE_QUESTION,
+    };
   }
   return {
     ...analysis,
