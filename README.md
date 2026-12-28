@@ -198,7 +198,7 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
 | **Cardápio** | Demandas publicadas que ainda não viraram projeto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
 | **Projeto** | Demanda publicada que o docente levou para uma disciplina. Cada demanda gera no máximo um projeto; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA devolve a demanda ao cardápio | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |

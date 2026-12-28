@@ -241,25 +241,55 @@ describe('DemandsService', () => {
       expect(result.demand.status).toBe('in-project');
     });
 
-    it('deve lançar NotFoundException se a demanda estiver em projeto de outro professor', async () => {
+    it('deve abrir demanda em projeto de outro docente sem revelar o projeto', async () => {
       prisma.professor.findUnique.mockResolvedValue(mockProfessor);
-
-      const demandInOtherProject = createMockDemand({
-        id: 1,
+      const historyEntry = (id: number, title: string) => ({
+        id,
         project: {
-          id: 99,
+          title,
           course: {
-            professorId: mockOtherProfessor.id,
-            coTeachers: [],
+            semester: '2026.2',
+            name: 'Projeto de Software',
+            professor: mockOtherProfessor,
           },
         },
       });
-      prisma.demand.findUnique.mockResolvedValue(demandInOtherProject);
+      prisma.demand.findUnique.mockResolvedValue(
+        createMockDemand({
+          id: 1,
+          partner: {
+            ...mockPartner,
+            demands: [
+              historyEntry(1, 'Projeto alheio em andamento'),
+              historyEntry(2, 'Outro projeto da organização'),
+            ],
+          },
+          watchers: [{ demandId: 1, professorId: mockProfessor.id }],
+          project: {
+            id: 99,
+            course: { professorId: mockOtherProfessor.id, coTeachers: [] },
+          },
+        }),
+      );
+
+      const result = await service.getDemand(1, '1');
+
+      expect(result).not.toHaveProperty('projectId');
+      expect(result.demand.status).toBe('in-project');
+      expect(result.demand.watching).toBe(true);
+      expect(result.organization.history.map((h) => h.title)).toEqual([
+        'Outro projeto da organização',
+      ]);
+    });
+
+    it('deve responder 404 para demanda não publicada', async () => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+      prisma.demand.findUnique.mockResolvedValue(
+        createMockDemand({ stage: EtapaSubmissao.RASCUNHO }),
+      );
 
       await expect(service.getDemand(1, '1')).rejects.toThrow(
-        new NotFoundException(
-          'Esta demanda já foi levada para a disciplina de outro docente.',
-        ),
+        NotFoundException,
       );
     });
 
@@ -344,13 +374,38 @@ describe('DemandsService', () => {
     });
 
     it.each([
+      ['já livre no cardápio', null],
+      ['em projeto do próprio docente', projectOf(mockProfessor.id)],
+    ])('deve permitir desmarcar em demanda %s', async (_, project) => {
+      prisma.demand.findUnique.mockResolvedValue(createMockDemand({ project }));
+      prisma.demandWatcher.findUnique.mockResolvedValue({
+        demandId: 1,
+        professorId: mockProfessor.id,
+      });
+
+      const result = await service.toggleWatch(1, '1');
+
+      expect(prisma.demandWatcher.delete).toHaveBeenCalledWith({
+        where: {
+          demandId_professorId: {
+            demandId: 1,
+            professorId: mockProfessor.id,
+          },
+        },
+      });
+      expect(prisma.demandWatcher.create).not.toHaveBeenCalled();
+      expect(result.watching).toBe(false);
+    });
+
+    it.each([
       ['livre no cardápio', null],
       ['em projeto do próprio docente', projectOf(mockProfessor.id)],
       [
         'em projeto em que o docente é co-docente',
         projectOf(mockOtherProfessor.id, [mockProfessor.id]),
       ],
-    ])('deve recusar o aviso para demanda %s', async (_, project) => {
+    ])('deve recusar a marcação em demanda %s', async (_, project) => {
+      prisma.demandWatcher.findUnique.mockResolvedValue(null);
       prisma.demand.findUnique.mockResolvedValue(createMockDemand({ project }));
 
       await expect(service.toggleWatch(1, '1')).rejects.toThrow(refusal);

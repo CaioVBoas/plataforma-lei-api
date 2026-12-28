@@ -178,27 +178,18 @@ export class DemandsService {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    const mappedDemand = this.mapDemand(demand, currentProfessor);
-    const mappedOrg = this.mapOrganization(demand.partner);
-
-    let projectId: string | undefined = undefined;
-    if (demand.project) {
-      if (
-        currentProfessor &&
-        this.teaches(demand.project.course, currentProfessor.id)
-      ) {
-        projectId = String(demand.project.id);
-      } else {
-        throw new NotFoundException(
-          'Esta demanda já foi levada para a disciplina de outro docente.',
-        );
-      }
-    }
+    const isMine = Boolean(
+      demand.project &&
+      currentProfessor &&
+      this.teaches(demand.project.course, currentProfessor.id),
+    );
+    // O detalhe abre para o "Avise-me", mas sem revelar o projeto alheio.
+    const hiddenDemandId = demand.project && !isMine ? demand.id : undefined;
 
     return {
-      demand: mappedDemand,
-      organization: mappedOrg,
-      ...(projectId ? { projectId } : {}),
+      demand: this.mapDemand(demand, currentProfessor),
+      organization: this.mapOrganization(demand.partner, hiddenDemandId),
+      ...(isMine ? { projectId: String(demand.project?.id) } : {}),
     };
   }
 
@@ -216,37 +207,30 @@ export class DemandsService {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (!demand.project || this.teaches(demand.project.course, professor.id)) {
+    const key = {
+      demandId_professorId: {
+        demandId: demand.id,
+        professorId: professor.id,
+      },
+    };
+    const existing = await this.prisma.demandWatcher.findUnique({
+      where: key,
+    });
+
+    // Desmarcar vale em qualquer situação, para o aviso não ficar preso.
+    if (existing) {
+      await this.prisma.demandWatcher.delete({ where: key });
+    } else if (
+      demand.project &&
+      !this.teaches(demand.project.course, professor.id)
+    ) {
+      await this.prisma.demandWatcher.create({
+        data: { demandId: demand.id, professorId: professor.id },
+      });
+    } else {
       throw new BadRequestException(
         'O aviso vale só para demandas que estão em projeto de outra disciplina.',
       );
-    }
-
-    const existing = await this.prisma.demandWatcher.findUnique({
-      where: {
-        demandId_professorId: {
-          demandId: demand.id,
-          professorId: professor.id,
-        },
-      },
-    });
-
-    if (existing) {
-      await this.prisma.demandWatcher.delete({
-        where: {
-          demandId_professorId: {
-            demandId: demand.id,
-            professorId: professor.id,
-          },
-        },
-      });
-    } else {
-      await this.prisma.demandWatcher.create({
-        data: {
-          demandId: demand.id,
-          professorId: professor.id,
-        },
-      });
     }
 
     const updated = await this.prisma.demand.findUnique({
@@ -423,11 +407,14 @@ export class DemandsService {
     return mapped;
   }
 
-  mapOrganization(partner: DemandWithRelations['partner']): OrganizationDto {
+  mapOrganization(
+    partner: DemandWithRelations['partner'],
+    hiddenDemandId?: number,
+  ): OrganizationDto {
     const history: OrganizationHistoryEntryDto[] = [];
     if (partner.demands) {
       for (const d of partner.demands) {
-        if (d.project && d.project.course) {
+        if (d.id !== hiddenDemandId && d.project && d.project.course) {
           history.push({
             title: d.project.title,
             semester: d.project.course.semester,
