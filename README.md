@@ -118,13 +118,13 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `npm test` | Testes unitários (Jest); não precisam de banco |
 | `npm run test:watch` | Testes unitários em modo watch |
 | `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
 | `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
 | `npm run lint` | O mesmo, corrigindo o que for possível |
 | `npm run build` | Compila para `dist/` |
 | `npm run start:prod` | Executa o que foi compilado |
 
-O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
 ### Mudando o banco
 
