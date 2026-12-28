@@ -13,5 +13,9 @@ export function createDeletedEmail(): string {
 
 /** Ninguém recebe mensagem no e-mail anonimizado, então ele sai vazio na API. */
 export function toVisibleEmail(email: string): string {
-  return email.endsWith(DELETED_EMAIL_DOMAIN) ? '' : email;
+  return isDeletedEmail(email) ? '' : email;
+}
+
+export function isDeletedEmail(email: string): boolean {
+  return email.endsWith(DELETED_EMAIL_DOMAIN);
 }

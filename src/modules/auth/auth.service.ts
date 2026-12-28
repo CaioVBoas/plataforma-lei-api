@@ -183,6 +183,7 @@ export class AuthService {
             where: { id: orphaned.id },
             data: {
               userId,
+              accountDeletedAt: null,
               type: dto.type,
               location: dto.location,
               focalName: dto.focalName,
@@ -248,10 +249,16 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
-    await this.prisma.user.update({
-      where: { id: user.id },
+    // O e-mail no filtro: a conta pode ter sido excluída enquanto isso.
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: user.id, email },
       data: { passwordHash },
     });
+    if (count === 0) {
+      throw new BadRequestException(
+        'Nenhuma conta encontrada com este e-mail.',
+      );
+    }
   }
 
   /** Conta excluída não deixa o e-mail preso na memória até a API reiniciar. */
