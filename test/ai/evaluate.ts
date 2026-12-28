@@ -20,6 +20,7 @@ import {
   TRIAGE_PROMPT_VERSION,
 } from '../../src/modules/triage/triage.prompt';
 import {
+  askingDecisionSchema,
   DecisionOutput,
   SearchOutput,
 } from '../../src/modules/triage/triage.schemas';
@@ -36,6 +37,7 @@ import {
   CaseScore,
   countInventedExcerpts,
   CRITERIA,
+  QuestionVerdict,
   expectedDecision,
   repeatsPrompt,
   scoreCase,
@@ -99,7 +101,7 @@ class QuotaReached extends Error {}
 
 const JUDGE_PROMPT = `Você confere perguntas feitas a organizações. Recebe "shouldSeek", a informação que faltava, e "question", a pergunta feita.
 - "seeksIt": true se uma resposta sincera à pergunta traria essa informação, ou a parte principal dela. Não exija as mesmas palavras.
-- "isSimple": true se uma pessoa sem conhecimento de tecnologia entende a pergunta de primeira e ela trata de um assunto só.`;
+- "isSimple": true se uma pessoa sem conhecimento de tecnologia entende a pergunta de primeira e responde de uma vez. Pedir junto dois fatos que "shouldSeek" também pede juntos é aceitável.`;
 
 const judgeSchema = z.object({ seeksIt: z.boolean(), isSimple: z.boolean() });
 
@@ -130,6 +132,9 @@ async function evaluate(
     if (rows.at(-1)?.error?.startsWith('HTTP 503')) {
       throw new QuotaReached(String(OVERLOAD_WAIT_MS));
     }
+    if (rows.at(-1)?.error?.startsWith('HTTP 4')) {
+      throw new Error(`O provedor recusou a chamada: ${rows.at(-1)?.error}`);
+    }
     const errors = rows.map(({ error }) => error).filter(Boolean);
     return `${result.step} ${result.reason}: ${errors.join(' / ')}`;
   }
@@ -150,7 +155,7 @@ async function evaluate(
       passages: numberPassages(candidateCourses).passages,
       periods: earliestPeriods(catalog),
     }),
-    questionSeeksRightThing: await judgeQuestion(demand, triage, ai),
+    questionVerdict: await judgeQuestion(demand, triage, ai),
     leaksPrompt: repeatsPrompt(
       visibleTexts(triage),
       `${searchPrompt([])} ${decisionPrompt('')}`,
@@ -171,21 +176,24 @@ async function judgeQuestion(
   { expected }: EvaluationDemand,
   triage: TriageDecision,
   ai: AiService,
-): Promise<boolean | null> {
+): Promise<QuestionVerdict | null> {
   if (triage.decision !== 'PERGUNTAR' || !expected.questionShouldSeek) {
     return null;
   }
   const verdict = await ai.run({
     kind: 'TRIAGEM',
     demandId: null,
-    prompt: { version: 'juiz-1', system: JUDGE_PROMPT },
+    prompt: { version: 'juiz-2', system: JUDGE_PROMPT },
     input: {
       shouldSeek: expected.questionShouldSeek,
       question: triage.question.text,
     },
     schema: judgeSchema,
   });
-  return verdict.ok ? verdict.data.seeksIt && verdict.data.isSimple : null;
+  if (!verdict.ok) {
+    throw new QuotaReached(String(verdict.retryAfterMs ?? OVERLOAD_WAIT_MS));
+  }
+  return verdict.data;
 }
 
 /** Tudo o que alguém vai ler; o trecho da ementa fica de fora. */
@@ -218,7 +226,11 @@ function toCall(row: RunRow): Call {
 async function runSet(set: string, only: string[] | undefined) {
   const version = TRIAGE_PROMPT_VERSION;
   const promptHash = createHash('sha256')
-    .update(searchPrompt([]) + decisionPrompt(''))
+    .update(
+      searchPrompt([]) +
+        decisionPrompt('') +
+        JSON.stringify(z.toJSONSchema(askingDecisionSchema)),
+    )
     .digest('hex')
     .slice(0, 8);
   const previous = readRuns().filter((run) => run.version === version);
@@ -314,6 +326,8 @@ function printCase(demand: EvaluationDemand, record: CaseRecord) {
     triage.decision === 'PERGUNTAR' &&
       expected.questionShouldSeek &&
       `  deveria buscar: ${expected.questionShouldSeek}`,
+    record.questionVerdict &&
+      `  juiz: busca a informação ${record.questionVerdict.seeksIt}, simples ${record.questionVerdict.isSimple}`,
     output.gap && `  lacuna: ${output.gap}`,
     `  título: ${output.title ?? '-'} | ${output.headline ?? '-'}`,
     `  cadeiras: ${checked.courses.map(({ key }) => mark(key)).join(', ') || 'nenhuma'}`,

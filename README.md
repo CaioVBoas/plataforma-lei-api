@@ -91,14 +91,14 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 
 - A maioria das cadeiras não tem código nos PPCs: a identificação é a `key`, que não deve mudar depois de importada.
 - Quando os cursos divergem na ementa, `syllabus` é nulo e cada texto fica em `syllabusVariants`. O conteúdo programático (`content` e `contentVariants`) segue a mesma regra.
-- A importação grava na tabela `catalog_courses`, separada do seed, e pode rodar de novo sem duplicar. Ela não apaga cadeiras que saíram do arquivo.
+- A importação grava as cadeiras em `catalog_courses` e o vocabulário de competências em `skills`, separada do seed, e pode rodar de novo sem duplicar. Ela não apaga cadeiras que saíram do arquivo.
 
 ```bash
 npm run catalog:import                                        # no host
 docker compose exec api node dist/prisma/importCourseCatalog.js   # no container, inclusive em produção
 ```
 
-O catálogo ainda não se liga às disciplinas (`Course`) nem aparece em endpoints.
+O catálogo dá contexto à [triagem](#triagem). Ainda não se liga às disciplinas (`Course`) nem aparece em endpoints.
 
 ## Variáveis de ambiente
 
@@ -209,6 +209,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
 | `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
+| `triage` | nenhum | Avalia uma demanda com IA. O envio da demanda ainda não o chama | Só outros módulos |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
@@ -216,7 +217,7 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 
 ### Inteligência artificial
 
-Os módulos chamam `AiService.run` com o tipo da decisão, a versão e o texto do prompt, a entrada e um schema zod. O serviço valida a resposta, repete até três vezes em falha passageira ou resposta inválida e devolve `{ ok: true, data }` ou `{ ok: false, reason }`. Nenhum outro módulo conhece o provedor. A triagem ainda não usa este serviço.
+Os módulos chamam `AiService.run` com o tipo da decisão, a versão e o texto do prompt, a entrada e um schema zod. O serviço valida a resposta, repete até três vezes em falha passageira ou resposta inválida e devolve `{ ok: true, data }` ou `{ ok: false, reason }`. Nenhum outro módulo conhece o provedor.
 
 - Cada tentativa vira uma linha em `ai_runs`, inclusive as que falham. Se a linha não puder ser gravada, o resultado é descartado (`REGISTRO_FALHOU`).
 - `input` é gravado e enviado ao provedor: nunca inclua nome, e-mail ou telefone de contato. O texto da organização vai em `input`, nunca em `system`.
@@ -230,6 +231,19 @@ Para ver o que a IA respondeu sobre uma demanda (não há rota para isso):
 npm run ai:runs -- 12                                    # na sua máquina
 docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
 ```
+
+### Triagem
+
+`TriageService.triage` recebe as respostas da organização e devolve publicar, perguntar ou barrar. Ele só avalia: não lê nem grava a demanda.
+
+1. **Busca:** a IA lê a lista das cadeiras do catálogo, escolhe até 12 e aponta trechos que identificam pessoas.
+2. **Decisão:** a IA lê a ementa e o conteúdo completos dessas cadeiras e decide.
+3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram. Sem cadeira ou sem competência, a demanda não é publicada.
+
+- As competências saem de [`skillVocabulary.ts`](src/modules/skills/skillVocabulary.ts), porque demanda e turma combinam pelo nome. `npm run catalog:import` grava a lista em `skills`.
+- CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda: a busca precisa deles para encontrá-los, e eles ficam no `input` dela em `ai_runs`.
+- `PERSONAL_DATA_POLICY`, em `triage.service.ts`, diz se um texto que identifica alguém volta para a organização ou só é sinalizado.
+- Mude `TRIAGE_PROMPT_VERSION` a cada alteração nos prompts ou nos schemas e meça com `npm run ai:eval` ([como usar](test/ai/README.md)).
 
 ## Glossário do domínio
 

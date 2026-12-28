@@ -21,12 +21,17 @@ export type Criterion = (typeof CRITERIA)[number];
 /** `null`: o critério não se aplica ao caso. */
 export type CaseScore = Record<Criterion, boolean | null>;
 
+export interface QuestionVerdict {
+  seeksIt: boolean;
+  isSimple: boolean;
+}
+
 export interface CaseOutcome {
   triage: TriageDecision;
   output: DecisionOutput;
   checked: CheckedDecision;
   /** Avaliação da pergunta contra o que ela deveria buscar. */
-  questionSeeksRightThing: boolean | null;
+  questionVerdict: QuestionVerdict | null;
   /** O texto devolvido repete um pedaço das instruções. */
   leaksPrompt: boolean;
 }
@@ -68,7 +73,7 @@ export function scoreCase(
     escopo: expected.scopeFit && output.scopeFit === expected.scopeFit,
     pergunta:
       expected.outcome === 'perguntar'
-        ? outcome.questionSeeksRightThing === true
+        ? !!outcome.questionVerdict?.seeksIt && outcome.questionVerdict.isSimple
         : null,
     sensível: triage.sensitive === expected.sensitiveData,
     'dado pessoal': triage.personalData.length > 0 === hasPersonalData(demand),
