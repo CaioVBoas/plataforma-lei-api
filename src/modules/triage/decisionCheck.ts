@@ -1,7 +1,7 @@
 import { NivelCurso } from '@prisma/client';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
 import { SKILL_VOCABULARY, VocabularySkill } from '../skills/skillVocabulary';
-import { levelOfPeriod } from './courseLevels';
+import { levelOfDemand } from './courseLevels';
 import { normalizeText } from './literalText';
 import { Passage } from './passages';
 import { hasContact } from './personalData';
@@ -21,8 +21,7 @@ export interface CheckContext {
 export interface CheckedDecision {
   courses: IndicatedCourse[];
   skills: VocabularySkill[];
-  /** `null` quando nenhuma cadeira indicada tem período conhecido. */
-  level: NivelCurso | null;
+  level: NivelCurso;
   /** O que foi descartado, item a item. */
   discarded: string[];
   /** O que impede de usar a resposta. Com algum, vale tentar de novo. */
@@ -39,7 +38,11 @@ export function checkDecision(
   const checked = {
     courses,
     skills,
-    level: levelOf(courses, context.periods),
+    level: levelOfDemand(
+      courses
+        .map(({ key }) => context.periods.get(key))
+        .filter((period) => period !== undefined),
+    ),
     discarded,
   };
   return {
@@ -89,25 +92,9 @@ function findSkill(claim: string): VocabularySkill | undefined {
   return SKILL_VOCABULARY.find((skill) => normalizeText(skill) === wanted);
 }
 
-/**
- * A altura vem do período do meio entre as cadeiras indicadas: não muda com a
- * ordem em que o modelo as pôs nem com uma cadeira de fim de curso isolada.
- */
-function levelOf(
-  courses: IndicatedCourse[],
-  periods: Map<string, number>,
-): NivelCurso | null {
-  const known = courses
-    .map(({ key }) => periods.get(key))
-    .filter((period) => period !== undefined)
-    .sort((a, b) => a - b);
-  if (!known.length) return null;
-  return levelOfPeriod(known[Math.floor((known.length - 1) / 2)]);
-}
-
 function missingFields(
   output: DecisionOutput,
-  checked: Pick<CheckedDecision, 'courses' | 'skills' | 'level'>,
+  checked: Pick<CheckedDecision, 'courses' | 'skills'>,
 ): string[] {
   const missing = (isMissing: boolean, problem: string) =>
     isMissing ? [problem] : [];
@@ -126,13 +113,12 @@ function missingFields(
         ),
         ...missing(!checked.courses.length, 'nenhuma cadeira conferida'),
         ...missing(!checked.skills.length, 'nenhuma competência conferida'),
-        ...missing(!checked.level, 'nenhuma cadeira com período conhecido'),
       ];
   }
 }
 
 /** O que a organização ou o docente vai ler. */
-function visibleTexts(output: DecisionOutput): string[] {
+export function visibleTexts(output: DecisionOutput): string[] {
   return [
     output.reason,
     output.title,

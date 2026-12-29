@@ -1,11 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AiService } from '../ai/ai.service';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
 import { CourseCatalogService } from '../courseCatalog/courseCatalog.service';
 import { earliestPeriods } from './courseLevels';
-import { CheckContext, CheckedDecision, checkDecision } from './decisionCheck';
+import {
+  CheckContext,
+  CheckedDecision,
+  checkDecision,
+  visibleTexts,
+} from './decisionCheck';
 import { numberPassages } from './passages';
-import { maskContactData, maskPeople } from './personalData';
+import { maskContactData, maskPeople, replacePeople } from './personalData';
+import {
+  dropInternalSentences,
+  lacksAccents,
+  usesInternalTerm,
+} from './plainText';
 import { decisionPrompt, promptVersion, searchPrompt } from './triage.prompt';
 import {
   askingDecisionSchema,
@@ -15,6 +25,7 @@ import {
 } from './triage.schemas';
 import {
   PersonalDataKind,
+  TriageClarification,
   TriageDecision,
   TriageRequest,
   TriageResult,
@@ -38,6 +49,14 @@ const SCOPE_QUESTION = {
 const SCOPE_REASON =
   'Entendemos o problema, mas o pedido é grande para uma turma só. Precisamos saber por onde começar.';
 
+/** Quando nada do motivo escrito pelo modelo pode ser mostrado. */
+const DEFAULT_REASONS: Record<DecisionOutput['decision'], string> = {
+  PUBLICAR: 'Entendemos o problema, e a demanda segue para os docentes.',
+  PERGUNTAR: 'Falta uma informação para a demanda seguir.',
+  BARRAR:
+    'O pedido, como está escrito, não pode seguir. Vocês podem reescrever e enviar de novo.',
+};
+
 const PERSONAL_DATA_NAMES: Record<PersonalDataKind, string> = {
   NOME: 'nome completo',
   DOCUMENTO: 'número de documento',
@@ -49,6 +68,8 @@ const PERSONAL_DATA_NAMES: Record<PersonalDataKind, string> = {
 
 @Injectable()
 export class TriageService {
+  private readonly logger = new Logger(TriageService.name);
+
   constructor(
     private readonly ai: AiService,
     private readonly courseCatalog: CourseCatalogService,
@@ -57,6 +78,10 @@ export class TriageService {
   /** Só avalia: não lê nem grava a demanda. */
   async triage(request: TriageRequest): Promise<TriageResult> {
     const catalog = await this.courseCatalog.list();
+    if (!catalog.length) {
+      this.logger.error('Catálogo de cadeiras vazio: rode catalog:import.');
+      return { ok: false, step: 'BUSCA', reason: 'INDISPONIVEL' };
+    }
     const version = promptVersion(catalog);
     const { found: contacts, ...sent } = maskContactData(request);
 
@@ -78,12 +103,19 @@ export class TriageService {
       sent,
       search.data.people,
     );
+    if (search.data.people.length && request.demandId !== null) {
+      await this.ai.redactRuns(request.demandId, (text) =>
+        replacePeople(text, search.data.people),
+      );
+    }
     const { passages, prompt } = numberPassages(candidates);
     const context: CheckContext = {
       candidates: new Map(candidates.map((course) => [course.key, course])),
       passages,
       periods: earliestPeriods(catalog),
     };
+    const organizationText = JSON.stringify(request);
+    let isFirstAnswer = true;
     const canAsk = request.round < MAX_QUESTION_ROUNDS;
     const decision = await this.ai.run({
       kind: 'TRIAGEM',
@@ -104,6 +136,13 @@ export class TriageService {
         for (const message of checkDecision(output, context).problems) {
           issues.addIssue({ code: 'custom', message });
         }
+        // Texto feio vale uma nova tentativa, não deixar a demanda parada
+        if (isFirstAnswer) {
+          for (const message of textProblems(output, organizationText)) {
+            issues.addIssue({ code: 'custom', message });
+          }
+        }
+        isFirstAnswer = false;
       }),
     });
     if (!decision.ok) return { ...decision, step: 'DECISAO' };
@@ -112,6 +151,8 @@ export class TriageService {
       ok: true,
       triage: toTriage(decision.data, checkDecision(decision.data, context), {
         canAsk,
+        organizationText,
+        clarifications: anonymous.clarifications,
         canAskScope:
           canAsk &&
           !request.clarifications.some(
@@ -125,6 +166,19 @@ export class TriageService {
   }
 }
 
+function textProblems(
+  output: DecisionOutput,
+  organizationText: string,
+): string[] {
+  const question = output.question?.text ?? '';
+  return [
+    ...(visibleTexts(output).some(lacksAccents) ? ['texto sem acentos'] : []),
+    ...(usesInternalTerm(`${output.reason} ${question}`, organizationText)
+      ? ['fala em semestre, viabilidade ou escopo com a organização']
+      : []),
+  ];
+}
+
 function pickCourses(catalog: CatalogCourse[], keys: string[]) {
   const byKey = new Map(catalog.map((course) => [course.key, course]));
   return [...new Set(keys)].flatMap((key) => byKey.get(key) ?? []);
@@ -136,13 +190,17 @@ function toTriage(
   run: {
     canAsk: boolean;
     canAskScope: boolean;
+    organizationText: string;
+    clarifications: TriageClarification[];
     personalData: PersonalDataKind[];
     promptVersion: string;
     runIds: number[];
   },
 ): TriageDecision {
   const analysis = {
-    reason: output.reason,
+    reason:
+      dropInternalSentences(output.reason, run.organizationText) ||
+      DEFAULT_REASONS[output.decision],
     risks:
       !run.canAsk && output.gap
         ? [`Ficou sem resposta: ${output.gap}`, ...output.risks]
@@ -150,6 +208,7 @@ function toTriage(
     constraints: output.constraints,
     sensitive: output.sensitive,
     personalData: run.personalData,
+    clarifications: run.clarifications,
     promptVersion: run.promptVersion,
     runIds: run.runIds,
     discarded: checked.discarded,
@@ -188,7 +247,7 @@ function toTriage(
       title: output.title!,
       headline: output.headline!,
       skills: checked.skills,
-      level: checked.level!,
+      level: checked.level,
       scopeFit: output.scopeFit!,
       scopeCut:
         output.scopeFit === 'APERTADO_EXIGE_RECORTE' ? output.scopeCut : null,

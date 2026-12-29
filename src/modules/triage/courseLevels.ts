@@ -3,7 +3,7 @@ import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
 import { normalizeText } from './literalText';
 
 const LAST_INTRO_PERIOD = 2;
-const LAST_INTERMEDIATE_PERIOD = 5;
+const FIRST_ADVANCED_PERIOD = 6;
 
 /**
  * Período mais cedo em que cada cadeira pode ser cursada. O PPC não dá período
@@ -53,7 +53,14 @@ export function earliestPeriods(courses: CatalogCourse[]): Map<string, number> {
   return periods;
 }
 
-export function levelOfPeriod(period: number): NivelCurso {
-  if (period <= LAST_INTRO_PERIOD) return 'INICIANTE';
-  return period <= LAST_INTERMEDIATE_PERIOD ? 'INTERMEDIARIO' : 'AVANCADO';
+/**
+ * PROVISÓRIO até o PO decidir. Recebe os períodos das cadeiras indicadas.
+ * Intermediário é o padrão. Avançado, só quando não sobra cadeira do começo ou
+ * do meio do curso; iniciante, só quando todas são do começo.
+ */
+export function levelOfDemand(periods: number[]): NivelCurso {
+  if (!periods.length) return 'INTERMEDIARIO';
+  if (Math.min(...periods) >= FIRST_ADVANCED_PERIOD) return 'AVANCADO';
+  if (Math.max(...periods) <= LAST_INTRO_PERIOD) return 'INICIANTE';
+  return 'INTERMEDIARIO';
 }

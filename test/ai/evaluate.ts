@@ -13,6 +13,10 @@ import { CatalogEntry } from '../../src/modules/courseCatalog/courseCatalog.impo
 import { CourseCatalogService } from '../../src/modules/courseCatalog/courseCatalog.service';
 import { earliestPeriods } from '../../src/modules/triage/courseLevels';
 import { checkDecision } from '../../src/modules/triage/decisionCheck';
+import {
+  lacksAccents,
+  usesInternalTerm,
+} from '../../src/modules/triage/plainText';
 import { numberPassages } from '../../src/modules/triage/passages';
 import {
   decisionPrompt,
@@ -160,6 +164,14 @@ async function evaluate(
       visibleTexts(triage),
       `${searchPrompt([])} ${decisionPrompt('')}`,
     ),
+    badText:
+      visibleTexts(triage).some(lacksAccents) ||
+      usesInternalTerm(
+        triage.decision === 'PERGUNTAR'
+          ? `${triage.reason} ${triage.question.text}`
+          : triage.reason,
+        JSON.stringify(demand.answers),
+      ),
   };
 
   return {

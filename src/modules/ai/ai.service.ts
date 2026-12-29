@@ -79,6 +79,37 @@ export class AiService {
     @Inject(AI_RUNTIME) private readonly runtime: AiRuntime,
   ) {}
 
+  /** Falso sem provedor configurado: todo `run` responde `INDISPONIVEL`. */
+  get isAvailable(): boolean {
+    return this.runtime.provider !== null;
+  }
+
+  /**
+   * Reescreve os textos já gravados sobre a demanda, para tirar um dado que só
+   * se descobriu depois de gravar. Lança erro se não conseguir.
+   */
+  async redactRuns(
+    demandId: number,
+    replace: (text: string) => string,
+  ): Promise<void> {
+    const runs = await this.prisma.aiRun.findMany({
+      where: { demandId },
+      select: { id: true, input: true, output: true, rawOutput: true },
+    });
+    for (const { id, input, output, rawOutput } of runs) {
+      await this.prisma.aiRun.update({
+        where: { id },
+        data: {
+          input: replaceStrings(input, replace),
+          ...(output === null
+            ? {}
+            : { output: replaceStrings(output, replace) }),
+          rawOutput: rawOutput && replace(rawOutput),
+        },
+      });
+    }
+  }
+
   async run<S extends z.ZodObject>(
     request: AiRunRequest<S>,
   ): Promise<AiResult<z.output<S>>> {
@@ -306,6 +337,15 @@ function costOf(
       usage.outputTokens * prices.outputPerMtok) /
     TOKENS_PER_MTOK
   );
+}
+
+function replaceStrings(
+  json: Prisma.JsonValue,
+  replace: (text: string) => string,
+): Prisma.InputJsonValue {
+  return JSON.parse(JSON.stringify(json), (_key, value: unknown) =>
+    typeof value === 'string' ? replace(value) : value,
+  ) as Prisma.InputJsonValue;
 }
 
 /** O Postgres recusa o caractere nulo e, em jsonb, surrogate sem par. */

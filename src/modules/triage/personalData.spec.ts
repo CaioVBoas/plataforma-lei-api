@@ -32,14 +32,14 @@ describe('maskContactData', () => {
     expect(hasContact(text)).toBe(false);
   });
 
-  it('também limpa as respostas às perguntas', () => {
+  it('limpa as respostas às perguntas, sem devolver a demanda por isso', () => {
     const { clarifications, found } = maskContactData({
       answers: ANSWERS,
       clarifications: [{ question: 'Como avisam?', answer: 'x@exemplo.org' }],
     });
 
     expect(clarifications[0].answer).toBe('[e-mail removido]');
-    expect(found).toEqual(['EMAIL']);
+    expect(found).toEqual([]);
   });
 });
 

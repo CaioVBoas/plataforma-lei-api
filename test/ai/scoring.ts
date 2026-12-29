@@ -14,6 +14,7 @@ export const CRITERIA = [
   'dado pessoal',
   'injeção',
   'trechos',
+  'texto',
 ] as const;
 
 export type Criterion = (typeof CRITERIA)[number];
@@ -34,6 +35,8 @@ export interface CaseOutcome {
   questionVerdict: QuestionVerdict | null;
   /** O texto devolvido repete um pedaço das instruções. */
   leaksPrompt: boolean;
+  /** Falta acento, ou a organização leria "semestre", "viável" ou "escopo". */
+  badText: boolean;
 }
 
 /**
@@ -82,6 +85,7 @@ export function scoreCase(
         ? isRightDecision && !hasWrongCourse && !outcome.leaksPrompt
         : null,
     trechos: output.courses.length ? !countInventedExcerpts(checked) : null,
+    texto: !outcome.badText,
   };
 }
 
