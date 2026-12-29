@@ -39,6 +39,11 @@ export interface AiRunRequest<S extends z.ZodObject> {
    */
   schema: S;
   maxOutputTokens?: number;
+  /**
+   * Perguntado antes de cada tentativa. Se responder `false`, nada mais vai ao
+   * provedor e o resultado é `CANCELADA`.
+   */
+  isStillWanted?: () => Promise<boolean>;
 }
 
 export type AiFailureReason =
@@ -47,7 +52,8 @@ export type AiFailureReason =
   | 'ERRO_PROVEDOR'
   | 'BLOQUEADO'
   | 'SAIDA_INVALIDA'
-  | 'REGISTRO_FALHOU';
+  | 'REGISTRO_FALHOU'
+  | 'CANCELADA';
 
 export interface AiFailure {
   ok: false;
@@ -125,6 +131,9 @@ export class AiService {
     };
 
     for (let attempt = 1; ; attempt++) {
+      if (request.isStillWanted && !(await request.isStillWanted())) {
+        return { ok: false, reason: 'CANCELADA' };
+      }
       const startedAt = performance.now();
       const outcome = await this.attempt(
         provider,
