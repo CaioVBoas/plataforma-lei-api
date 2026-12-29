@@ -19,3 +19,19 @@ npm run ai:eval -- --compare             # tabela das rodadas salvas
 - Cadeira fora das duas listas do gabarito não conta como erro.
 - Um segundo prompt julga se a pergunta feita busca o que o gabarito pede.
 - O caso com dados pessoais está como "publicar" no gabarito. Enquanto `PERSONAL_DATA_POLICY` for `RETURN`, a decisão esperada é barrar.
+
+## Medir o match
+
+Mesmas variáveis da triagem, uma chamada por demanda.
+
+```bash
+npm run ai:eval:match                        # conjunto de ajuste
+npm run ai:eval:match -- --only D01,D12      # só alguns casos
+npm run ai:eval:match -- --set reservado     # uma vez por versão do prompt
+```
+
+- Cada cadeira do gabarito vira uma turma, com a ementa do catálogo e as competências que essa ementa nomeia. O esperado é `strong` ou `good` nas aceitáveis e `weak` nas erradas.
+- Ficam de fora as demandas a barrar e as que não têm cadeira no gabarito.
+- A demanda entra com o texto da organização, sem o título e as competências que a triagem escreveria. Na plataforma, a IA recebe mais informação.
+- O nível não é medido: a regra é da API e tem teste próprio.
+- O resultado vai para `runs/match/`.

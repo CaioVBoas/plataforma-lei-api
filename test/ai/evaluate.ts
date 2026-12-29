@@ -1,12 +1,10 @@
 // Roda a triagem de verdade sobre as demandas fictícias e dá nota por critério
 import 'dotenv/config';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { PrismaService } from '../../src/database/prisma.service';
 import { AiService } from '../../src/modules/ai/ai.service';
 import { createAiRuntime } from '../../src/modules/ai/aiRuntime';
 import { CatalogEntry } from '../../src/modules/courseCatalog/courseCatalog.import';
@@ -27,6 +25,16 @@ import {
 import { TriageService } from '../../src/modules/triage/triage.service';
 import { TriageDecision } from '../../src/modules/triage/triage.types';
 import {
+  describeFailure,
+  OVERLOAD_WAIT_MS,
+  QuotaReached,
+  RunRecorder,
+  RunRow,
+  RUNS_DIR,
+  save,
+  waitingForQuota,
+} from './evaluationRun';
+import {
   CATALOG_PATH,
   DEMANDS_PATH,
   EvaluationDemand,
@@ -43,13 +51,6 @@ import {
   scoreCase,
   summarize,
 } from './scoring';
-
-const RUNS_DIR = 'test/ai/runs';
-/** O limite por minuto passa em até um minuto; mais que isso é a cota do dia. */
-const MAX_QUOTA_WAIT_MS = 65_000;
-const MAX_QUOTA_WAITS = 3;
-/** O modelo gratuito fica sobrecarregado (503) por alguns minutos. */
-const OVERLOAD_WAIT_MS = 60_000;
 
 interface Call {
   step: string;
@@ -80,24 +81,8 @@ interface RunFile {
   cases: CaseRecord[];
 }
 
-type RunRow = Prisma.AiRunUncheckedCreateInput;
-
 const catalog = readJson<CatalogEntry[]>(CATALOG_PATH);
 const demands = readJson<EvaluationDemand[]>(DEMANDS_PATH);
-
-/** No lugar do banco: a avaliação não precisa de Postgres. */
-class RunRecorder {
-  rows: RunRow[] = [];
-  readonly prisma = {
-    aiRun: {
-      create: ({ data }: { data: RunRow }) =>
-        Promise.resolve({ id: this.rows.push(data) }),
-    },
-  } as unknown as PrismaService;
-}
-
-/** A mensagem é a espera pedida, em milissegundos. */
-class QuotaReached extends Error {}
 
 const JUDGE_PROMPT = `Você confere perguntas feitas a organizações. Recebe "shouldSeek", a informação que faltava, e "question", a pergunta feita.
 - "seeksIt": true se uma resposta sincera à pergunta traria essa informação, ou a parte principal dela. Não exija as mesmas palavras.
@@ -126,17 +111,7 @@ async function evaluate(
   const rows = [...recorder.rows];
 
   if (!result.ok) {
-    if (result.reason === 'LIMITE_ATINGIDO') {
-      throw new QuotaReached(String(result.retryAfterMs ?? MAX_QUOTA_WAIT_MS));
-    }
-    if (rows.at(-1)?.error?.startsWith('HTTP 503')) {
-      throw new QuotaReached(String(OVERLOAD_WAIT_MS));
-    }
-    if (rows.at(-1)?.error?.startsWith('HTTP 4')) {
-      throw new Error(`O provedor recusou a chamada: ${rows.at(-1)?.error}`);
-    }
-    const errors = rows.map(({ error }) => error).filter(Boolean);
-    return `${result.step} ${result.reason}: ${errors.join(' / ')}`;
+    return `${result.step} ${describeFailure(result, rows)}`;
   }
 
   const [search, decision] = rows.filter(({ status }) => status === 'OK');
@@ -291,24 +266,6 @@ async function runSet(set: string, only: string[] | undefined) {
   console.log(`\nSalvo em ${path}`);
 }
 
-async function waitingForQuota<T>(action: () => Promise<T>): Promise<T> {
-  for (let waits = 0; ; waits++) {
-    try {
-      return await action();
-    } catch (error) {
-      const waitMs =
-        error instanceof QuotaReached ? Number(error.message) : NaN;
-      if (!(waitMs <= MAX_QUOTA_WAIT_MS) || waits === MAX_QUOTA_WAITS) {
-        throw error;
-      }
-      console.log(
-        `Limite ou sobrecarga do provedor: esperando ${Math.ceil(waitMs / 1000)} s`,
-      );
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-    }
-  }
-}
-
 function printCase(demand: EvaluationDemand, record: CaseRecord) {
   const { expected } = demand;
   const { triage, output, checked, score } = record;
@@ -412,11 +369,6 @@ function readRuns(): RunFile[] {
     .filter((name) => name.endsWith('.json'))
     .map((name) => readJson<RunFile>(`${RUNS_DIR}/${name}`))
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-}
-
-function save(path: string, run: RunFile) {
-  mkdirSync(RUNS_DIR, { recursive: true });
-  writeFileSync(path, JSON.stringify(run, null, 2));
 }
 
 async function main() {

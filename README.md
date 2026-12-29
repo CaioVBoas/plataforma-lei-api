@@ -210,6 +210,8 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
 | `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
 | `triage` | nenhum | Avalia uma demanda com IA. O envio da demanda ainda não o chama | Só outros módulos |
+| `matchmaking` | nenhum | Diz com IA quanto cada turma combina com uma demanda. Nenhuma rota o chama ainda | Só outros módulos |
+| `technicalText` | nenhum | Escreve com IA a versão técnica de uma resposta da organização. Nenhuma rota o chama ainda | Só outros módulos |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
@@ -244,6 +246,23 @@ docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
 - CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda: a busca precisa deles para encontrá-los, e eles ficam no `input` dela em `ai_runs`.
 - `PERSONAL_DATA_POLICY`, em `triage.service.ts`, diz se um texto que identifica alguém volta para a organização ou só é sinalizado.
 - Mude `TRIAGE_PROMPT_VERSION` a cada alteração nos prompts ou nos schemas e meça com `npm run ai:eval` ([como usar](test/ai/README.md)).
+
+### Match
+
+`MatchService.match` recebe uma demanda e as turmas de um docente e devolve, por turma, `strength` (`strong`, `good` ou `weak`) e `reason`, uma frase de até 160 caracteres. Ele só avalia: não lê nem grava demanda ou turma.
+
+- A ementa vem do catálogo, pela cadeira com o mesmo nome da turma, sem diferença de acento nem caixa. Quando o texto muda de um curso para outro, só entram os trechos comuns a todos. Sem cadeira ou sem trecho comum, valem as competências e a descrição da turma, e o motivo não pode falar em ementa.
+- A IA copia o assunto em que se baseou, e a API confere se ele está na ementa ou nas competências daquela turma e no motivo. Turma que não passa fica sem match.
+- O nível não vai à IA: turma abaixo do nível pedido é sempre `weak`.
+- Falha da IA volta em `failure`, com `matches` vazio.
+- Mude `MATCH_PROMPT_VERSION` a cada alteração no prompt ou na conferência e meça com `npm run ai:eval:match` ([como usar](test/ai/README.md)).
+
+### Versão técnica
+
+`TechnicalTextService.translate` recebe a pergunta do docente e a resposta da organização e devolve a resposta em linguagem técnica, ou `null` quando não há o que traduzir.
+
+- Cada termo técnico aponta o trecho da resposta que ele traduz. Número, nome próprio ou termo sem origem na resposta faz a versão ser recusada. A conferência não percebe um sentido trocado: por isso o original aparece sempre, e primeiro.
+- CPF, telefone e e-mail saem antes da chamada. As pessoas citadas só são conhecidas depois dela: voltam em `people`, para quem chama tirá-las do que ficou em `ai_runs`.
 
 ## Glossário do domínio
 
