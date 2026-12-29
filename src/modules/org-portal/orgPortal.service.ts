@@ -2,7 +2,10 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
-import { toVisibleEmail } from '../../common/utils/deletedAccount';
+import {
+  isDeletedEmail,
+  toVisibleEmail,
+} from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
 import { lockOrganization } from '../projects/projects.locks';
@@ -20,6 +23,13 @@ import {
   requireNextStage,
   requireOpenSemester,
 } from '../projects/projects.workflow';
+
+const teacherSelect = {
+  name: true,
+  department: true,
+  phone: true,
+  user: { select: { email: true } },
+} satisfies Prisma.ProfessorSelect;
 
 // `select` explícito: `ProjectMilestone.note` é anotação pedagógica interna do
 // docente e nunca pode chegar à organização.
@@ -49,18 +59,10 @@ const orgProjectSelect = {
       name: true,
       code: true,
       semester: true,
-      professor: {
-        select: {
-          name: true,
-          department: true,
-          phone: true,
-          user: { select: { email: true } },
-        },
-      },
+      professor: { select: teacherSelect },
       coTeachers: {
-        select: {
-          professor: { select: { name: true } },
-        },
+        select: { professor: { select: teacherSelect } },
+        orderBy: { professorId: 'asc' },
       },
     },
   },
@@ -68,6 +70,16 @@ const orgProjectSelect = {
 } satisfies Prisma.ProjectSelect;
 
 type OrgProject = Prisma.ProjectGetPayload<{ select: typeof orgProjectSelect }>;
+
+/** Quem fala pela turma vem primeiro: se o responsável saiu, é um colega. */
+function activeTeachers({ professor, coTeachers }: OrgProject['course']) {
+  // Colega apagado no meio da leitura chega nulo, apesar do tipo.
+  const colleagues = (coTeachers ?? []).flatMap(
+    (entry) => entry.professor ?? [],
+  );
+  const hasLeft = isDeletedEmail(professor.user.email);
+  return hasLeft && colleagues.length ? colleagues : [professor, ...colleagues];
+}
 
 /** Sem vínculo aceito, do docente só vai o nome. */
 function toOrgResponse(project: OrgProject) {
@@ -84,7 +96,8 @@ function toOrgResponse(project: OrgProject) {
     deliveryComment,
     ...rest
   } = project;
-  const { professor, coTeachers, ...courseInfo } = course;
+  const { name, code, semester } = course;
+  const [teacher, ...colleagues] = activeTeachers(course);
   const linked = isLinked(project);
   return {
     ...rest,
@@ -97,19 +110,16 @@ function toOrgResponse(project: OrgProject) {
       deliveryConfirmedAt,
       deliveryComment,
     }),
-    course: courseInfo,
+    course: { name, code, semester },
     professor: {
-      name: professor.name,
+      name: teacher.name,
       ...(linked && {
-        department: professor.department,
-        phone: professor.phone,
-        email: toVisibleEmail(professor.user.email),
+        department: teacher.department,
+        phone: teacher.phone,
+        email: toVisibleEmail(teacher.user?.email ?? ''),
       }),
     },
-    // Colega apagado no meio da leitura chega nulo, apesar do tipo.
-    coTeachers: linked
-      ? (coTeachers ?? []).flatMap((entry) => entry.professor?.name ?? [])
-      : [],
+    coTeachers: linked ? colleagues.map((colleague) => colleague.name) : [],
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,
       step: toStep(step),
