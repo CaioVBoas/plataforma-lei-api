@@ -1,8 +1,8 @@
 import { ForcaMatch, Prisma } from '@prisma/client';
-import { AVAILABLE_DEMAND, taughtBy } from '../projects/projects.rules';
+import { taughtBy } from '../projects/projects.rules';
 import {
   currentCoursesOf,
-  MATCHABLE_DEMAND,
+  matchableDemand,
   MOST_RECENT_FIRST,
 } from './matchScope';
 
@@ -10,13 +10,12 @@ export const MAX_OPEN_AUTOMATIC_INVITATIONS = 3;
 const SENDER = 'Indicação automática';
 
 /** No cardápio e sem proposta do próprio docente. */
-function openFor(professorId: number): Prisma.DemandWhereInput {
+function openFor(
+  professorId: number,
+  matchable: Prisma.DemandWhereInput,
+): Prisma.DemandWhereInput {
   return {
-    AND: [
-      MATCHABLE_DEMAND,
-      AVAILABLE_DEMAND,
-      { projects: { none: { course: taughtBy(professorId) } } },
-    ],
+    AND: [matchable, { projects: { none: { course: taughtBy(professorId) } } }],
   };
 }
 
@@ -41,7 +40,7 @@ export async function visibleAutomaticInvitations(
       automatic: true,
       demand: {
         AND: [
-          openFor(professorId),
+          openFor(professorId, await matchableDemand(prisma)),
           { matches: { some: strongMatch(professorId) } },
         ],
       },
@@ -62,6 +61,7 @@ export async function inviteStrongMatches(
   tx: Prisma.TransactionClient,
   professorId: number,
 ): Promise<void> {
+  const matchable = await matchableDemand(tx);
   // Conta também a que espera um match novo: ela pode continuar forte
   const open = await tx.demandInvitation.count({
     where: {
@@ -69,7 +69,7 @@ export async function inviteStrongMatches(
       automatic: true,
       demand: {
         AND: [
-          openFor(professorId),
+          openFor(professorId, matchable),
           {
             OR: [
               { matches: { some: strongMatch(professorId) } },
@@ -85,7 +85,7 @@ export async function inviteStrongMatches(
   const demands = await tx.demand.findMany({
     where: {
       AND: [
-        openFor(professorId),
+        openFor(professorId, matchable),
         { matches: { some: strongMatch(professorId) } },
         { invitations: { none: { professorId } } },
       ],

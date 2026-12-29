@@ -1,5 +1,6 @@
 import { EtapaSubmissao, Prisma } from '@prisma/client';
-import { AVAILABLE_DEMAND, taughtBy } from '../projects/projects.rules';
+import { taughtBy } from '../projects/projects.rules';
+import { findDemandIdsWithSeat } from '../projects/projects.workflow';
 
 export const CURRENT_COURSE = {
   calendar: { is: { isCurrent: true } },
@@ -14,13 +15,16 @@ export function currentCoursesOf(professorId: number) {
 
 /**
  * Demandas do cardápio que vale a pena comparar. Sem competência, a demanda não
- * passou pela triagem e o título ainda é o começo do texto da organização.
+ * passou pela triagem e o título ainda é o começo do texto da organização. A
+ * vaga é a mesma regra do cardápio, por isso a consulta ao banco.
  */
-export const MATCHABLE_DEMAND = {
-  stage: EtapaSubmissao.PUBLICADA,
-  ...AVAILABLE_DEMAND,
-  skills: { some: {} },
-} satisfies Prisma.DemandWhereInput;
+export async function matchableDemand(db: Prisma.TransactionClient) {
+  return {
+    stage: EtapaSubmissao.PUBLICADA,
+    skills: { some: {} },
+    id: { in: [...(await findDemandIdsWithSeat(db))] },
+  } satisfies Prisma.DemandWhereInput;
+}
 
 export const MOST_RECENT_FIRST = [
   { publishedAt: { sort: 'desc', nulls: 'last' } },

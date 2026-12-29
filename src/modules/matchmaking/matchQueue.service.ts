@@ -5,6 +5,8 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
+import { lockOrganization } from '../projects/projects.locks';
+import { demandHasSeat } from '../projects/projects.workflow';
 import { inviteStrongMatches } from './automaticInvitations';
 import { MatchService } from './match.service';
 import { MATCH_PROMPT_VERSION } from './match.prompt';
@@ -12,7 +14,7 @@ import { CourseMatch, MatchCourse, MatchDemand } from './match.types';
 import {
   CURRENT_COURSE,
   currentCoursesOf,
-  MATCHABLE_DEMAND,
+  matchableDemand,
   MOST_RECENT_FIRST,
 } from './matchScope';
 import { STORED_STRENGTH } from './matchStrength';
@@ -115,13 +117,21 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     );
   }
 
+  protected settle(): Promise<void> {
+    return Promise.resolve();
+  }
+
   protected async handle(job: MatchJob): Promise<JobFailure | undefined> {
     const demand = await this.prisma.demand.findFirst({
       where: { id: job.demandId, stage: EtapaSubmissao.PUBLICADA },
       include: DEMAND_TO_MATCH,
     });
     const courses = await currentCourses(this.prisma, job.professorId);
-    if (!demand || !courses.length) {
+    if (
+      !demand ||
+      !courses.length ||
+      !(await demandHasSeat(this.prisma, demand.id))
+    ) {
       await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
       return;
     }
@@ -145,15 +155,18 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   ): Promise<void> {
     const { demandId, professorId } = job;
     await this.prisma.$transaction(async (tx) => {
-      // Ordem das travas: docente, turmas, demanda
-      await tx.$queryRaw`SELECT id FROM professors WHERE id = ${professorId} FOR NO KEY UPDATE`;
+      // A ordem de `projects.locks`: as turmas, depois a organização. O docente
+      // vem travado para duas filas não passarem do limite de indicações.
       await tx.$queryRaw`SELECT id FROM courses WHERE id IN (${Prisma.join(sent.map(({ id }) => id))}) ORDER BY id FOR NO KEY UPDATE`;
-      const [demand] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
-        SELECT stage FROM demands WHERE id = ${demandId} FOR SHARE`;
+      await lockOrganization(tx, demandId);
+      await tx.$queryRaw`SELECT id FROM professors WHERE id = ${professorId} FOR NO KEY UPDATE`;
+      const published = await tx.demand.count({
+        where: { id: demandId, stage: EtapaSubmissao.PUBLICADA },
+      });
       const { count } = await tx.matchJob.deleteMany({
         where: { id: job.id },
       });
-      if (!count || demand?.stage !== EtapaSubmissao.PUBLICADA) {
+      if (!count || !published || !(await demandHasSeat(tx, demandId))) {
         this.logger.log(`${this.subject(job)}: resultado velho descartado.`);
         return;
       }
@@ -209,7 +222,7 @@ async function requestMenu(
   professorIds: number[],
 ): Promise<number> {
   const demands = await tx.demand.findMany({
-    where: MATCHABLE_DEMAND,
+    where: await matchableDemand(tx),
     orderBy: MOST_RECENT_FIRST,
     select: { id: true },
   });

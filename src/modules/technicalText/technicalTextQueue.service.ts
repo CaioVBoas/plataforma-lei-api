@@ -5,6 +5,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
+import { lockOrganization } from '../projects/projects.locks';
 import { TechnicalTextService } from './technicalText.service';
 
 /** O que a fila precisa para desistir: a demanda e as pessoas já achadas. */
@@ -73,6 +74,10 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
     );
   }
 
+  protected settle(): Promise<void> {
+    return Promise.resolve();
+  }
+
   protected async handle(job: TechnicalTextJob): Promise<Failure | undefined> {
     const question = await this.prisma.demandQuestion.findUnique({
       where: { id: job.questionId },
@@ -103,8 +108,8 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      // A mesma ordem de quem responde: primeiro a pergunta, depois a fila
-      await tx.$queryRaw`SELECT id FROM demand_questions WHERE id = ${question.id} FOR UPDATE`;
+      // A mesma ordem de quem responde e de quem exclui a conta
+      await lockOrganization(tx, question.demandId);
       const { count } = await tx.technicalTextJob.deleteMany({
         where: { id: job.id },
       });

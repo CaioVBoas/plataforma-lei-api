@@ -83,8 +83,14 @@ export class TriageService {
     private readonly courseCatalog: CourseCatalogService,
   ) {}
 
-  /** Só avalia: não lê nem grava a demanda. */
-  async triage(request: TriageRequest): Promise<TriageResult> {
+  /**
+   * Só avalia: não lê nem grava a demanda. `isStillWanted` é perguntado antes
+   * de cada envio ao provedor.
+   */
+  async triage(
+    request: TriageRequest,
+    isStillWanted?: () => Promise<boolean>,
+  ): Promise<TriageResult> {
     const catalog = await this.courseCatalog.list();
     if (!catalog.length) {
       this.logger.error('Catálogo de cadeiras vazio: rode catalog:import.');
@@ -93,7 +99,13 @@ export class TriageService {
     const version = promptVersion(catalog);
     const { found: contacts, ...sent } = maskContactData(request);
 
-    const search = await this.findCandidates(request, catalog, version, sent);
+    const search = await this.findCandidates(
+      request,
+      catalog,
+      version,
+      sent,
+      isStillWanted,
+    );
     if (!search.ok) return search;
 
     const candidates = pickCourses(catalog, search.data.candidates);
@@ -111,6 +123,7 @@ export class TriageService {
     let isFirstAnswer = true;
     const canAsk = request.round < MAX_QUESTION_ROUNDS;
     const decision = await this.ai.run({
+      isStillWanted,
       kind: 'TRIAGEM',
       demandId: request.demandId,
       prompt: {
@@ -168,6 +181,7 @@ export class TriageService {
     catalog: CatalogCourse[],
     version: string,
     input: OrganizationText,
+    isStillWanted?: () => Promise<boolean>,
   ): Promise<
     | { ok: true; runId: number; data: SearchOutput }
     | {
@@ -186,6 +200,7 @@ export class TriageService {
         prompt: { version: `${version}/busca`, system: searchPrompt(catalog) },
         input: { ...input },
         schema: searchSchema,
+        isStillWanted,
       });
       if (!search.ok) return { ...search, step: 'BUSCA' };
 

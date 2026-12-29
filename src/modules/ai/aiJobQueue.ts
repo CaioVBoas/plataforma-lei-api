@@ -58,6 +58,8 @@ export abstract class AiJobQueue<
   }
 
   protected abstract isPaused(): boolean;
+  /** Depois de cada pedido, com ou sem falha. */
+  protected abstract settle(job: Job): Promise<void>;
   /** Faz o pedido e o apaga da fila. Devolve a falha, se ele precisar esperar. */
   protected abstract handle(job: Job): Promise<Failure | undefined>;
   /** Do que o pedido trata, para o log. Sem texto de usuário. */
@@ -133,6 +135,7 @@ export abstract class AiJobQueue<
       await this.postpone(job, null, clock());
     } finally {
       clearInterval(renewal);
+      await this.settle(job);
     }
   }
 

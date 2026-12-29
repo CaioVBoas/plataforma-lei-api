@@ -5,6 +5,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { Notices } from '../notices/notices.service';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
 import { TriageQueue } from './triageQueue.service';
@@ -41,7 +42,10 @@ function demandFixture() {
 function build() {
   const prisma = {
     $queryRaw: jest.fn(),
-    demand: { findUnique: jest.fn() },
+    $transaction: jest.fn((write: (tx: unknown) => unknown): unknown =>
+      write(prisma),
+    ),
+    demand: { findUnique: jest.fn(), count: jest.fn() },
     triageJob: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn(),
@@ -52,6 +56,7 @@ function build() {
     prisma as unknown as PrismaService,
     triage as unknown as TriageService,
     { isAvailable: true } as unknown as AiService,
+    {} as Notices,
     new ConfigService(),
     { demandPublished: jest.fn(), wake: jest.fn() } as unknown as MatchQueue,
     new AiQuota(),

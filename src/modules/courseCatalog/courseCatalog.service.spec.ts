@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from '../../database/prisma.module';
 import { PrismaService } from '../../database/prisma.service';
+import { NoticesModule } from '../notices/notices.module';
+import { MailModule } from '../notifications/mail.module';
 import { TriageModule } from '../triage/triage.module';
 import { TriageService } from '../triage/triage.service';
 import { CourseCatalogService } from './courseCatalog.service';
@@ -13,6 +15,8 @@ describe('CourseCatalogService', () => {
       imports: [
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
         PrismaModule,
+        MailModule,
+        NoticesModule,
         TriageModule,
       ],
     })

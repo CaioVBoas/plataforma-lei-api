@@ -1,23 +1,31 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
+import {
+  EstagioProjeto,
+  EtapaProjeto,
+  EtapaSubmissao,
+  ParteProjeto,
+  Prisma,
+} from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import { PrismaService } from '../../database/prisma.service';
-import { AdoptProjectDto } from './dto/adoptProject.dto';
+import { Notices } from '../notices/notices.service';
 import { CompleteMilestoneDto } from './dto/completeMilestone.dto';
+import { CreateProposalDto } from './dto/createProposal.dto';
 import { UpdatePlanDto } from './dto/updatePlan.dto';
 import { UpdateTeamsDto } from './dto/updateTeams.dto';
 import {
   ProjectDetail,
-  projectInclude,
+  projectView,
   toProjectResponse,
 } from './projects.mapper';
+import { holdCourse, lockOrganization } from './projects.locks';
 import {
-  buildInitialPlanSections,
-  computeMilestoneDates,
+  countsTowardLimit,
   demandFitsCourseLevel,
-  isProjectOpen,
+  isLinked,
+  isRegistered,
   maxTeams,
-  WORKLOAD_TEMPLATE,
 } from './projects.rules';
 import {
   MilestoneStep,
@@ -25,53 +33,48 @@ import {
   toAdocaoResultado,
   toEtapa,
 } from './projects.steps';
-
-const TAKEN_BY_SELECT = {
-  course: {
-    select: {
-      professorId: true,
-      coTeachers: { select: { professorId: true } },
-    },
-  },
-  milestones: { select: { step: true, doneAt: true } },
-} satisfies Prisma.ProjectSelect;
-
-type TakenProject = Prisma.ProjectGetPayload<{
-  select: typeof TAKEN_BY_SELECT;
-}>;
+import {
+  demandHasSeat,
+  endingData,
+  hideDemandsOfDeletedPartners,
+  requireNextStage,
+  requireOpenSemester,
+  stageRefusal,
+} from './projects.workflow';
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
-  async adopt(userId: string, dto: AdoptProjectDto) {
+  async propose(userId: string, dto: CreateProposalDto) {
     const professor = await this.getProfessor(userId);
 
-    const project = await this.prisma.$transaction((tx) =>
-      this.createFromDemand(tx, professor.id, dto),
+    const project = await withActiveAccount(
+      this.prisma,
+      professor.userId,
+      (tx) => this.createProposal(tx, professor.id, dto),
     );
     return toProjectResponse(project);
   }
 
-  private async createFromDemand(
+  private async createProposal(
     tx: Prisma.TransactionClient,
     professorId: number,
-    dto: AdoptProjectDto,
+    dto: CreateProposalDto,
   ): Promise<ProjectDetail> {
-    // A trava na demanda faz o segundo docente esperar o primeiro gravar, e só
-    // então conferir se ela continua disponível.
-    await tx.$queryRaw`SELECT id FROM demands WHERE id = ${dto.demandId} FOR UPDATE`;
+    await holdCourse(tx, dto.courseId);
+    // Num clique duplo, o segundo pedido espera e já encontra a proposta.
+    await lockOrganization(tx, dto.demandId);
 
     const demand = await tx.demand.findUnique({
       where: { id: dto.demandId },
-      include: { projects: { select: TAKEN_BY_SELECT } },
+      include: { partner: { select: { accountDeletedAt: true } } },
     });
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
-    }
-    const openProject = demand.projects.find(isProjectOpen);
-    if (openProject) {
-      throw this.alreadyTaken(openProject, professorId);
     }
 
     const course = await tx.course.findFirst({
@@ -84,21 +87,19 @@ export class ProjectsService {
       throw new NotFoundException('Disciplina não encontrada.');
     }
 
-    const calendar = await tx.academicCalendar.findUnique({
-      where: { semester: course.semester },
-    });
-    if (!calendar) {
+    await this.assertCourseCanPropose(tx, demand.id, course.id);
+    if (demand.partner.accountDeletedAt) {
       throw new BusinessRuleException(
-        'Não há calendário acadêmico para o semestre da disciplina.',
+        'A organização saiu da plataforma e não recebe mais turmas.',
+      );
+    }
+    if (!(await demandHasSeat(tx, demand.id))) {
+      throw new BusinessRuleException(
+        'A organização já está com todas as turmas que pode receber. Esta demanda volta ao cardápio quando abrir um lugar.',
       );
     }
 
-    const now = new Date();
-    if (now > calendar.linkDeadline) {
-      throw new BusinessRuleException(
-        'O prazo semestral para vincular projetos já encerrou.',
-      );
-    }
+    await requireOpenSemester(tx, course.semester, new Date());
     if (!demandFitsCourseLevel(demand.level, course.expectedLevel)) {
       throw new BusinessRuleException(
         'O nível da demanda excede o nível esperado da disciplina.',
@@ -108,40 +109,56 @@ export class ProjectsService {
     const teams = dto.teams ?? 1;
     this.assertTeamsFitCourse(teams, course);
 
-    const dates = computeMilestoneDates(now, calendar);
-
     const project = await tx.project.create({
       data: {
         demandId: demand.id,
         courseId: course.id,
         title: demand.title,
+        message: dto.message?.trim() || null,
+        messageAuthorId: professorId,
         teams,
-        startDate: calendar.startsAt,
-        endDate: calendar.endsAt,
-        milestones: {
-          create: STEP_ORDER.map((step) => ({
-            step: toEtapa(step),
-            dueAt: dates[toEtapa(step)],
-          })),
-        },
-        proposalSections: {
-          create: buildInitialPlanSections(demand, course, teams),
-        },
-        workloads: { create: WORKLOAD_TEMPLATE },
       },
-      include: projectInclude,
+      ...projectView,
     });
     await tx.demandWatcher.deleteMany({
       where: { demandId: demand.id, professorId },
     });
+    await this.notices.project(tx, project.id, 'proposal_received');
     return project;
+  }
+
+  private async assertCourseCanPropose(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+    courseId: number,
+  ) {
+    const previous = await tx.project.findMany({
+      where: { demandId, courseId },
+      select: {
+        stage: true,
+        milestones: { select: { step: true, doneAt: true } },
+      },
+    });
+    if (previous.some(({ stage }) => stage === EstagioProjeto.RECUSADA)) {
+      throw new BusinessRuleException(
+        'A organização já recusou esta turma nesta demanda.',
+      );
+    }
+    if (previous.some(({ stage }) => stage === EstagioProjeto.ENVIADA)) {
+      throw new BusinessRuleException(
+        'Esta turma já tem uma proposta esperando resposta nesta demanda.',
+      );
+    }
+    if (previous.some(countsTowardLimit)) {
+      throw new BusinessRuleException('Esta turma já está nesta demanda.');
+    }
   }
 
   async findAll(userId: string) {
     const professor = await this.getProfessor(userId);
     const projects = await this.prisma.project.findMany({
       where: { course: this.accessibleCourseWhere(professor.id) },
-      include: projectInclude,
+      ...projectView,
       orderBy: { createdAt: 'desc' },
     });
     return projects.map(toProjectResponse);
@@ -149,61 +166,66 @@ export class ProjectsService {
 
   async findOne(userId: string, id: number) {
     const professor = await this.getProfessor(userId);
-    return toProjectResponse(await this.getOwnedProject(professor.id, id));
+    return toProjectResponse(
+      await this.getOwnedProject(this.prisma, professor.id, id),
+    );
   }
 
   async updatePlan(userId: string, id: number, dto: UpdatePlanDto) {
-    const professor = await this.getProfessor(userId);
-    const project = await this.getOwnedProject(professor.id, id);
-
-    if (this.isDone(project, EtapaProjeto.SIGAA)) {
-      throw new BusinessRuleException(
-        'O plano não pode mais ser editado após o registro no SIGAA.',
-      );
-    }
-
-    const seen = new Set<number>();
-    const updates = dto.sections.map((incoming) => {
-      const section = project.proposalSections.find(
-        (s) => s.order === incoming.order,
-      );
-      if (!section) {
-        throw new NotFoundException(
-          `Seção ${incoming.order} não existe neste plano.`,
-        );
-      }
-      if (seen.has(incoming.order)) {
+    return this.changeProject(userId, id, async (tx, project) => {
+      if (isRegistered(project)) {
         throw new BusinessRuleException(
-          `A seção ${incoming.order} foi enviada mais de uma vez.`,
+          'O plano não pode mais ser editado após o registro no SIGAA.',
         );
       }
-      seen.add(incoming.order);
-      if (incoming.text.length > section.limit) {
-        throw new BusinessRuleException(
-          `A seção "${section.title}" excede o limite de ${section.limit} caracteres.`,
+      this.assertLinked(project);
+
+      const seen = new Set<number>();
+      for (const incoming of dto.sections) {
+        const section = project.proposalSections.find(
+          (s) => s.order === incoming.order,
         );
+        if (!section) {
+          throw new NotFoundException(
+            `Seção ${incoming.order} não existe neste plano.`,
+          );
+        }
+        if (seen.has(incoming.order)) {
+          throw new BusinessRuleException(
+            `A seção ${incoming.order} foi enviada mais de uma vez.`,
+          );
+        }
+        seen.add(incoming.order);
+        if (incoming.text.length > section.limit) {
+          throw new BusinessRuleException(
+            `A seção "${section.title}" excede o limite de ${section.limit} caracteres.`,
+          );
+        }
+        await tx.proposalSection.update({
+          where: { id: section.id },
+          data: { text: incoming.text },
+        });
       }
-      return this.prisma.proposalSection.update({
-        where: { id: section.id },
-        data: { text: incoming.text },
+      return tx.project.findUniqueOrThrow({
+        where: { id },
+        ...projectView,
       });
     });
-
-    await this.prisma.$transaction(updates);
-    return this.findOne(userId, id);
   }
 
   async updateTeams(userId: string, id: number, dto: UpdateTeamsDto) {
-    const professor = await this.getProfessor(userId);
-    const project = await this.getOwnedProject(professor.id, id);
-    this.assertTeamsFitCourse(dto.teams, project.course);
+    return this.changeProject(userId, id, async (tx, project) => {
+      if (project.stage !== EstagioProjeto.ENVIADA) {
+        this.assertLinked(project);
+      }
+      this.assertTeamsFitCourse(dto.teams, project.course);
 
-    const updated = await this.prisma.project.update({
-      where: { id },
-      data: { teams: dto.teams },
-      include: projectInclude,
+      return tx.project.update({
+        where: { id },
+        data: { teams: dto.teams },
+        ...projectView,
+      });
     });
-    return toProjectResponse(updated);
   }
 
   async completeMilestone(
@@ -212,48 +234,60 @@ export class ProjectsService {
     step: MilestoneStep,
     dto: CompleteMilestoneDto,
   ) {
-    const professor = await this.getProfessor(userId);
-    const project = await this.getOwnedProject(professor.id, id);
-    const etapa = toEtapa(step);
+    return this.changeProject(userId, id, async (tx, project) => {
+      this.assertLinked(project);
+      const etapa = toEtapa(step);
 
-    const milestone = project.milestones.find((m) => m.step === etapa);
-    if (!milestone) {
-      throw new NotFoundException('Etapa não encontrada neste projeto.');
-    }
-    if (milestone.doneAt) {
-      throw new BusinessRuleException('Esta etapa já foi concluída.');
-    }
+      const milestone = project.milestones.find((m) => m.step === etapa);
+      if (!milestone) {
+        throw new NotFoundException('Etapa não encontrada neste projeto.');
+      }
+      if (milestone.doneAt) {
+        throw new BusinessRuleException('Esta etapa já foi concluída.');
+      }
 
-    const pending = STEP_ORDER.slice(0, STEP_ORDER.indexOf(step)).find(
-      (previous) => !this.isDone(project, toEtapa(previous)),
-    );
-    if (pending) {
-      throw new BusinessRuleException(
-        `Conclua a etapa "${pending}" antes de "${step}".`,
+      const pending = STEP_ORDER.slice(0, STEP_ORDER.indexOf(step)).find(
+        (previous) => !this.isDone(project, toEtapa(previous)),
       );
-    }
+      if (pending) {
+        throw new BusinessRuleException(
+          `Conclua a etapa "${pending}" antes de "${step}".`,
+        );
+      }
 
-    if (step === MilestoneStep.SIGAA && !dto.sigaaCode) {
-      throw new BusinessRuleException(
-        'Informe o código do SIGAA para concluir esta etapa.',
-      );
-    }
-    if (step === MilestoneStep.CLOSING && !dto.outcome) {
-      throw new BusinessRuleException(
-        'Informe o resumo e o nível de adoção para encerrar o projeto.',
-      );
-    }
+      if (step === MilestoneStep.SIGAA && !dto.sigaaCode) {
+        throw new BusinessRuleException(
+          'Informe o código do SIGAA para concluir esta etapa.',
+        );
+      }
+      if (step === MilestoneStep.CLOSING && !dto.outcome) {
+        throw new BusinessRuleException(
+          'Informe o resumo e o nível de adoção para encerrar o projeto.',
+        );
+      }
 
-    const projectData: Prisma.ProjectUpdateInput = {};
-    if (step === MilestoneStep.SIGAA) {
-      projectData.sigaaCode = dto.sigaaCode;
-    }
-    if (step === MilestoneStep.CLOSING && dto.outcome) {
-      projectData.outcomeSummary = dto.outcome.summary;
-      projectData.outcomeAdoption = toAdocaoResultado(dto.outcome.adoption);
-    }
+      const projectData: Prisma.ProjectUpdateInput = {};
+      if (step === MilestoneStep.SIGAA) {
+        projectData.stage = requireNextStage(
+          project.stage,
+          'register',
+          ParteProjeto.DOCENTE,
+        );
+        projectData.sigaaCode = dto.sigaaCode;
+      }
+      if (step === MilestoneStep.CLOSING && dto.outcome) {
+        projectData.outcomeSummary = dto.outcome.summary;
+        projectData.outcomeAdoption = toAdocaoResultado(dto.outcome.adoption);
+      }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+      // Encerrar libera o lugar da turma no limite da organização.
+      const announce =
+        step === MilestoneStep.CLOSING
+          ? await this.notices.trackSeats(tx, {
+              demands: { some: { projects: { some: { id } } } },
+            })
+          : undefined;
+
       await tx.projectMilestone.update({
         where: { id: milestone.id },
         data: {
@@ -261,46 +295,71 @@ export class ProjectsService {
           ...(dto.note !== undefined && { note: dto.note }),
         },
       });
-      return tx.project.update({
+      const updated = await tx.project.update({
         where: { id },
         data: projectData,
-        include: projectInclude,
+        ...projectView,
       });
+      await announce?.(`project-${id}`);
+      return updated;
     });
-    return toProjectResponse(updated);
   }
 
-  async withdraw(userId: string, id: number): Promise<void> {
+  async withdraw(userId: string, id: number, reason?: string): Promise<void> {
+    await this.changeProject(userId, id, async (tx, project, professorId) => {
+      const announce = await this.notices.trackSeats(tx, {
+        demands: { some: { projects: { some: { id } } } },
+      });
+      const updated = await tx.project.update({
+        where: { id },
+        data: {
+          ...endingData(
+            project.stage,
+            'withdraw',
+            ParteProjeto.DOCENTE,
+            reason,
+          ),
+          endReasonAuthor: { connect: { id: professorId } },
+        },
+        ...projectView,
+      });
+      await this.notices.project(tx, id, 'withdrawn_by_teacher');
+      await announce(`project-${id}`);
+      return updated;
+    });
+  }
+
+  /** Entrega o projeto a `change` já travado e relido. */
+  private async changeProject(
+    userId: string,
+    id: number,
+    change: (
+      tx: Prisma.TransactionClient,
+      project: ProjectDetail,
+      professorId: number,
+    ) => Promise<ProjectDetail>,
+  ) {
     const professor = await this.getProfessor(userId);
-    const project = await this.getOwnedProject(professor.id, id);
-
-    if (this.isDone(project, EtapaProjeto.SIGAA)) {
-      throw new BusinessRuleException(
-        'Não é possível desistir após o registro no SIGAA.',
-      );
-    }
-
-    // deleteMany não falha se um clique duplo já tiver apagado o projeto.
-    const { count } = await this.prisma.project.deleteMany({
-      where: { id: project.id },
-    });
-    if (count === 0) {
-      throw new NotFoundException('Projeto não encontrado.');
-    }
+    const changed = await withActiveAccount(
+      this.prisma,
+      professor.userId,
+      async (tx) => {
+        const { demandId } = await this.getOwnedProject(tx, professor.id, id);
+        await lockOrganization(tx, demandId);
+        const result = await change(
+          tx,
+          await this.getOwnedProject(tx, professor.id, id),
+          professor.id,
+        );
+        await hideDemandsOfDeletedPartners(tx, { id: demandId });
+        return result;
+      },
+    );
+    return toProjectResponse(changed);
   }
 
-  private alreadyTaken(
-    project: TakenProject,
-    professorId: number,
-  ): BusinessRuleException {
-    const isMine =
-      project.course.professorId === professorId ||
-      project.course.coTeachers.some((ct) => ct.professorId === professorId);
-    return new BusinessRuleException(
-      isMine
-        ? 'Você já levou esta demanda para uma disciplina.'
-        : 'Outro docente já levou esta demanda para uma disciplina.',
-    );
+  private assertLinked(project: ProjectDetail) {
+    if (!isLinked(project)) throw stageRefusal(project.stage);
   }
 
   private async getProfessor(userId: string) {
@@ -321,12 +380,13 @@ export class ProjectsService {
 
   /** Projeto de outra pessoa é tratado como inexistente. */
   private async getOwnedProject(
+    db: Prisma.TransactionClient,
     professorId: number,
     id: number,
   ): Promise<ProjectDetail> {
-    const project = await this.prisma.project.findFirst({
+    const project = await db.project.findFirst({
       where: { id, course: this.accessibleCourseWhere(professorId) },
-      include: projectInclude,
+      ...projectView,
     });
     if (!project) {
       throw new NotFoundException('Projeto não encontrado.');

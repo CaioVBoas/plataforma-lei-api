@@ -1,9 +1,17 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { EtapaProjeto, EtapaSubmissao, NivelCurso } from '@prisma/client';
+import {
+  EstagioProjeto,
+  EtapaProjeto,
+  EtapaSubmissao,
+  NivelCurso,
+} from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { Adoption, MilestoneStep } from './projects.steps';
+import { COUNTING_PROJECT } from './projects.rules';
 import { ProjectsService } from './projects.service';
 
 const ETAPAS = [
@@ -30,7 +38,7 @@ const baseDemand = {
   title: 'Painel das Feiras',
   level: NivelCurso.INTERMEDIARIO,
   stage: EtapaSubmissao.PUBLICADA,
-  projects: [],
+  partner: { accountDeletedAt: null as Date | null },
 };
 
 const baseCourse = {
@@ -43,10 +51,27 @@ const baseCourse = {
 };
 
 /** Projeto do docente com as etapas informadas já concluídas. */
-const projectWith = (done: EtapaProjeto[] = []) => ({
+const projectWith = (
+  done: EtapaProjeto[] = [],
+  stage: EstagioProjeto = done.includes(EtapaProjeto.SIGAA)
+    ? EstagioProjeto.REGISTRADA
+    : EstagioProjeto.EM_NEGOCIACAO,
+) => ({
   id: 1,
+  stage,
+  message: null,
+  endedAt: null,
+  endedBy: null,
+  endReason: null,
   demandId: 10,
   course: baseCourse,
+  demand: {
+    id: 10,
+    title: 'Painel das Feiras',
+    partnerId: 5,
+    level: NivelCurso.INTERMEDIARIO,
+    partner: { accountDeletedAt: null as Date | null },
+  },
   milestones: ETAPAS.map((step, i) => ({
     id: i + 1,
     step,
@@ -62,23 +87,32 @@ const projectWith = (done: EtapaProjeto[] = []) => ({
   outcomeAdoption: null,
 });
 
+/** Organização sem limite definido, com `taken` turmas na demanda 10. */
+const load = (taken: number) => ({
+  classLimit: null,
+  accountDeletedAt: null,
+  demands: [{ id: 10, _count: { projects: taken } }],
+});
+
+const notices = fakeNotices();
+
 describe('ProjectsService', () => {
   let service: ProjectsService;
 
   const prisma = {
     professor: { findUnique: jest.fn() },
-    demand: { findUnique: jest.fn() },
+    demand: { findUnique: jest.fn(), updateMany: jest.fn() },
+    triageAnswer: { deleteMany: jest.fn() },
+    partner: { findMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     course: { findFirst: jest.fn() },
     academicCalendar: { findUnique: jest.fn() },
     project: {
-      count: jest.fn(),
       create: jest.fn(),
       findFirst: jest.fn(),
-      findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       findMany: jest.fn(),
       update: jest.fn(),
-      deleteMany: jest.fn(),
     },
     projectMilestone: { update: jest.fn() },
     proposalSection: { update: jest.fn() },
@@ -93,81 +127,53 @@ describe('ProjectsService', () => {
         ? (arg as (tx: typeof prisma) => unknown)(prisma)
         : Promise.all(arg as unknown[]),
     );
-    prisma.professor.findUnique.mockResolvedValue({ id: 7 });
+    prisma.professor.findUnique.mockResolvedValue({ id: 7, userId: 1 });
+    prisma.$queryRaw.mockResolvedValue([{ email: 'paola@ufpe.br' }]);
 
     const module = await Test.createTestingModule({
       providers: [
         ProjectsService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
     service = module.get(ProjectsService);
   });
 
-  describe('adopt', () => {
+  describe('propose', () => {
     const dto = { demandId: 10, courseId: 3, teams: 2 };
 
     beforeEach(() => {
       prisma.demand.findUnique.mockResolvedValue(baseDemand);
       prisma.course.findFirst.mockResolvedValue(baseCourse);
       prisma.academicCalendar.findUnique.mockResolvedValue(calendar);
-      prisma.project.create.mockImplementation(
-        ({ data }: { data: { milestones: unknown } }) => ({
-          ...projectWith(),
-          data,
+      prisma.project.findMany.mockResolvedValue([]);
+      prisma.partner.findMany.mockResolvedValue([load(0)]);
+      prisma.project.create.mockResolvedValue({
+        ...projectWith([], EstagioProjeto.ENVIADA),
+        milestones: [],
+      });
+    });
+
+    it('cria só a proposta: etapas, plano e datas nascem no aceite', async () => {
+      const result = await service.propose('1', {
+        ...dto,
+        message: '  Temos turma cheia.  ',
+      });
+
+      expect(prisma.project.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            demandId: 10,
+            courseId: 3,
+            title: 'Painel das Feiras',
+            message: 'Temos turma cheia.',
+            messageAuthorId: 7,
+            teams: 2,
+          },
         }),
       );
-    });
-
-    it('trava a linha da demanda dentro da transação', async () => {
-      const tx = {
-        ...prisma,
-        demand: { findUnique: jest.fn().mockResolvedValue(baseDemand) },
-        $queryRaw: jest.fn<Promise<unknown>, [TemplateStringsArray, number]>(),
-      };
-      prisma.$transaction.mockImplementation(
-        (run: (client: unknown) => unknown) => run(tx),
-      );
-
-      await service.adopt('1', dto);
-
-      const [[sql, demandId]] = tx.$queryRaw.mock.calls;
-      expect(sql.join('?')).toBe(
-        'SELECT id FROM demands WHERE id = ? FOR UPDATE',
-      );
-      expect(demandId).toBe(10);
-      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.demand.findUnique.mock.invocationCallOrder[0],
-      );
-      expect(prisma.$queryRaw).not.toHaveBeenCalled();
-      expect(prisma.demand.findUnique).not.toHaveBeenCalled();
-    });
-
-    it('cria o projeto com 6 etapas, plano e carga horária', async () => {
-      await service.adopt('1', dto);
-
-      type CreateArgs = {
-        data: {
-          title: string;
-          milestones: { create: { step: EtapaProjeto; dueAt: Date }[] };
-          proposalSections: { create: unknown[] };
-          workloads: { create: unknown[] };
-        };
-      };
-      const [[{ data }]] = prisma.project.create.mock.calls as [[CreateArgs]];
-
-      expect(data.title).toBe('Painel das Feiras');
-      expect(data.milestones.create.map((m) => m.step)).toEqual(ETAPAS);
-      expect(data.milestones.create[2].dueAt).toBe(calendar.linkDeadline);
-      expect(data.milestones.create[3].dueAt).toBe(calendar.midtermAt);
-      expect(data.proposalSections.create.length).toBeGreaterThan(0);
-      expect(data.workloads.create.length).toBeGreaterThan(0);
-    });
-
-    it('leva a demanda publicada sem exigir nada além das regras da turma', async () => {
-      await service.adopt('1', dto);
-
-      expect(prisma.project.create).toHaveBeenCalledTimes(1);
+      expect(result.stage).toBe('sent');
       expect(prisma.demandWatcher.deleteMany).toHaveBeenCalledWith({
         where: { demandId: 10, professorId: 7 },
       });
@@ -178,79 +184,79 @@ describe('ProjectsService', () => {
         ...baseDemand,
         stage: EtapaSubmissao.RASCUNHO,
       });
-      await expect(service.adopt('1', dto)).rejects.toBeInstanceOf(
+      await expect(service.propose('1', dto)).rejects.toBeInstanceOf(
         NotFoundException,
       );
       expect(prisma.project.create).not.toHaveBeenCalled();
     });
 
-    it('trava a demanda antes de conferir se está disponível', async () => {
-      await service.adopt('1', dto);
+    it('trava conta, turma e organização, nesta ordem, antes de decidir', async () => {
+      await service.propose('1', dto);
 
-      expect(prisma.$queryRaw.mock.calls[0][1]).toBe(10);
-      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        prisma.demand.findUnique.mock.invocationCallOrder[0],
+      const locked = prisma.$queryRaw.mock.calls.map(
+        ([sql]) => /FROM "(\w+)"/.exec(sql.join('?'))?.[1],
       );
+      expect(locked).toEqual(['users', 'courses', 'partners']);
+      expect(prisma.$queryRaw.mock.calls[2][1]).toBe(10);
+      for (const read of [prisma.project.findMany, prisma.partner.findMany]) {
+        expect(prisma.$queryRaw.mock.invocationCallOrder[2]).toBeLessThan(
+          read.mock.invocationCallOrder[0],
+        );
+      }
     });
 
-    it('leva de novo a demanda cujos projetos já encerraram', async () => {
+    it('rejeita demanda de organização que excluiu a conta', async () => {
       prisma.demand.findUnique.mockResolvedValue({
         ...baseDemand,
-        projects: [
-          projectWith([EtapaProjeto.ENCERRAMENTO]),
-          projectWith([EtapaProjeto.ENCERRAMENTO]),
-        ],
+        partner: { accountDeletedAt: new Date() },
       });
 
-      await service.adopt('1', dto);
+      await expect(service.propose('1', dto)).rejects.toThrow(/saiu/);
+      expect(prisma.project.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['recusada', projectWith([], EstagioProjeto.RECUSADA), /já recusou/],
+      [
+        'com proposta enviada',
+        projectWith([], EstagioProjeto.ENVIADA),
+        /esperando resposta/,
+      ],
+      ['em negociação', projectWith(), /já está nesta demanda/],
+    ])('rejeita turma %s nesta demanda', async (_, previous, message) => {
+      prisma.project.findMany.mockResolvedValue([previous]);
+
+      await expect(service.propose('1', dto)).rejects.toThrow(message);
+      expect(prisma.project.findMany.mock.calls[0]).toEqual([
+        expect.objectContaining({ where: { demandId: 10, courseId: 3 } }),
+      ]);
+      expect(prisma.project.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['desistiu', projectWith([], EstagioProjeto.DESISTIDA)],
+      ['já encerrou', projectWith(ETAPAS, EstagioProjeto.REGISTRADA)],
+    ])('aceita de novo a turma que %s', async (_, previous) => {
+      prisma.project.findMany.mockResolvedValue([previous]);
+
+      await service.propose('1', dto);
 
       expect(prisma.project.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejeita demanda de organização sem lugar', async () => {
+      prisma.partner.findMany.mockResolvedValue([load(1)]);
+
+      await expect(service.propose('1', dto)).rejects.toThrow(
+        /todas as turmas/,
+      );
     });
 
     it('não disfarça outras falhas de escrita', async () => {
       const failure = new Error('conexão perdida');
       prisma.project.create.mockRejectedValue(failure);
 
-      await expect(service.adopt('1', dto)).rejects.toBe(failure);
-    });
-
-    it.each([
-      ['responsável pela disciplina', 7, [], 'Você'],
-      ['co-docente da disciplina', 99, [7], 'Você'],
-      ['de fora da disciplina', 99, [], 'Outro docente'],
-    ])(
-      'rejeita demanda já levada, para docente %s',
-      async (_, professorId, coTeacherIds: number[], subject) => {
-        prisma.demand.findUnique.mockResolvedValue({
-          ...baseDemand,
-          projects: [
-            projectWith([EtapaProjeto.ENCERRAMENTO]),
-            {
-              ...projectWith(),
-              course: {
-                professorId,
-                coTeachers: coTeacherIds.map((id) => ({ professorId: id })),
-              },
-            },
-          ],
-        });
-
-        await expect(service.adopt('1', dto)).rejects.toThrow(
-          new BusinessRuleException(
-            `${subject} já levou esta demanda para uma disciplina.`,
-          ),
-        );
-        expect(prisma.project.create).not.toHaveBeenCalled();
-      },
-    );
-
-    it('não limita quantos projetos a turma tem', async () => {
-      await service.adopt('1', dto);
-      prisma.demand.findUnique.mockResolvedValue({ ...baseDemand, id: 11 });
-      await service.adopt('1', { ...dto, demandId: 11 });
-
-      expect(prisma.project.create).toHaveBeenCalledTimes(2);
-      expect(prisma.project.count).not.toHaveBeenCalled();
+      await expect(service.propose('1', dto)).rejects.toBe(failure);
     });
 
     it('rejeita demanda acima do nível do curso', async () => {
@@ -258,34 +264,81 @@ describe('ProjectsService', () => {
         ...baseDemand,
         level: NivelCurso.AVANCADO,
       });
-      await expect(service.adopt('1', dto)).rejects.toThrow(/nível/);
+      await expect(service.propose('1', dto)).rejects.toThrow(/nível/);
     });
 
-    it('rejeita adoção após o prazo semestral', async () => {
+    it('rejeita proposta após o prazo semestral', async () => {
       prisma.academicCalendar.findUnique.mockResolvedValue({
         ...calendar,
-        linkDeadline: future(-1),
+        linkDeadline: future(-2),
       });
-      await expect(service.adopt('1', dto)).rejects.toThrow(/prazo/);
+      await expect(service.propose('1', dto)).rejects.toThrow(/prazo/);
     });
 
     it('rejeita mais equipes do que a turma comporta', async () => {
       await expect(
-        service.adopt('1', { ...dto, teams: 8 }),
+        service.propose('1', { ...dto, teams: 8 }),
       ).rejects.toBeInstanceOf(BusinessRuleException);
     });
 
     it('trata disciplina de outro docente como inexistente', async () => {
       prisma.course.findFirst.mockResolvedValue(null);
-      await expect(service.adopt('1', dto)).rejects.toBeInstanceOf(
+      await expect(service.propose('1', dto)).rejects.toBeInstanceOf(
         NotFoundException,
       );
     });
   });
 
+  it.each([
+    ['ENVIADA', /espera a resposta/],
+    ['RECUSADA', /recusada/],
+    ['DESISTIDA', /desistência/],
+  ] as const)(
+    'não mexe em plano nem etapa de proposta %s',
+    async (stage, message) => {
+      prisma.project.findFirst.mockResolvedValue(projectWith([], stage));
+
+      await expect(
+        service.updatePlan('1', 1, { sections: [{ order: 1, text: 'x' }] }),
+      ).rejects.toThrow(message);
+      await expect(
+        service.completeMilestone('1', 1, MilestoneStep.PLAN, {}),
+      ).rejects.toThrow(message);
+      expect(prisma.project.update).not.toHaveBeenCalled();
+      expect(prisma.proposalSection.update).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('updateTeams', () => {
+    beforeEach(() => {
+      prisma.project.update.mockResolvedValue(projectWith());
+    });
+
+    it.each(['ENVIADA', 'EM_NEGOCIACAO', 'REGISTRADA'] as const)(
+      'ajusta as equipes em %s',
+      async (stage) => {
+        prisma.project.findFirst.mockResolvedValue(projectWith([], stage));
+        await service.updateTeams('1', 1, { teams: 3 });
+        expect(prisma.project.update).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(['RECUSADA', 'DESISTIDA'] as const)(
+      'não ajusta as equipes em %s',
+      async (stage) => {
+        prisma.project.findFirst.mockResolvedValue(projectWith([], stage));
+        await expect(
+          service.updateTeams('1', 1, { teams: 3 }),
+        ).rejects.toBeInstanceOf(BusinessRuleException);
+        expect(prisma.project.update).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe('updatePlan', () => {
     it('edita o texto das seções', async () => {
       prisma.project.findFirst.mockResolvedValue(projectWith());
+      prisma.project.findUniqueOrThrow.mockResolvedValue(projectWith());
       await service.updatePlan('1', 1, {
         sections: [{ order: 2, text: 'Nova justificativa' }],
       });
@@ -342,7 +395,7 @@ describe('ProjectsService', () => {
       });
     });
 
-    it('exige o código do SIGAA e o grava no projeto', async () => {
+    it('exige o código do SIGAA e registra o projeto', async () => {
       prisma.project.findFirst.mockResolvedValue(
         projectWith([EtapaProjeto.PLANO, EtapaProjeto.KICKOFF]),
       );
@@ -354,7 +407,9 @@ describe('ProjectsService', () => {
         sigaaCode: 'PJ-123',
       });
       expect(prisma.project.update).toHaveBeenCalledWith(
-        expect.objectContaining({ data: { sigaaCode: 'PJ-123' } }),
+        expect.objectContaining({
+          data: { sigaaCode: 'PJ-123', stage: 'REGISTRADA' },
+        }),
       );
     });
 
@@ -387,37 +442,85 @@ describe('ProjectsService', () => {
   });
 
   describe('withdraw', () => {
-    it('remove o projeto, o que devolve a demanda ao cardápio', async () => {
+    it.each(['ENVIADA', 'EM_NEGOCIACAO'] as const)(
+      'guarda a desistência a partir de %s',
+      async (stage) => {
+        prisma.project.findFirst.mockResolvedValue(projectWith([], stage));
+        prisma.project.update.mockResolvedValue(projectWith([], 'DESISTIDA'));
+
+        await service.withdraw('1', 1, '  A turma fechou. ');
+
+        expect(prisma.project.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { id: 1 },
+            data: {
+              stage: 'DESISTIDA',
+              endedAt: expect.any(Date) as Date,
+              endedBy: 'DOCENTE',
+              endReason: 'A turma fechou.',
+              endReasonAuthor: { connect: { id: 7 } },
+            },
+          }),
+        );
+      },
+    );
+
+    it.each(['REGISTRADA', 'RECUSADA', 'DESISTIDA'] as const)(
+      'rejeita a desistência a partir de %s',
+      async (stage) => {
+        prisma.project.findFirst.mockResolvedValue(projectWith([], stage));
+        await expect(service.withdraw('1', 1)).rejects.toBeInstanceOf(
+          BusinessRuleException,
+        );
+        expect(prisma.project.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('não devolve ao cardápio a demanda de quem excluiu a conta', async () => {
       prisma.project.findFirst.mockResolvedValue(projectWith());
-      prisma.project.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.project.update.mockResolvedValue(projectWith([], 'DESISTIDA'));
+
       await service.withdraw('1', 1);
-      expect(prisma.project.deleteMany).toHaveBeenCalledWith({
-        where: { id: 1 },
+
+      expect(prisma.demand.updateMany).toHaveBeenCalledWith({
+        where: {
+          AND: [
+            { id: 10 },
+            {
+              stage: { not: 'RASCUNHO' },
+              partner: { accountDeletedAt: { not: null } },
+              projects: { none: COUNTING_PROJECT },
+            },
+          ],
+        },
+        data: { stage: 'RASCUNHO' },
       });
     });
 
-    it('responde 404 quando o projeto já foi apagado por outro pedido', async () => {
-      prisma.project.findFirst.mockResolvedValue(projectWith());
-      prisma.project.deleteMany.mockResolvedValue({ count: 0 });
-      await expect(service.withdraw('1', 1)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
-    });
+    it('decide pelo que relê depois da trava', async () => {
+      prisma.project.findFirst
+        .mockResolvedValueOnce(projectWith([], 'EM_NEGOCIACAO'))
+        .mockResolvedValueOnce(projectWith([], 'REGISTRADA'));
 
-    it('rejeita a desistência após o SIGAA', async () => {
-      prisma.project.findFirst.mockResolvedValue(
-        projectWith([
-          EtapaProjeto.PLANO,
-          EtapaProjeto.KICKOFF,
-          EtapaProjeto.SIGAA,
-        ]),
-      );
-      await expect(service.withdraw('1', 1)).rejects.toBeInstanceOf(
-        BusinessRuleException,
-      );
-      expect(prisma.project.deleteMany).not.toHaveBeenCalled();
+      await expect(service.withdraw('1', 1)).rejects.toThrow(/registrado/);
     });
   });
+
+  it.each(['ENVIADA', 'EM_NEGOCIACAO', 'DESISTIDA'] as const)(
+    'avisa que a organização saiu em %s, e só quando ela saiu',
+    async (stage) => {
+      const project = projectWith([], stage);
+      prisma.project.findFirst.mockResolvedValueOnce(project);
+      const active = await service.findOne('1', 1);
+      expect(active).not.toHaveProperty('organizationDeparted');
+      expect(active.demand).not.toHaveProperty('partner');
+
+      project.demand.partner.accountDeletedAt = new Date();
+      prisma.project.findFirst.mockResolvedValueOnce(project);
+      const departed = await service.findOne('1', 1);
+      expect(departed.organizationDeparted).toBe(true);
+    },
+  );
 
   describe('escopo do docente', () => {
     it('trata projeto de outro docente como inexistente', async () => {

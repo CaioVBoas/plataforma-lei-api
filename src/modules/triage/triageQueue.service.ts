@@ -6,6 +6,9 @@ import { AiJobQueue, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { Notices } from '../notices/notices.service';
+import { lockOrganization } from '../projects/projects.locks';
+import { eraseTriageRunTexts } from './triageErasure';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
@@ -22,6 +25,7 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
     prisma: PrismaService,
     private readonly triage: TriageService,
     private readonly ai: AiService,
+    private readonly notices: Notices,
     config: ConfigService,
     private readonly matchQueue: MatchQueue,
     quota: AiQuota,
@@ -82,6 +86,21 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
     );
   }
 
+  /**
+   * A conta pode ser excluída durante a análise, depois de apagados os textos:
+   * o que a chamada em andamento gravou sai aqui.
+   */
+  protected async settle({ demandId }: TriageJob): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      // Espera uma exclusão que ainda não confirmou
+      await lockOrganization(tx, demandId);
+      const departed = await tx.demand.count({
+        where: { id: demandId, partner: { accountDeletedAt: { not: null } } },
+      });
+      if (departed) await eraseTriageRunTexts(tx, { demandId });
+    });
+  }
+
   protected async handle(job: TriageJob): Promise<Failure | undefined> {
     const demand = await this.prisma.demand.findUnique({
       where: { id: job.demandId },
@@ -96,34 +115,60 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
       this.logger.warn(
         `Demanda ${demand.id} publicada sem triagem: AI_PROVIDER não configurado.`,
       );
-      await this.finish(job, (tx) => publishAsWritten(tx, demand.id));
+      await this.finish(job, (tx) =>
+        publishAsWritten(tx, this.notices, demand.id),
+      );
       return;
     }
 
-    const result = await this.triage.triage({
-      demandId: demand.id,
-      answers: {
-        today: demand.description,
-        affected: demand.affectedAudience,
-        wouldHelp: demand.expectedOutcome ?? '',
-        canOffer: demand.offers.join('\n'),
+    const result = await this.triage.triage(
+      {
+        demandId: demand.id,
+        answers: {
+          today: demand.description,
+          affected: demand.affectedAudience,
+          wouldHelp: demand.expectedOutcome ?? '',
+          canOffer: demand.offers.join('\n'),
+        },
+        clarifications: demand.triageAnswers.map(({ question, answer }) => ({
+          question,
+          answer,
+        })),
+        round: demand.triageAnswers.length,
       },
-      clarifications: demand.triageAnswers.map(({ question, answer }) => ({
-        question,
-        answer,
-      })),
-      round: demand.triageAnswers.length,
-    });
-    if (!result.ok) return result;
+      () => this.isStillWaiting(job),
+    );
+    if (!result.ok) {
+      if (result.reason !== 'CANCELADA') return result;
+      await this.prisma.triageJob.deleteMany({ where: { id: job.id } });
+      this.logger.log(
+        `Demanda ${demand.id}: análise interrompida, o envio saiu da análise.`,
+      );
+      return;
+    }
 
     const { triage } = result;
     await this.finish(job, async (tx) => {
-      await writeTriage(tx, demand.id, demand.triageAnswers, triage);
+      await writeTriage(
+        tx,
+        this.notices,
+        demand.id,
+        demand.triageAnswers,
+        triage,
+      );
       if (triage.decision === 'PUBLICAR') {
         await this.matchQueue.demandPublished(tx, demand.id);
       }
     });
     this.matchQueue.wake();
+  }
+
+  /** Cada envio tem o próprio job: retirado ou reenviado, este some. */
+  private async isStillWaiting(job: TriageJob): Promise<boolean> {
+    const waiting = await this.prisma.triageJob.count({
+      where: { id: job.id, demand: { stage: EtapaSubmissao.EM_TRIAGEM } },
+    });
+    return waiting > 0;
   }
 
   /** Só grava se a demanda ainda espera por este envio. */
@@ -132,7 +177,8 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
     write: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      // A mesma ordem do envio: primeiro a demanda, depois a fila
+      // A ordem de `projects.locks`: a organização antes da demanda e da fila
+      await lockOrganization(tx, job.demandId);
       const [demand] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
         SELECT stage FROM demands WHERE id = ${job.demandId} FOR UPDATE`;
       const { count } = await tx.triageJob.deleteMany({

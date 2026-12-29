@@ -33,6 +33,10 @@ class TestQueue extends AiJobQueue<AiJob, JobFailure> {
     return Promise.resolve();
   }
 
+  protected settle(): Promise<void> {
+    return Promise.resolve();
+  }
+
   protected handle(job: AiJob): Promise<JobFailure | undefined> {
     this.handled.push(job.id);
     return Promise.resolve(this.failure);

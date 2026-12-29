@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { recifeDay, recifeTime } from '../common/utils/recifeDay';
 import { PrismaService } from '../database/prisma.service';
 import { listFlagged, retryFlagged } from '../modules/triage/flaggedTriage';
 
@@ -18,7 +19,7 @@ async function main() {
           ? flagged
               .map(
                 ({ demandId, flaggedAt }) =>
-                  `Demanda ${demandId}, parada desde ${flaggedAt!.toISOString()}`,
+                  `Demanda ${demandId}, parada desde ${recifeDay(flaggedAt!)} às ${recifeTime(flaggedAt!)} (Recife)`,
               )
               .join('\n')
           : 'Nenhuma demanda parada na triagem.',
