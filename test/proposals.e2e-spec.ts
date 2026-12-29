@@ -643,6 +643,20 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       expect(same.body).toEqual(panel);
     });
 
+    it('registra no histórico que a organização mudou', async () => {
+      const { professor, organization, id } = await negotiating();
+
+      await send('patch', organizationPanel(id), organization, {
+        version: 1,
+        deliverables: 'Protótipo navegável',
+      });
+
+      const { history } = await panelOf(professor, id);
+      expect(history.map(({ side, field }) => ({ side, field }))).toEqual([
+        { side: 'organization', field: 'deliverables' },
+      ]);
+    });
+
     it('recusa texto que não cabe na coluna, sem erro interno', async () => {
       const { professor, organization, id } = await negotiating();
       // Um a mais que a coluna aceita, contando o seletor de variação.
