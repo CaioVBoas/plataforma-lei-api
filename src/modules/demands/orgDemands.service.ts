@@ -24,6 +24,7 @@ import {
   DemandQuestion,
 } from '@prisma/client';
 import { withActiveAccount } from '../../common/utils/activeAccount';
+import { isDeletedEmail } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
@@ -189,10 +190,31 @@ export type OrgDemandDetail =
 const ORG_PROJECTS = {
   include: {
     milestones: { orderBy: { id: 'asc' as const } },
-    course: { include: { professor: true } },
+    course: {
+      include: {
+        professor: { include: { user: { select: { email: true } } } },
+        coTeachers: {
+          include: { professor: true },
+          orderBy: { professorId: 'asc' as const },
+        },
+      },
+    },
   },
   orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
 } satisfies Prisma.Demand$projectsArgs;
+
+type ProposalCourse = Course & {
+  professor?: (Professor & { user?: { email: string } | null }) | null;
+  coTeachers?: { professor?: Professor | null }[];
+};
+
+/** Quem assina a proposta: se o responsável saiu, o co-docente que continua. */
+function presentingTeacherName(course?: ProposalCourse | null): string {
+  const owner = course?.professor;
+  const departed = owner?.user && isDeletedEmail(owner.user.email);
+  const colleague = course?.coTeachers?.[0]?.professor;
+  return (departed && colleague?.name) || owner?.name || '';
+}
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -1011,15 +1033,13 @@ export class OrgDemandsService {
   }
 
   private toOrgProposalSummary(
-    project: Project & {
-      course?: (Course & { professor?: Professor | null }) | null;
-    },
+    project: Project & { course?: ProposalCourse | null },
     partnerLoad: PartnerLoad,
   ): OrgProposalSummary {
     return {
       id: String(project.id),
       demandId: String(project.demandId),
-      teacherName: project.course?.professor?.name ?? '',
+      teacherName: presentingTeacherName(project.course),
       disciplineName: project.course?.name ?? '',
       semester: project.course?.semester ?? '',
       teams: project.teams,

@@ -1266,6 +1266,24 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
   });
 
+  it('mostra à organização o co-docente quando o responsável pela proposta sai', async () => {
+    const org = await createOrganization();
+    const owner = await createProfessor();
+    const coTeacher = await createProfessor('Bento Lumiar');
+    const courseId = await createCourse(owner.id, [coTeacher.id]);
+    const demandId = await createDemand(org.id, {
+      stage: EtapaSubmissao.PUBLICADA,
+    });
+    expect((await propose(owner, demandId, courseId)).status).toBe(201);
+
+    expect((await deleteProfessor(owner)).status).toBe(204);
+
+    const detail = await send('get', `/org-portal/demands/${demandId}`, org);
+    expect(detail.body).toMatchObject({
+      proposals: [{ teacherName: 'Bento Lumiar' }],
+    });
+  });
+
   describe('painel da proposta quando alguém sai', () => {
     const teacherPanel = (id: number) => `/projects/${id}/panel`;
     const organizationPanel = (id: number) =>
