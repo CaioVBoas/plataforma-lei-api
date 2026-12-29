@@ -1999,6 +1999,21 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       }, 30_000);
     });
 
+    it('match de que a fila desiste libera a vaga para a próxima demanda', async () => {
+      const { ids, courseId } = await fourDemands();
+      ai.before = (step, raw) => {
+        ai.garbled = step === 'match' && raw.includes(`${MARK} 4"`);
+      };
+      await patchCourse(courseId, { name: 'Outro nome' });
+
+      for (let hour = 0; hour < 3; hour++) {
+        await queue.runPending(at(hour * 60 * MINUTE));
+      }
+
+      expect(await jobsOfTeacher()).toEqual([]);
+      expect(await invited()).toEqual(ids.slice(0, 3));
+    }, 30_000);
+
     describe('e-mail da indicação', () => {
       const SUBJECT = 'Uma demanda combina com a sua turma';
 

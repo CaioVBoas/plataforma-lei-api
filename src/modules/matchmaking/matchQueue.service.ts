@@ -295,7 +295,12 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 
   protected async giveUp(job: MatchJob): Promise<void> {
-    await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await lockMatchRequests(tx);
+      await tx.matchJob.deleteMany({ where: { id: job.id } });
+      // O pedido segurava uma vaga de indicação
+      await this.refill(tx, [job.professorId]);
+    });
     this.logger.error(
       `${this.subject(job)}: desisti depois de respostas sem uso. Vale a contagem de competências.`,
     );
