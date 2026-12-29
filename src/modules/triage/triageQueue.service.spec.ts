@@ -37,7 +37,10 @@ function demandFixture() {
   };
 }
 
-function build() {
+function build({
+  isAvailable = true,
+  config = new ConfigService(),
+}: { isAvailable?: boolean; config?: ConfigService } = {}) {
   const prisma = {
     $queryRaw: jest.fn(),
     $transaction: jest.fn((write: (tx: unknown) => unknown): unknown =>
@@ -53,9 +56,9 @@ function build() {
   const queue = new TriageQueue(
     prisma as unknown as PrismaService,
     triage as unknown as TriageService,
-    { isAvailable: true } as unknown as AiService,
+    { isAvailable } as unknown as AiService,
     {} as Notices,
-    new ConfigService(),
+    config,
   );
   return { queue, prisma, triage };
 }
@@ -125,5 +128,63 @@ describe('TriageQueue (timers e falhas)', () => {
         nextAttemptAt: new Date(START.getTime() + FIRST_WAIT),
       },
     });
+  });
+  describe('sem AI_PROVIDER (APP_ENV)', () => {
+    const saved = process.env.APP_ENV;
+    beforeEach(() => {
+      delete process.env.APP_ENV;
+    });
+    afterEach(() => {
+      if (saved === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = saved;
+    });
+
+    it.each([
+      ['ausente', undefined],
+      ['vazio', ''],
+      ['production', 'production'],
+      ['staging', 'staging'],
+      ['Development', 'Development'],
+    ])(
+      'com APP_ENV %s, espera em análise e não toca na fila',
+      async (_label, env) => {
+        const { queue, prisma } = build({
+          isAvailable: false,
+          config: new ConfigService(env === undefined ? {} : { APP_ENV: env }),
+        });
+
+        await queue.runPending();
+        await queue.runPending();
+
+        const error = jest.spyOn(Logger.prototype, 'error');
+        expect(prisma.$queryRaw).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining('AI_PROVIDER'),
+        );
+      },
+    );
+
+    it.each(['development', 'test'])(
+      'com APP_ENV %s, sai da análise sem triagem',
+      async (env) => {
+        const { queue, prisma } = build({
+          isAvailable: false,
+          config: new ConfigService({ APP_ENV: env }),
+        });
+        prisma.$queryRaw
+          .mockResolvedValueOnce([jobFixture()])
+          .mockResolvedValue([]);
+        prisma.demand.findUnique.mockResolvedValue(demandFixture());
+
+        await queue.runPending();
+
+        expect(prisma.$queryRaw).toHaveBeenCalled();
+        const error = jest.spyOn(Logger.prototype, 'error');
+        expect(error).not.toHaveBeenCalledWith(
+          expect.stringContaining('AI_PROVIDER'),
+        );
+      },
+    );
   });
 });

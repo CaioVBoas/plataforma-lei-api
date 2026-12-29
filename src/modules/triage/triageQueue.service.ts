@@ -28,6 +28,8 @@ export const MAX_INVALID_OUTPUTS = 3;
 const INVALID_OUTPUT_WAIT_MS = 10 * 60_000;
 
 const UNUSABLE_ANSWERS = ['SAIDA_INVALIDA', 'BLOQUEADO'];
+/** Só nestes ambientes, sem IA, a demanda sai sem triagem. Ausente ou outro valor espera. */
+const APP_ENVS_WITHOUT_AI = ['development', 'test'];
 
 type Failure = Extract<TriageResult, { ok: false }>;
 
@@ -35,7 +37,7 @@ type Failure = Extract<TriageResult, { ok: false }>;
 @Injectable()
 export class TriageQueue implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TriageQueue.name);
-  private readonly isProduction: boolean;
+  private readonly publishesWithoutAi: boolean;
   private timer?: NodeJS.Timeout;
   private running = false;
   private reportedMissingAi = false;
@@ -49,7 +51,9 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     private readonly notices: Notices,
     config: ConfigService,
   ) {
-    this.isProduction = config.get<string>('APP_ENV') === 'production';
+    const appEnv = config.get<string>('APP_ENV');
+    this.publishesWithoutAi =
+      appEnv !== undefined && APP_ENVS_WITHOUT_AI.includes(appEnv);
   }
 
   onModuleInit() {
@@ -90,15 +94,15 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Em produção, sem provedor, as demandas esperam em análise. A fila nem as
-   * toca: configurada a IA, a API reinicia e todas andam na hora.
+   * Sem provedor, as demandas esperam em análise, salvo em development e test.
+   * A fila nem as toca: configurada a IA, a API reinicia e todas andam na hora.
    */
   private isWaitingForAi(): boolean {
-    if (this.ai.isAvailable || !this.isProduction) return false;
+    if (this.ai.isAvailable || this.publishesWithoutAi) return false;
     if (!this.reportedMissingAi) {
       this.reportedMissingAi = true;
       this.logger.error(
-        'IA não configurada (AI_PROVIDER): nenhuma demanda enviada sai da análise até a API reiniciar com ela.',
+        'IA não configurada (AI_PROVIDER) e APP_ENV não é development nem test: nenhuma demanda enviada sai da análise até a API reiniciar com a IA.',
       );
     }
     return true;
@@ -177,7 +181,7 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (!this.ai.isAvailable && !this.isProduction) {
+    if (!this.ai.isAvailable && this.publishesWithoutAi) {
       this.logger.warn(
         `Demanda ${demand.id} publicada sem triagem: AI_PROVIDER não configurado.`,
       );
