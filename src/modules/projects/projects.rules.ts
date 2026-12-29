@@ -36,6 +36,13 @@ export const AVAILABLE_DEMAND = {
   projects: { none: OPEN_PROJECT },
 } satisfies Prisma.DemandWhereInput;
 
+/** As turmas do docente, como responsável ou co-docente. */
+export function taughtBy(professorId: number) {
+  return {
+    OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
+  } satisfies Prisma.CourseWhereInput;
+}
+
 interface ProjectAge {
   id: number;
   createdAt: Date;

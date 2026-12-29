@@ -50,6 +50,8 @@ export interface TriagedProject {
   scopeCut: string | null;
   /** Da mais para a menos adequada. */
   courses: IndicatedCourse[];
+  /** "O que acontece hoje" sem as pessoas encontradas, para o match. */
+  anonymousDescription: string;
 }
 
 export type PersonalDataKind =

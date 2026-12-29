@@ -1,60 +1,31 @@
-import {
-  Injectable,
-  Logger,
-  OnModuleDestroy,
-  OnModuleInit,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, Prisma, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { AiJobQueue, JobProgress } from '../ai/aiJobQueue';
 import { AiService } from '../ai/ai.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
 
-const TICK_MS = 15_000;
-/**
- * Enquanto um processo cuida de uma demanda, renova a reserva. Se ele morrer,
- * outro a pega quando a reserva vence.
- */
-const LEASE_MS = 2 * 60_000;
-const RENEW_MS = 30_000;
-const FIRST_WAIT_MS = 60_000;
-const MAX_WAIT_MS = 60 * 60_000;
-export const MAX_INVALID_OUTPUTS = 3;
-const INVALID_OUTPUT_WAIT_MS = 10 * 60_000;
-
-const UNUSABLE_ANSWERS = ['SAIDA_INVALIDA', 'BLOQUEADO'];
-
 type Failure = Extract<TriageResult, { ok: false }>;
 
-/** Tria em segundo plano, uma demanda por vez, o que está em `triage_jobs`. */
+/** Tria em segundo plano o que está em `triage_jobs`. */
 @Injectable()
-export class TriageQueue implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(TriageQueue.name);
+export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
   private readonly isProduction: boolean;
-  private timer?: NodeJS.Timeout;
-  private running = false;
   private reportedMissingAi = false;
-  /** A cota é da chave, não da demanda: esgotada, as outras também esperam. */
-  private quotaResetAt = 0;
 
   constructor(
-    private readonly prisma: PrismaService,
+    prisma: PrismaService,
     private readonly triage: TriageService,
     private readonly ai: AiService,
     config: ConfigService,
+    private readonly matchQueue: MatchQueue,
   ) {
+    super(prisma, Prisma.raw('triage_jobs'), Prisma.sql`"flaggedAt" IS NULL`);
     this.isProduction = config.get<string>('APP_ENV') === 'production';
-  }
-
-  onModuleInit() {
-    this.timer = setInterval(() => this.wake(), TICK_MS);
-    this.timer.unref();
-  }
-
-  onModuleDestroy() {
-    clearInterval(this.timer);
   }
 
   /** Na transação do envio, com a linha da demanda travada. */
@@ -63,33 +34,11 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     await tx.triageJob.create({ data: { demandId } });
   }
 
-  /** Depois da transação do envio, para não esperar o próximo passo. */
-  wake(): void {
-    void this.runPending();
-  }
-
-  /** `clock` existe para o teste andar no tempo. */
-  async runPending(clock = () => new Date()): Promise<void> {
-    if (this.running || this.isWaitingForAi()) return;
-    this.running = true;
-    try {
-      while (clock().getTime() >= this.quotaResetAt) {
-        const job = await this.claim(clock());
-        if (!job) return;
-        await this.process(job, clock);
-      }
-    } catch (error) {
-      this.logger.error(`Falha na fila da triagem: ${errorName(error)}`);
-    } finally {
-      this.running = false;
-    }
-  }
-
   /**
    * Em produção, sem provedor, as demandas esperam em análise. A fila nem as
    * toca: configurada a IA, a API reinicia e todas andam na hora.
    */
-  private isWaitingForAi(): boolean {
+  protected isPaused(): boolean {
     if (this.ai.isAvailable || !this.isProduction) return false;
     if (!this.reportedMissingAi) {
       this.reportedMissingAi = true;
@@ -100,54 +49,33 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
-  /** `SKIP LOCKED`: dois processos nunca reservam a mesma linha. */
-  private async claim(now: Date): Promise<TriageJob | undefined> {
-    const lease = new Date(now.getTime() + LEASE_MS);
-    const [job] = await this.prisma.$queryRaw<TriageJob[]>`
-      UPDATE triage_jobs SET "nextAttemptAt" = ${lease}
-      WHERE id = (
-        SELECT id FROM triage_jobs
-        WHERE "flaggedAt" IS NULL AND "nextAttemptAt" <= ${now}
-        ORDER BY "nextAttemptAt", id
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-      )
-      RETURNING *`;
-    return job;
+  protected subject(job: TriageJob): string {
+    return `Demanda ${job.demandId}`;
   }
 
-  private async process(job: TriageJob, clock: () => Date): Promise<void> {
-    const renewal = setInterval(() => void this.renew(job, clock()), RENEW_MS);
-    renewal.unref();
-    try {
-      const failure = await this.decide(job);
-      if (failure) await this.postpone(job, failure, clock());
-    } catch (error) {
-      // Só o tipo: a mensagem do Prisma pode citar o texto da demanda
-      this.logger.error(
-        `Demanda ${job.demandId}: a triagem parou no meio (${errorName(error)}).`,
-      );
-      await this.postpone(job, null, clock());
-    } finally {
-      clearInterval(renewal);
-    }
+  protected save(id: number, progress: JobProgress): Promise<unknown> {
+    return this.prisma.triageJob.updateMany({
+      where: { id },
+      data: progress,
+    });
   }
 
-  private async renew(job: TriageJob, now: Date): Promise<void> {
-    await this.prisma.triageJob
-      .updateMany({
-        where: { id: job.id },
-        data: { nextAttemptAt: new Date(now.getTime() + LEASE_MS) },
-      })
-      .catch((error: unknown) =>
-        this.logger.warn(
-          `Demanda ${job.demandId}: reserva não renovada (${errorName(error)}).`,
-        ),
-      );
+  protected async giveUp(
+    job: TriageJob,
+    progress: JobProgress,
+    failure: Failure,
+    now: Date,
+  ): Promise<void> {
+    await this.prisma.triageJob.updateMany({
+      where: { id: job.id },
+      data: { ...progress, flaggedAt: now },
+    });
+    this.logger.error(
+      `Demanda ${job.demandId} parada na triagem depois de ${progress.invalidOutputs} respostas sem uso (${failure.step} ${failure.reason}). Veja com triage:queue.`,
+    );
   }
 
-  /** Devolve a falha, se a demanda continuar esperando. */
-  private async decide(job: TriageJob): Promise<Failure | undefined> {
+  protected async handle(job: TriageJob): Promise<Failure | undefined> {
     const demand = await this.prisma.demand.findUnique({
       where: { id: job.demandId },
       include: { triageAnswers: { orderBy: { id: 'asc' } } },
@@ -181,9 +109,14 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     });
     if (!result.ok) return result;
 
-    await this.finish(job, (tx) =>
-      writeTriage(tx, demand.id, demand.triageAnswers, result.triage),
-    );
+    const { triage } = result;
+    await this.finish(job, async (tx) => {
+      await writeTriage(tx, demand.id, demand.triageAnswers, triage);
+      if (triage.decision === 'PUBLICAR') {
+        await this.matchQueue.demandPublished(tx, demand.id);
+      }
+    });
+    this.matchQueue.wake();
   }
 
   /** Só grava se a demanda ainda espera por este envio. */
@@ -207,55 +140,4 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
       }
     });
   }
-
-  /** `null` é um erro nosso, que também se tenta de novo sem limite. */
-  private async postpone(
-    job: TriageJob,
-    failure: Failure | null,
-    now: Date,
-  ): Promise<void> {
-    const after = (ms: number) => new Date(now.getTime() + ms);
-
-    if (failure && UNUSABLE_ANSWERS.includes(failure.reason)) {
-      const invalidOutputs = job.invalidOutputs + 1;
-      const isLast = invalidOutputs >= MAX_INVALID_OUTPUTS;
-      await this.update(job, {
-        failures: 0,
-        invalidOutputs,
-        nextAttemptAt: after(INVALID_OUTPUT_WAIT_MS * invalidOutputs),
-        ...(isLast && { flaggedAt: now }),
-      });
-      if (isLast) {
-        this.logger.error(
-          `Demanda ${job.demandId} parada na triagem depois de ${invalidOutputs} respostas sem uso (${failure.step} ${failure.reason}). Veja com triage:queue.`,
-        );
-      }
-      return;
-    }
-
-    const waitMs = Math.max(
-      Math.min(FIRST_WAIT_MS * 2 ** job.failures, MAX_WAIT_MS),
-      failure?.retryAfterMs ?? 0,
-    );
-    if (failure?.reason === 'LIMITE_ATINGIDO') {
-      this.quotaResetAt =
-        now.getTime() + (failure.retryAfterMs ?? FIRST_WAIT_MS);
-    }
-    await this.update(job, {
-      failures: job.failures + 1,
-      nextAttemptAt: after(waitMs),
-    });
-  }
-
-  /** `updateMany`: o envio pode ter sido retirado no meio. */
-  private async update(
-    job: TriageJob,
-    data: Prisma.TriageJobUpdateManyMutationInput,
-  ): Promise<void> {
-    await this.prisma.triageJob.updateMany({ where: { id: job.id }, data });
-  }
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
 }

@@ -51,6 +51,14 @@ export interface DemandInvitationDto {
   from: string;
   message: string;
   sentAt: string;
+  /** Criada pelo match forte, sem pessoa remetente. */
+  automatic?: boolean;
+}
+
+export interface DemandMatchDto {
+  disciplineId: string;
+  strength: 'strong' | 'good' | 'weak';
+  reason: string;
 }
 
 export interface ClarificationDto {
@@ -92,6 +100,8 @@ export interface DemandDto {
   /** Limites que a organização contou, como lugar, horário e equipamento. */
   limitations: string[];
   invitation?: DemandInvitationDto;
+  /** A turma do docente que melhor combina; ausente enquanto não há cálculo. */
+  match?: DemandMatchDto;
 }
 
 export interface DemandDetailDto {

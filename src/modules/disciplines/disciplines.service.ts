@@ -10,7 +10,8 @@ import {
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
 import { PrismaService } from '../../database/prisma.service';
-import { OPEN_PROJECT } from '../projects/projects.rules';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { OPEN_PROJECT, taughtBy } from '../projects/projects.rules';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 import { UpdateDisciplineDto } from './dto/updateDiscipline.dto';
@@ -40,14 +41,25 @@ type CourseRow = Prisma.CourseGetPayload<{ select: typeof COURSE_SELECT }>;
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
+/** O que o match lê da turma e este módulo muda. */
+const matchedFields = ({ name, expectedLevel, skills }: CourseRow) =>
+  JSON.stringify([
+    name,
+    expectedLevel,
+    skills.map(({ skill }) => skill.name).sort(),
+  ]);
+
 @Injectable()
 export class DisciplinesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly matchQueue: MatchQueue,
+  ) {}
 
   async list(userId: string): Promise<DisciplineDto[]> {
     const professorId = await this.professorIdOf(userId);
     const courses = await this.prisma.course.findMany({
-      where: this.accessibleBy(professorId),
+      where: taughtBy(professorId),
       select: COURSE_SELECT,
       orderBy: [{ semester: 'desc' }, { name: 'asc' }],
     });
@@ -81,7 +93,7 @@ export class DisciplinesService {
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const skillIds = await this.upsertSkills(tx, skillNames);
-        return tx.course.create({
+        const course = await tx.course.create({
           data: {
             professorId,
             name: dto.name,
@@ -94,7 +106,10 @@ export class DisciplinesService {
           },
           select: COURSE_SELECT,
         });
+        await this.matchQueue.courseChanged(tx, course.id);
+        return course;
       });
+      this.matchQueue.wake();
       return this.toDto(created);
     } catch (error) {
       this.rethrowDuplicateCode(error);
@@ -120,6 +135,12 @@ export class DisciplinesService {
 
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
+        // Trava antes de comparar: o match grava com a mesma linha travada
+        await tx.$queryRaw`SELECT id FROM courses WHERE id = ${id} FOR NO KEY UPDATE`;
+        const before = await tx.course.findUniqueOrThrow({
+          where: { id },
+          select: COURSE_SELECT,
+        });
         if (skillNames) {
           const skillIds = await this.upsertSkills(tx, skillNames);
           await tx.courseSkill.deleteMany({ where: { courseId: id } });
@@ -127,7 +148,7 @@ export class DisciplinesService {
             data: skillIds.map((skillId) => ({ courseId: id, skillId })),
           });
         }
-        return tx.course.update({
+        const course = await tx.course.update({
           where: { id },
           data: {
             name: dto.name,
@@ -138,7 +159,12 @@ export class DisciplinesService {
           },
           select: COURSE_SELECT,
         });
+        if (matchedFields(course) !== matchedFields(before)) {
+          await this.matchQueue.courseChanged(tx, id);
+        }
+        return course;
       });
+      this.matchQueue.wake();
       return this.toDto(updated);
     } catch (error) {
       this.rethrowDuplicateCode(error);
@@ -268,19 +294,13 @@ export class DisciplinesService {
     return professor.id;
   }
 
-  private accessibleBy(professorId: number): Prisma.CourseWhereInput {
-    return {
-      OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
-    };
-  }
-
   // 404 e não 403: não revela a existência de disciplinas de terceiros.
   private async findAccessible(
     id: number,
     professorId: number,
   ): Promise<CourseRow> {
     const course = await this.prisma.course.findFirst({
-      where: { id, ...this.accessibleBy(professorId) },
+      where: { id, ...taughtBy(professorId) },
       select: COURSE_SELECT,
     });
     if (!course) {

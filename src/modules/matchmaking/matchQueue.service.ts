@@ -1,0 +1,252 @@
+import { Injectable } from '@nestjs/common';
+import { EtapaSubmissao, MatchJob, Prisma } from '@prisma/client';
+import { PrismaService } from '../../database/prisma.service';
+import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
+import { AiService } from '../ai/ai.service';
+import { replaceLiteral } from '../triage/literalText';
+import { inviteStrongMatches } from './automaticInvitations';
+import { MatchService } from './match.service';
+import { MATCH_PROMPT_VERSION } from './match.prompt';
+import { CourseMatch, MatchCourse, MatchDemand } from './match.types';
+import {
+  CURRENT_COURSE,
+  currentCoursesOf,
+  MATCHABLE_DEMAND,
+  MOST_RECENT_FIRST,
+} from './matchScope';
+import { STORED_STRENGTH } from './matchStrength';
+
+const HIDDEN_NAME = '[organização]';
+/** Chave da trava que põe em ordem os pedidos de match. */
+const REQUEST_LOCK = 89;
+
+const DEMAND_TO_MATCH = {
+  skills: { include: { skill: true } },
+  partner: { select: { name: true, focalName: true } },
+} satisfies Prisma.DemandInclude;
+
+type DemandToMatch = Prisma.DemandGetPayload<{
+  include: typeof DEMAND_TO_MATCH;
+}>;
+
+interface Pair {
+  demandId: number;
+  professorId: number;
+}
+
+/** Calcula em segundo plano o que está em `match_jobs`: demanda por docente. */
+@Injectable()
+export class MatchQueue extends AiJobQueue<MatchJob> {
+  constructor(
+    prisma: PrismaService,
+    private readonly matchService: MatchService,
+    private readonly ai: AiService,
+  ) {
+    super(prisma, Prisma.raw('match_jobs'));
+  }
+
+  /** Na transação que publica a demanda. */
+  async demandPublished(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+  ): Promise<void> {
+    await tx.demandMatch.deleteMany({ where: { demandId } });
+    if (!this.ai.isAvailable) return;
+    await lockRequests(tx);
+    const professors = await tx.professor.findMany({
+      where: {
+        OR: [
+          { courses: { some: CURRENT_COURSE } },
+          { coTaughtCourses: { some: { course: CURRENT_COURSE } } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    await request(
+      tx,
+      professors.map(({ id }) => ({ demandId, professorId: id })),
+    );
+  }
+
+  /** Na transação que cria a turma ou muda o que o match lê dela. */
+  async courseChanged(
+    tx: Prisma.TransactionClient,
+    courseId: number,
+  ): Promise<void> {
+    await tx.demandMatch.deleteMany({ where: { courseId } });
+    if (!this.ai.isAvailable) return;
+    await lockRequests(tx);
+    const course = await tx.course.findFirst({
+      where: { id: courseId, ...CURRENT_COURSE },
+      select: {
+        professorId: true,
+        coTeachers: { select: { professorId: true } },
+      },
+    });
+    if (!course) return;
+    const professorIds = [course, ...course.coTeachers].map(
+      ({ professorId }) => professorId,
+    );
+    // A ordem da fila: as indicações saem das demandas mais recentes
+    const demands = await tx.demand.findMany({
+      where: MATCHABLE_DEMAND,
+      orderBy: MOST_RECENT_FIRST,
+      select: { id: true },
+    });
+    await request(
+      tx,
+      demands.flatMap(({ id }) =>
+        professorIds.map((professorId) => ({ demandId: id, professorId })),
+      ),
+    );
+  }
+
+  protected isPaused(): boolean {
+    return !this.ai.isAvailable;
+  }
+
+  protected subject(job: MatchJob): string {
+    return `Match da demanda ${job.demandId} com o docente ${job.professorId}`;
+  }
+
+  protected save(id: number, progress: JobProgress): Promise<unknown> {
+    return this.prisma.matchJob.updateMany({ where: { id }, data: progress });
+  }
+
+  protected async giveUp(job: MatchJob): Promise<void> {
+    await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
+    this.logger.error(
+      `${this.subject(job)}: desisti depois de respostas sem uso. Vale a contagem de competências.`,
+    );
+  }
+
+  protected async handle(job: MatchJob): Promise<JobFailure | undefined> {
+    const demand = await this.prisma.demand.findFirst({
+      where: { id: job.demandId, stage: EtapaSubmissao.PUBLICADA },
+      include: DEMAND_TO_MATCH,
+    });
+    const courses = await currentCourses(this.prisma, job.professorId);
+    if (!demand || !courses.length) {
+      await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
+      return;
+    }
+
+    const { matches, failure } = await this.matchService.match(
+      toMatchDemand(demand),
+      courses,
+    );
+    if (failure) return failure;
+    await this.write(job, courses, matches);
+  }
+
+  /**
+   * Grava só o que ainda vale: o pedido não foi trocado, a demanda segue
+   * publicada e a turma está como foi enviada.
+   */
+  private async write(
+    job: MatchJob,
+    sent: MatchCourse[],
+    matches: CourseMatch[],
+  ): Promise<void> {
+    const { demandId, professorId } = job;
+    await this.prisma.$transaction(async (tx) => {
+      // Ordem das travas: docente, turmas, demanda
+      await tx.$queryRaw`SELECT id FROM professors WHERE id = ${professorId} FOR NO KEY UPDATE`;
+      await tx.$queryRaw`SELECT id FROM courses WHERE id IN (${Prisma.join(sent.map(({ id }) => id))}) ORDER BY id FOR NO KEY UPDATE`;
+      const [demand] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
+        SELECT stage FROM demands WHERE id = ${demandId} FOR SHARE`;
+      const { count } = await tx.matchJob.deleteMany({
+        where: { id: job.id },
+      });
+      if (!count || demand?.stage !== EtapaSubmissao.PUBLICADA) {
+        this.logger.log(`${this.subject(job)}: resultado velho descartado.`);
+        return;
+      }
+
+      const now = await currentCourses(tx, professorId);
+      const unchanged = new Set(now.map((course) => JSON.stringify(course)));
+      for (const course of sent) {
+        if (!unchanged.has(JSON.stringify(course))) continue;
+        await tx.demandMatch.deleteMany({
+          where: { demandId, courseId: course.id },
+        });
+        const match = matches.find(({ courseId }) => courseId === course.id);
+        if (!match) continue;
+        await tx.demandMatch.create({
+          data: {
+            demandId,
+            courseId: course.id,
+            strength: STORED_STRENGTH[match.strength],
+            reason: match.reason,
+            promptVersion: MATCH_PROMPT_VERSION,
+          },
+        });
+      }
+      await inviteStrongMatches(tx, professorId);
+    });
+  }
+}
+
+/** Sem a trava, publicar e criar turma ao mesmo tempo perderia o par. */
+async function lockRequests(tx: Prisma.TransactionClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${REQUEST_LOCK})`;
+}
+
+/** Um pedido que já existe troca de id e recomeça a contagem de falhas. */
+async function request(
+  tx: Prisma.TransactionClient,
+  pairs: Pair[],
+): Promise<void> {
+  if (!pairs.length) return;
+  const now = new Date();
+  const rows = pairs.map(
+    ({ demandId, professorId }) =>
+      Prisma.sql`(${demandId}, ${professorId}, ${now})`,
+  );
+  await tx.$executeRaw`
+    INSERT INTO match_jobs ("demandId", "professorId", "nextAttemptAt")
+    VALUES ${Prisma.join(rows)}
+    ON CONFLICT ("demandId", "professorId") DO UPDATE
+    SET id = excluded.id, failures = 0, "invalidOutputs" = 0,
+        "nextAttemptAt" = excluded."nextAttemptAt"`;
+}
+
+async function currentCourses(
+  prisma: Prisma.TransactionClient,
+  professorId: number,
+): Promise<MatchCourse[]> {
+  const courses = await prisma.course.findMany({
+    where: currentCoursesOf(professorId),
+    include: { skills: { include: { skill: true } } },
+    orderBy: { id: 'asc' },
+  });
+  return courses.map((course) => ({
+    id: course.id,
+    name: course.name,
+    description: course.syllabus,
+    skills: course.skills.map(({ skill }) => skill.name).sort(),
+    level: course.expectedLevel,
+  }));
+}
+
+/**
+ * O que vai à IA. `description` da demanda fica de fora: guarda o texto como a
+ * organização escreveu, com as pessoas. O nome dela e o do ponto focal saem.
+ */
+function toMatchDemand(demand: DemandToMatch): MatchDemand {
+  const names = [demand.partner.name, demand.partner.focalName ?? ''];
+  const hide = (text: string) =>
+    names.reduce(
+      (hidden, name) => replaceLiteral(hidden, name, HIDDEN_NAME),
+      text,
+    );
+  return {
+    id: demand.id,
+    title: hide(demand.title),
+    problem: hide(demand.problem),
+    description: hide(demand.anonymousDescription ?? ''),
+    skills: demand.skills.map(({ skill }) => skill.name),
+    level: demand.level,
+  };
+}

@@ -153,6 +153,7 @@ export class TriageService {
         canAsk,
         organizationText,
         clarifications: anonymous.clarifications,
+        anonymousDescription: anonymous.answers.today,
         canAskScope:
           canAsk &&
           !request.clarifications.some(
@@ -192,6 +193,7 @@ function toTriage(
     canAskScope: boolean;
     organizationText: string;
     clarifications: TriageClarification[];
+    anonymousDescription: string;
     personalData: PersonalDataKind[];
     promptVersion: string;
     runIds: number[];
@@ -252,6 +254,7 @@ function toTriage(
       scopeCut:
         output.scopeFit === 'APERTADO_EXIGE_RECORTE' ? output.scopeCut : null,
       courses: checked.courses,
+      anonymousDescription: run.anonymousDescription,
     },
   };
 }

@@ -95,6 +95,7 @@ async function publish(
       level: project.level,
       scopeFit: project.scopeFit,
       scopeNote: project.scopeCut,
+      anonymousDescription: project.anonymousDescription,
       constraints: sensitive ? [SENSITIVE_DATA] : [],
       limitations: constraints,
       risks,

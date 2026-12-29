@@ -9,6 +9,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { NivelCurso, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { DisciplinesService } from './disciplines.service';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 
@@ -18,8 +19,9 @@ describe('DisciplinesService', () => {
   const fn = () => jest.fn<Promise<any>, [any]>();
 
   const tx = {
+    $queryRaw: fn(),
     skill: { upsert: fn() },
-    course: { create: fn(), update: fn() },
+    course: { create: fn(), update: fn(), findUniqueOrThrow: fn() },
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
   const prisma = {
@@ -30,6 +32,8 @@ describe('DisciplinesService', () => {
     courseProfessor: { count: fn(), create: fn(), deleteMany: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
   };
+
+  const matchQueue = { courseChanged: fn(), wake: fn() };
 
   const course = (overrides: Record<string, unknown> = {}) => ({
     id: 10,
@@ -74,11 +78,13 @@ describe('DisciplinesService', () => {
     );
     tx.course.create.mockResolvedValue(course());
     tx.course.update.mockResolvedValue(course());
+    tx.course.findUniqueOrThrow.mockResolvedValue(course());
 
     const module = await Test.createTestingModule({
       providers: [
         DisciplinesService,
         { provide: PrismaService, useValue: prisma },
+        { provide: MatchQueue, useValue: matchQueue },
       ],
     }).compile();
     service = module.get(DisciplinesService);
@@ -228,6 +234,35 @@ describe('DisciplinesService', () => {
       await expect(
         service.update('7', 10, { name: 'x' }),
       ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('match', () => {
+    it('pede o cálculo da turma criada, na mesma transação', async () => {
+      await service.create('7', input);
+
+      expect(matchQueue.courseChanged).toHaveBeenCalledWith(tx, 10);
+      expect(matchQueue.wake).toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['o nome', { name: 'Outra' }],
+      ['o nível', { expectedLevel: NivelCurso.AVANCADO }],
+      ['as competências', { skills: [{ skill: { name: 'Node' } }] }],
+    ])('recalcula quando muda %s', async (_field, change) => {
+      tx.course.update.mockResolvedValue(course(change));
+
+      await service.update('7', 10, {});
+
+      expect(matchQueue.courseChanged).toHaveBeenCalledWith(tx, 10);
+    });
+
+    it('não recalcula quando só muda o que o match não lê', async () => {
+      tx.course.update.mockResolvedValue(course({ enrolledStudents: 50 }));
+
+      await service.update('7', 10, { students: 50 });
+
+      expect(matchQueue.courseChanged).not.toHaveBeenCalled();
     });
   });
 

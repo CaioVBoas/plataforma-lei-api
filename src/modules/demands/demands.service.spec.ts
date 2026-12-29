@@ -7,6 +7,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import {
   EtapaProjeto,
   EtapaSubmissao,
+  ForcaMatch,
   NivelCurso,
   TipoParceiro,
   ViabilidadeEscopo,
@@ -91,6 +92,7 @@ describe('DemandsService', () => {
     questions: [],
     watchers: [],
     invitations: [],
+    matches: [],
     projects: [],
     ...overrides,
   });
@@ -111,6 +113,9 @@ describe('DemandsService', () => {
     demandQuestion: {
       create: jest.fn(),
     },
+    demandInvitation: {
+      findMany: jest.fn(),
+    },
     professor: {
       findUnique: jest.fn(),
     },
@@ -118,6 +123,7 @@ describe('DemandsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    prisma.demandInvitation.findMany.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -147,7 +153,10 @@ describe('DemandsService', () => {
           ...AVAILABLE_DEMAND,
         },
         include: expect.any(Object) as Record<string, unknown>,
-        orderBy: { id: 'asc' },
+        orderBy: [
+          { publishedAt: { sort: 'desc', nulls: 'last' } },
+          { id: 'desc' },
+        ],
       });
 
       expect(result).toHaveLength(1);
@@ -668,6 +677,107 @@ describe('DemandsService', () => {
           'Esta demanda já virou projeto. Fale com a organização pelo contato do projeto.',
         ),
       );
+    });
+  });
+
+  describe('match', () => {
+    const match = (
+      courseId: number,
+      strength: ForcaMatch,
+      { professorId = mockProfessor.id, isCurrent = true } = {},
+    ) => ({
+      courseId,
+      strength,
+      reason: `Motivo ${courseId}`,
+      course: { professorId, coTeachers: [], calendar: { isCurrent } },
+    });
+    const menu = async (demands: ReturnType<typeof createMockDemand>[]) => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+      prisma.demand.findMany.mockResolvedValue(demands);
+      return service.getMenu('1');
+    };
+
+    it('devolve a melhor turma atual do próprio docente', async () => {
+      const [demand] = await menu([
+        createMockDemand({
+          matches: [
+            match(1, ForcaMatch.FRACA),
+            match(2, ForcaMatch.BOA),
+            match(3, ForcaMatch.FORTE, { isCurrent: false }),
+            match(4, ForcaMatch.FORTE, { professorId: 99 }),
+          ],
+        }),
+      ]);
+
+      expect(demand.match).toEqual({
+        disciplineId: '2',
+        strength: 'good',
+        reason: 'Motivo 2',
+      });
+    });
+
+    it('ordena forte, bom, sem cálculo e fraco, mantendo a ordem do banco no empate', async () => {
+      const demand = (id: number, strength?: ForcaMatch) =>
+        createMockDemand({
+          id,
+          matches: strength ? [match(1, strength)] : [],
+        });
+
+      const result = await menu([
+        demand(1, ForcaMatch.FRACA),
+        demand(2),
+        demand(3, ForcaMatch.BOA),
+        demand(4, ForcaMatch.FORTE),
+        demand(5),
+      ]);
+
+      expect(result.map(({ id }) => id)).toEqual(['4', '3', '2', '5', '1']);
+    });
+
+    const invitation = (id: number, automatic: boolean) => ({
+      id,
+      professorId: mockProfessor.id,
+      fromName: automatic ? 'Indicação automática' : 'Ana, L.E.I.',
+      message: `Mensagem ${id}`,
+      sentAt: new Date('2026-08-19T10:00:00Z'),
+      automatic,
+    });
+
+    it('esconde a indicação automática que já não vale', async () => {
+      const [demand] = await menu([
+        createMockDemand({ invitations: [invitation(7, true)] }),
+      ]);
+
+      expect(demand.invitation).toBeUndefined();
+    });
+
+    it('mostra a automática que vale, com a frase do match de hoje', async () => {
+      prisma.demandInvitation.findMany.mockResolvedValue([{ id: 7 }]);
+
+      const [demand] = await menu([
+        createMockDemand({
+          invitations: [invitation(7, true)],
+          matches: [match(1, ForcaMatch.FORTE)],
+        }),
+      ]);
+
+      expect(demand.invitation).toMatchObject({
+        automatic: true,
+        message: 'Motivo 1',
+      });
+    });
+
+    it('prefere a indicação do L.E.I. à automática', async () => {
+      prisma.demandInvitation.findMany.mockResolvedValue([{ id: 7 }]);
+
+      const [demand] = await menu([
+        createMockDemand({
+          invitations: [invitation(7, true), invitation(8, false)],
+        }),
+      ]);
+
+      expect(demand.invitation).toMatchObject({ message: 'Mensagem 8' });
+      expect(demand.invitation).not.toHaveProperty('automatic');
     });
   });
 });

@@ -12,6 +12,8 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { visibleAutomaticInvitations } from '../matchmaking/automaticInvitations';
+import { menuRank, SHOWN_STRENGTH } from '../matchmaking/matchStrength';
 import {
   AVAILABLE_DEMAND,
   CLOSED_PROJECT,
@@ -19,6 +21,7 @@ import {
   isProjectOpen,
   byMostRecent,
 } from '../projects/projects.rules';
+import { MOST_RECENT_FIRST } from '../matchmaking/matchScope';
 import { CLARIFICATIONS, toClarifications } from './clarifications';
 import {
   CourseLevelDto,
@@ -26,6 +29,7 @@ import {
   DemandDetailDto,
   DemandDto,
   DemandInvitationDto,
+  DemandMatchDto,
   DemandQuestionDto,
   DemandStatusDto,
   OrganizationDto,
@@ -104,6 +108,18 @@ export const DEMAND_INCLUDE = {
     },
   },
   watchers: true,
+  matches: {
+    include: {
+      course: {
+        select: {
+          professorId: true,
+          coTeachers: true,
+          calendar: { select: { isCurrent: true } },
+        },
+      },
+    },
+    orderBy: { courseId: 'asc' as const },
+  },
   invitations: {
     include: {
       professor: {
@@ -170,10 +186,16 @@ export class DemandsService {
         ...AVAILABLE_DEMAND,
       },
       include: DEMAND_INCLUDE,
-      orderBy: { id: 'asc' },
+      orderBy: MOST_RECENT_FIRST,
     });
+    const invitations = await this.visibleInvitations(currentProfessor);
 
-    return demands.map((demand) => this.mapDemand(demand, currentProfessor));
+    // `sort` é estável: no empate, fica a publicação mais recente
+    return demands
+      .map((demand) => this.mapDemand(demand, currentProfessor, invitations))
+      .sort(
+        (a, b) => menuRank(a.match?.strength) - menuRank(b.match?.strength),
+      );
   }
 
   async getDemand(id: number, userId?: string): Promise<DemandDetailDto> {
@@ -196,7 +218,11 @@ export class DemandsService {
         currentProfessor && this.teaches(project.course, currentProfessor.id),
     );
     return {
-      demand: this.mapDemand(demand, currentProfessor),
+      demand: this.mapDemand(
+        demand,
+        currentProfessor,
+        await this.visibleInvitations(currentProfessor),
+      ),
       organization: this.mapOrganization(demand.partner),
       ...(myProject ? { projectId: String(myProject.id) } : {}),
     };
@@ -258,7 +284,11 @@ export class DemandsService {
       include: DEMAND_INCLUDE,
     });
 
-    return this.mapDemand(updated as DemandWithRelations, professor);
+    return this.mapDemand(
+      updated as DemandWithRelations,
+      professor,
+      await this.visibleInvitations(professor),
+    );
   }
 
   async askQuestion(
@@ -309,7 +339,37 @@ export class DemandsService {
       include: DEMAND_INCLUDE,
     });
 
-    return this.mapDemand(updated as DemandWithRelations, professor);
+    return this.mapDemand(
+      updated as DemandWithRelations,
+      professor,
+      await this.visibleInvitations(professor),
+    );
+  }
+
+  private async visibleInvitations(
+    professor: ProfessorWithUser | null,
+  ): Promise<Set<number>> {
+    if (!professor) return new Set();
+    return visibleAutomaticInvitations(this.prisma, professor.id);
+  }
+
+  /** A turma do docente, no semestre atual, que melhor combina. */
+  private bestMatch(
+    demand: DemandWithRelations,
+    professorId: number,
+  ): DemandMatchDto | undefined {
+    const [best] = (demand.matches ?? [])
+      .filter(
+        ({ course }) =>
+          course.calendar?.isCurrent && this.teaches(course, professorId),
+      )
+      .map(({ courseId, strength, reason }) => ({
+        disciplineId: String(courseId),
+        strength: SHOWN_STRENGTH[strength],
+        reason,
+      }))
+      .sort((a, b) => menuRank(a.strength) - menuRank(b.strength));
+    return best;
   }
 
   private teaches(
@@ -325,6 +385,7 @@ export class DemandsService {
   mapDemand(
     demand: DemandWithRelations,
     currentProfessor: ProfessorWithUser | null,
+    visibleAutomatic: Set<number> = new Set(),
   ): DemandDto {
     const status: DemandStatusDto = isDemandAvailable(demand.projects)
       ? 'open'
@@ -341,18 +402,27 @@ export class DemandsService {
       demand.projects.some((p) => this.teaches(p.course, currentProfessor.id)),
     );
     if (currentProfessor && demand.invitations && !alreadyTaken) {
-      const inv = demand.invitations.find(
+      const mine = demand.invitations.filter(
         (i) => i.professorId === currentProfessor.id,
       );
+      // A do L.E.I. vale mais que a automática
+      const inv =
+        mine.find((i) => !i.automatic) ??
+        mine.find((i) => visibleAutomatic.has(i.id));
       if (inv) {
         invitation = {
           to: currentProfessor.user?.email || '',
           from: inv.fromName,
           message: inv.message,
           sentAt: toIsoDate(inv.sentAt),
+          ...(inv.automatic ? { automatic: true } : {}),
         };
       }
     }
+    const match =
+      currentProfessor && this.bestMatch(demand, currentProfessor.id);
+    // A frase da indicação automática é a do match de hoje
+    if (invitation?.automatic && match) invitation.message = match.reason;
 
     const questions: DemandQuestionDto[] = (demand.questions || []).map((q) => {
       const replies: QuestionReplyDto[] = q.answerText
@@ -432,6 +502,9 @@ export class DemandsService {
 
     if (invitation) {
       mapped.invitation = invitation;
+    }
+    if (match) {
+      mapped.match = match;
     }
 
     return mapped;

@@ -23,6 +23,7 @@ import {
 } from './../src/modules/ai/aiProvider';
 import { AiService } from './../src/modules/ai/ai.service';
 import { AI_RUNTIME } from './../src/modules/ai/aiRuntime';
+import { MatchQueue } from './../src/modules/matchmaking/matchQueue.service';
 import {
   CatalogEntry,
   importCourseCatalog,
@@ -150,6 +151,8 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     );
     // Cada teste decide quando a fila anda
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
+    // O match tem suíte própria e não deve gastar respostas desta
+    jest.spyOn(app.get(MatchQueue), 'wake').mockReturnValue();
     await app.init();
     db = app.get(PrismaService);
     const catalog = JSON.parse(
@@ -179,7 +182,14 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
   const newQueue = (
     config = new ConfigService(),
     service = app.get(AiService),
-  ) => new TriageQueue(db, app.get(TriageService), service, config);
+  ) =>
+    new TriageQueue(
+      db,
+      app.get(TriageService),
+      service,
+      config,
+      app.get(MatchQueue),
+    );
 
   async function createOrganization() {
     const email = `${randomUUID()}@ong.org`;
