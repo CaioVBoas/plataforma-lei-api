@@ -297,6 +297,34 @@ describe('DemandsService', () => {
     ]);
   });
 
+  it('não usa o combinado do painel como resultado no histórico', () => {
+    const { partner } = createMockDemand();
+
+    const { history } = service.mapOrganization({
+      ...partner,
+      demands: [
+        {
+          projects: [
+            {
+              id: 1,
+              title: 'Projeto 1',
+              createdAt: new Date('2026-08-01'),
+              outcomeSummary: null,
+              agreedDeliverable: 'Combinado só da turma e da organização',
+              course: {
+                semester: '2026.2',
+                name: 'Extensão',
+                professor: { name: 'Paola' },
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<DemandsService['mapOrganization']>[0]);
+
+    expect(history[0].result).toBe('');
+  });
+
   describe('demanda com vários projetos', () => {
     const open = { step: EtapaProjeto.ENCERRAMENTO, doneAt: null };
     const closed = {
