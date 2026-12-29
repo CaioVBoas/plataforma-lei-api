@@ -1568,6 +1568,28 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
   });
 
+  it('dá à organização o contato do colega quando o responsável já saiu', async () => {
+    const org = await createOrganization();
+    const owner = await createProfessor();
+    const coTeacher = await createProfessor();
+    const courseId = await createCourse(owner.id, [coTeacher.id]);
+    const project = await createProject(org.id, courseId, {
+      registered: false,
+    });
+
+    expect((await deleteProfessor(owner)).status).toBe(204);
+
+    const response = await send(
+      'get',
+      `/org-portal/projects/${project.id}`,
+      org,
+    );
+    expect(response.body).toMatchObject({
+      professor: { email: coTeacher.email },
+      coTeachers: [],
+    });
+  });
+
   it('não desiste de um projeto registrado no SIGAA no mesmo instante', async () => {
     const org = await createOrganization();
     const professor = await createProfessor();

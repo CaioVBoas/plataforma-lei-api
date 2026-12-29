@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
@@ -5,6 +7,8 @@ import { BusinessRuleException } from '../../common/exceptions/businessRule.exce
 import { PrismaService } from '../../database/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { OrgProfileService } from './orgProfile.service';
+
+const notices = fakeNotices();
 
 describe('OrgProfileService', () => {
   let service: OrgProfileService;
@@ -23,7 +27,7 @@ describe('OrgProfileService', () => {
       updateMany: jest.fn<Promise<{ count: number }>, [UpdateCall]>(),
     },
     demand: { updateMany: jest.fn() },
-    project: { updateMany: jest.fn() },
+    project: { findMany: jest.fn(), updateMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     panelRequest: { deleteMany: jest.fn() },
     demandQuestion: { updateMany: jest.fn() },
@@ -35,7 +39,6 @@ describe('OrgProfileService', () => {
     $queryRaw: jest.fn(),
     $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
-
   const authService = { discardCodes: jest.fn() };
 
   const LOGIN_EMAIL = 'renata.vasconcelos@exemplo.org.br';
@@ -73,10 +76,12 @@ describe('OrgProfileService', () => {
     prisma.partner.findUniqueOrThrow.mockResolvedValue(stored());
     prisma.$transaction.mockImplementation((callback) => callback(prisma));
     prisma.$queryRaw.mockResolvedValue([{ email: LOGIN_EMAIL }]);
+    prisma.project.findMany.mockResolvedValue([{ id: 40 }]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrgProfileService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
         { provide: AuthService, useValue: authService },
       ],
@@ -320,10 +325,14 @@ describe('OrgProfileService', () => {
     it('encerra as propostas que ninguém mais responderia', async () => {
       await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
 
-      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({
+      expect(prisma.project.findMany).toHaveBeenCalledWith({
         where: {
           AND: [{ demand: { partnerId: 7 } }, { stage: { in: ['ENVIADA'] } }],
         },
+        select: { id: true },
+      });
+      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({
+        where: { id: { in: [40] } },
         data: {
           stage: 'DESISTIDA',
           endedAt: expect.any(Date) as Date,

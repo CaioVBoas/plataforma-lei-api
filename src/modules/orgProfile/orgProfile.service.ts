@@ -12,6 +12,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
 import {
   ChangePasswordDto,
@@ -64,6 +65,7 @@ const PARTNER_NOT_FOUND = 'Perfil de organização não encontrado.';
 export class OrgProfileService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly notices: Notices,
     private readonly authService: AuthService,
   ) {}
 
@@ -89,14 +91,20 @@ export class OrgProfileService {
   async setClassLimit(userId: string, dto: SetClassLimitDto): Promise<void> {
     const partner = await this.getPartner(userId);
 
-    // A condição vai na própria gravação: num clique duplo, só uma passa.
-    const { count } = await this.prisma.partner.updateMany({
-      where: { id: partner.id, classLimit: null },
-      data: { classLimit: dto.classLimit },
+    await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      await lockOrganizations(tx, [partner.id]);
+      // Sem limite valia uma turma por demanda; definir um pode abrir lugares.
+      const announce = await this.notices.trackSeats(tx, { id: partner.id });
+      // A condição vai na própria gravação: num clique duplo, só uma passa.
+      const { count } = await tx.partner.updateMany({
+        where: { id: partner.id, classLimit: null },
+        data: { classLimit: dto.classLimit },
+      });
+      if (count === 0) {
+        throw new BusinessRuleException('O limite de turmas já foi definido.');
+      }
+      await announce(`limit-${partner.id}`);
     });
-    if (count === 0) {
-      throw new BusinessRuleException('O limite de turmas já foi definido.');
-    }
   }
 
   async getProfile(userId: string): Promise<OrgProfileDto> {
@@ -195,7 +203,14 @@ export class OrgProfileService {
         where: { project: ownProjects },
       });
       // Ninguém mais responderia. Turma já aceita segue com o docente.
-      await endProjectsOnLeave(tx, ownProjects, ParteProjeto.ORGANIZACAO);
+      const ended = await endProjectsOnLeave(
+        tx,
+        ownProjects,
+        ParteProjeto.ORGANIZACAO,
+      );
+      for (const projectId of ended) {
+        await this.notices.project(tx, projectId, 'organization_left');
+      }
       await tx.demandQuestion.updateMany({
         where: {
           demand: { partnerId: partner.id },

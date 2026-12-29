@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
@@ -92,6 +94,8 @@ const load = (taken: number) => ({
   demands: [{ id: 10, _count: { projects: taken } }],
 });
 
+const notices = fakeNotices();
+
 describe('ProjectsService', () => {
   let service: ProjectsService;
 
@@ -128,6 +132,7 @@ describe('ProjectsService', () => {
     const module = await Test.createTestingModule({
       providers: [
         ProjectsService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();

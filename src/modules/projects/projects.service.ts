@@ -9,6 +9,7 @@ import {
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import { CompleteMilestoneDto } from './dto/completeMilestone.dto';
 import { CreateProposalDto } from './dto/createProposal.dto';
 import { UpdatePlanDto } from './dto/updatePlan.dto';
@@ -43,7 +44,10 @@ import {
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async propose(userId: string, dto: CreateProposalDto) {
     const professor = await this.getProfessor(userId);
@@ -119,6 +123,7 @@ export class ProjectsService {
     await tx.demandWatcher.deleteMany({
       where: { demandId: demand.id, professorId },
     });
+    await this.notices.project(tx, project.id, 'proposal_received');
     return project;
   }
 
@@ -275,6 +280,14 @@ export class ProjectsService {
         projectData.outcomeAdoption = toAdocaoResultado(dto.outcome.adoption);
       }
 
+      // Encerrar libera o lugar da turma no limite da organização.
+      const announce =
+        step === MilestoneStep.CLOSING
+          ? await this.notices.trackSeats(tx, {
+              demands: { some: { projects: { some: { id } } } },
+            })
+          : undefined;
+
       await tx.projectMilestone.update({
         where: { id: milestone.id },
         data: {
@@ -282,17 +295,22 @@ export class ProjectsService {
           ...(dto.note !== undefined && { note: dto.note }),
         },
       });
-      return tx.project.update({
+      const updated = await tx.project.update({
         where: { id },
         data: projectData,
         ...projectView,
       });
+      await announce?.(`project-${id}`);
+      return updated;
     });
   }
 
   async withdraw(userId: string, id: number, reason?: string): Promise<void> {
-    await this.changeProject(userId, id, async (tx, project, professorId) =>
-      tx.project.update({
+    await this.changeProject(userId, id, async (tx, project, professorId) => {
+      const announce = await this.notices.trackSeats(tx, {
+        demands: { some: { projects: { some: { id } } } },
+      });
+      const updated = await tx.project.update({
         where: { id },
         data: {
           ...endingData(
@@ -304,8 +322,11 @@ export class ProjectsService {
           endReasonAuthor: { connect: { id: professorId } },
         },
         ...projectView,
-      }),
-    );
+      });
+      await this.notices.project(tx, id, 'withdrawn_by_teacher');
+      await announce(`project-${id}`);
+      return updated;
+    });
   }
 
   /** Entrega o projeto a `change` já travado e relido. */

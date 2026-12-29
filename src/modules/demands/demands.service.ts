@@ -15,6 +15,7 @@ import {
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { recifeDay, recifeTime } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import {
   byMostRecent,
   CLOSED_PROJECT,
@@ -22,6 +23,7 @@ import {
   isLinked,
 } from '../projects/projects.rules';
 import { CLARIFICATIONS, toClarifications } from './clarifications';
+import { lockOrganization } from '../projects/projects.locks';
 import { toHistoryOutcome } from '../projects/projects.mapper';
 import { toProjectStage } from '../projects/projects.stages';
 import {
@@ -145,7 +147,10 @@ export type ProfessorWithUser = Prisma.ProfessorGetPayload<{
 
 @Injectable()
 export class DemandsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notices: Notices,
+  ) {}
 
   async getProfessorByUserId(
     userId: string | number,
@@ -310,8 +315,10 @@ export class DemandsService {
       );
     }
 
-    await withActiveAccount(this.prisma, professor.userId, (tx) =>
-      tx.demandQuestion.create({
+    await withActiveAccount(this.prisma, professor.userId, async (tx) => {
+      // A organização pode estar excluindo a conta, e ela é quem recebe o aviso.
+      await lockOrganization(tx, demand.id);
+      const question = await tx.demandQuestion.create({
         data: {
           demandId: demand.id,
           teacherId: professor.id,
@@ -319,8 +326,9 @@ export class DemandsService {
           text: trimmed,
           askedAt: new Date(),
         },
-      }),
-    );
+      });
+      await this.notices.questionAsked(tx, question.id);
+    });
 
     const updated = await this.prisma.demand.findUnique({
       where: { id: demand.id },

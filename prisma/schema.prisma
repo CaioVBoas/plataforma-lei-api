@@ -135,8 +135,28 @@ model User {
   partner   Partner?
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
+  emailNotices      EmailNotice[]
 
   @@map("users")
+}
+
+/// Fila de e-mails de aviso. O endereço não é guardado: sai da conta no envio.
+model EmailNotice {
+  id            Int       @id @default(autoincrement())
+  kind          String
+  userId        Int
+  payload       Json
+  dedupeKey     String    @unique
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  sentAt        DateTime?
+  failedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt, failedAt, nextAttemptAt])
+  @@map("email_notices")
 }
 
 model Professor {

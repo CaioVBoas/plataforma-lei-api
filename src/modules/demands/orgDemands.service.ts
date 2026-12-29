@@ -31,7 +31,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { recifeDay, recifeTime, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
-import { lockOrganizations } from '../projects/projects.locks';
+import { Notices } from '../notices/notices.service';
 import {
   countsTowardLimit,
   hasSeat,
@@ -40,6 +40,10 @@ import {
   PartnerLoad,
   slotsLeft,
 } from '../projects/projects.rules';
+import {
+  lockOrganization,
+  lockOrganizations,
+} from '../projects/projects.locks';
 import { StageFields, toStageFields } from '../projects/projects.stages';
 import { TriageQueue } from '../triage/triageQueue.service';
 import { CLARIFICATIONS, toClarifications } from './clarifications';
@@ -278,6 +282,7 @@ export class OrgDemandsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly triageQueue: TriageQueue,
+    private readonly notices: Notices,
   ) {}
 
   async getPartner(userId: string | number): Promise<Partner> {
@@ -575,16 +580,23 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
-      tx.demandQuestion.update({
-        where: { id: questionId },
+    await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      // Quem perguntou pode estar excluindo a conta, e é quem recebe o aviso.
+      await lockOrganization(tx, demandId);
+      // Regravar o mesmo texto, como num clique duplo, não é resposta nova.
+      const { count } = await tx.demandQuestion.updateMany({
+        where: {
+          id: questionId,
+          OR: [{ answerText: null }, { answerText: { not: answer } }],
+        },
         data: {
           answerText: answer,
           answeredBy,
           answeredAt: new Date(),
         },
-      }),
-    );
+      });
+      if (count > 0) await this.notices.questionAnswered(tx, questionId);
+    });
 
     const updatedDemand = await this.prisma.demand.findUnique({
       where: { id: demandId },

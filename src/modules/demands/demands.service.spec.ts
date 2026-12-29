@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -15,6 +17,8 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { CLOSED_PROJECT } from '../projects/projects.rules';
 import { DemandsService } from './demands.service';
+
+const notices = fakeNotices();
 
 describe('DemandsService', () => {
   let service: DemandsService;
@@ -121,7 +125,6 @@ describe('DemandsService', () => {
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
-
   /** Ocupa as demandas informadas de uma organização sem limite definido. */
   const occupy = (...taken: number[]) =>
     prisma.partner.findMany.mockResolvedValue([
@@ -145,6 +148,7 @@ describe('DemandsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DemandsService,
+        { provide: Notices, useValue: notices },
         {
           provide: PrismaService,
           useValue: prisma,

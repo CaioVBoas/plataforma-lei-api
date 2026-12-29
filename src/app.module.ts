@@ -9,6 +9,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { CalendarModule } from './modules/calendar/calendar.module';
 import { DemandsModule } from './modules/demands/demands.module';
 import { DisciplinesModule } from './modules/disciplines/disciplines.module';
+import { NoticesModule } from './modules/notices/notices.module';
 import { MailModule } from './modules/notifications/mail.module';
 import { OrgPortalModule } from './modules/org-portal/orgPortal.module';
 import { OrgProfileModule } from './modules/orgProfile/orgProfile.module';
@@ -23,6 +24,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     PrismaModule,
     MailModule,
     AiModule,
+    NoticesModule,
     AuthModule,
     ProjectsModule,
     PanelModule,

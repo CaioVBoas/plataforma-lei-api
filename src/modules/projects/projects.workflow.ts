@@ -80,20 +80,27 @@ export function endingData(
 
 /**
  * Encerra o que ficaria aberto sem uma das partes, que está excluindo a conta.
- * Chame com as organizações desses projetos travadas.
+ * Chame com as organizações desses projetos travadas. Devolve os ids do que
+ * encerrou, para quem chamou avisar o outro lado.
  */
 export async function endProjectsOnLeave(
   tx: Prisma.TransactionClient,
   where: Prisma.ProjectWhereInput,
   by: ParteProjeto,
-): Promise<void> {
+): Promise<number[]> {
   const stages = Object.values(EstagioProjeto).filter((stage) =>
     nextStage(stage, 'leave', by),
   );
-  await tx.project.updateMany({
+  const open = await tx.project.findMany({
     where: { AND: [where, { stage: { in: stages } }] },
+    select: { id: true },
+  });
+  const ids = open.map(({ id }) => id);
+  await tx.project.updateMany({
+    where: { id: { in: ids } },
     data: endingData(stages[0], 'leave', by),
   });
+  return ids;
 }
 
 /**

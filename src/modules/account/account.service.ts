@@ -15,6 +15,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
 import {
   ChangePasswordDto,
@@ -50,6 +51,7 @@ const DEFAULT_ACADEMIC_ROLE = 'Docente';
 export class AccountService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly notices: Notices,
     private readonly authService: AuthService,
   ) {}
 
@@ -150,7 +152,6 @@ export class AccountService {
           'Digite o e-mail da conta exatamente como aparece acima.',
         );
       }
-
       await this.deleteOwnRecords(tx, professor.id);
 
       const sharedRecords =
@@ -198,12 +199,19 @@ export class AccountService {
       ],
     } satisfies Prisma.CourseWhereInput;
 
+    // Encerrar a proposta em negociação libera o lugar dela.
+    const announce = await this.notices.trackSeats(tx, {
+      demands: { some: { projects: { some: { course: abandonedCourse } } } },
+    });
     await this.clearTexts(tx, professorId, abandonedCourse);
-    await endProjectsOnLeave(
+    const ended = await endProjectsOnLeave(
       tx,
       { course: abandonedCourse },
       ParteProjeto.DOCENTE,
     );
+    for (const projectId of ended) {
+      await this.notices.project(tx, projectId, 'withdrawn_by_teacher');
+    }
     await hideDemandsOfDeletedPartners(tx, {
       projects: { some: { course: abandonedCourse } },
     });
@@ -215,6 +223,7 @@ export class AccountService {
     });
     await tx.demandInvitation.deleteMany({ where: { professorId } });
     await tx.demandWatcher.deleteMany({ where: { professorId } });
+    await announce(`account-${professorId}`);
   }
 
   /** Todas com que o docente tem algo que a exclusão vai mudar ou apagar. */
@@ -311,6 +320,8 @@ export class AccountService {
         academicRole: DEFAULT_ACADEMIC_ROLE,
       },
     });
+    // A conta fica, sem dono: os avisos dela não têm mais para onde ir.
+    await tx.emailNotice.deleteMany({ where: { userId: professor.userId } });
     await tx.user.update({
       where: { id: professor.userId },
       data: { email: createDeletedEmail(), passwordHash: '' },

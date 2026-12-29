@@ -1,3 +1,5 @@
+import { fakeNotices } from '../notices/notices.fake-spec';
+import { Notices } from '../notices/notices.service';
 import {
   BadRequestException,
   NotFoundException,
@@ -8,6 +10,8 @@ import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { AccountService } from './account.service';
+
+const notices = fakeNotices();
 
 describe('AccountService', () => {
   let service: AccountService;
@@ -37,7 +41,8 @@ describe('AccountService', () => {
     demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     partner: { findMany: jest.fn() },
-    project: { updateMany: jest.fn() },
+    project: { findMany: jest.fn(), updateMany: jest.fn() },
+    emailNotice: { deleteMany: jest.fn() },
     proposalSection: { deleteMany: jest.fn() },
     projectMilestone: { updateMany: jest.fn() },
     $queryRaw: jest.fn(),
@@ -62,10 +67,12 @@ describe('AccountService', () => {
     prisma.$queryRaw.mockResolvedValue([{ email: 'paola.accioly@ufpe.br' }]);
     prisma.course.findMany.mockResolvedValue([]);
     prisma.partner.findMany.mockResolvedValue([]);
+    prisma.project.findMany.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AccountService,
+        { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
         { provide: AuthService, useValue: authService },
       ],
@@ -276,8 +283,11 @@ describe('AccountService', () => {
     it('desiste do que está aberto nas turmas que ficam sem docente', async () => {
       await service.deleteAccount('4', { typedEmail });
 
-      const [{ where, data }] = prisma.project.updateMany.mock.lastCall as [
-        { where: { AND: unknown[] }; data: unknown },
+      const [{ where }] = prisma.project.findMany.mock.lastCall as [
+        { where: { AND: unknown[] } },
+      ];
+      const [{ data }] = prisma.project.updateMany.mock.lastCall as [
+        { data: unknown },
       ];
       expect(where.AND[1]).toEqual({
         stage: { in: ['ENVIADA', 'EM_NEGOCIACAO'] },
