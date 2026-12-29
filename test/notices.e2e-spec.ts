@@ -627,6 +627,35 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     }
   });
 
+  it('não enfileira nada para a conta anonimizada', async () => {
+    const { professor, organization, demandId } = await scenario(2);
+    const questionId = await ask(professor, demandId);
+    await send(
+      'post',
+      `/org-portal/demands/${demandId}/questions/${questionId}/answer`,
+      organization,
+      { text: 'Sim.' },
+    ).expect(201);
+    const id = await propose(professor, demandId);
+    await accept(organization, id).expect(200);
+    await db.project.update({ where: { id }, data: { stage: 'REGISTRADA' } });
+    await db.projectMilestone.updateMany({
+      where: { projectId: id, step: EtapaProjeto.PLANO },
+      data: { dueAt: dueIn(-1) },
+    });
+    await deleteAccount(professor);
+
+    await notices.overdueSteps(db, new Date());
+    await send(
+      'post',
+      `/org-portal/demands/${demandId}/questions/${questionId}/answer`,
+      organization,
+      { text: 'Não.' },
+    ).expect(201);
+
+    expect(await queued(professor)).toEqual([]);
+  });
+
   it('tira os avisos da conta anonimizada', async () => {
     const { professor, organization, demandId } = await scenario();
     const id = await propose(professor, demandId);

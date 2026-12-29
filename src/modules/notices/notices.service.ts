@@ -6,6 +6,7 @@ import {
   EtapaSubmissao,
   Prisma,
 } from '@prisma/client';
+import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
@@ -341,13 +342,23 @@ export class Notices {
     });
   }
 
+  /** Conta excluída não entra na fila, nem a anonimizada que continua existindo. */
   private async add(
     db: Prisma.TransactionClient,
     notices: Notice[],
   ): Promise<void> {
+    if (notices.length === 0) return;
+    const active = await db.user.findMany({
+      where: {
+        id: { in: notices.flatMap(({ userId }) => userId ?? []) },
+        NOT: { email: { endsWith: DELETED_EMAIL_DOMAIN } },
+      },
+      select: { id: true },
+    });
+    const activeIds = new Set(active.map(({ id }) => id));
     const now = new Date();
     const data = notices.flatMap(({ kind, userId, key, payload }) =>
-      userId === null
+      userId === null || !activeIds.has(userId)
         ? []
         : [
             {
