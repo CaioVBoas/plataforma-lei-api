@@ -11,7 +11,10 @@ import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
-import { findDemandIdsWithSeat } from '../projects/projects.workflow';
+import {
+  demandHasSeat,
+  findDemandIdsWithSeat,
+} from '../projects/projects.workflow';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -51,6 +54,21 @@ const teachersOf = ({ professor, coTeachers }: CourseTeachers) => [
   professor.userId,
   ...coTeachers.map((coTeacher) => coTeacher.professor.userId),
 ];
+
+const SUBMITTED_DEMAND = {
+  select: {
+    id: true,
+    title: true,
+    submittedAt: true,
+    partner: { select: { userId: true } },
+  },
+} satisfies Prisma.DemandDefaultArgs;
+
+type SubmittedDemand = Prisma.DemandGetPayload<typeof SUBMITTED_DEMAND>;
+
+/** Cada envio tem a própria publicação ou devolução. */
+const submissionKey = ({ id, submittedAt }: SubmittedDemand) =>
+  `demand-${id}-${submittedAt?.toISOString()}`;
 
 export type ProjectEvent = Extract<
   NoticeKind,
@@ -189,6 +207,52 @@ export class Notices {
     ]);
   }
 
+  async triageQuestion(
+    tx: Prisma.TransactionClient,
+    answerId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const { demand } = await tx.triageAnswer.findUniqueOrThrow({
+      where: { id: answerId },
+      select: { demand: SUBMITTED_DEMAND },
+    });
+    await this.addForOrganization(tx, 'triage_question', demand, {
+      key: `triage-question-${answerId}`,
+      payload: { title: demand.title, answerId },
+    });
+  }
+
+  async demandPublished(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const demand = await tx.demand.findUniqueOrThrow({
+      where: { id: demandId },
+      ...SUBMITTED_DEMAND,
+    });
+    await this.addForOrganization(tx, 'demand_published', demand, {
+      key: submissionKey(demand),
+      payload: { title: demand.title },
+    });
+  }
+
+  /** O texto da demanda não vai no e-mail: ele pode ser o motivo da devolução. */
+  async demandReturned(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+  ): Promise<void> {
+    if (!this.enabled) return;
+    const demand = await tx.demand.findUniqueOrThrow({
+      where: { id: demandId },
+      ...SUBMITTED_DEMAND,
+    });
+    await this.addForOrganization(tx, 'demand_returned', demand, {
+      key: submissionKey(demand),
+      payload: {},
+    });
+  }
+
   /** Para a indicação de demanda (PLEI-90), que ainda não tem rota. */
   async invited(
     tx: Prisma.TransactionClient,
@@ -312,8 +376,45 @@ export class Notices {
   async isStale(
     db: Prisma.TransactionClient,
     kind: string,
-    { projectId, milestoneId, dueAt }: NoticePayload,
+    payload: NoticePayload,
   ): Promise<boolean> {
+    const { projectId, milestoneId, dueAt, demandId, answerId } = payload;
+    // O mesmo envio, de uma organização que continua na plataforma.
+    const submission = {
+      submittedAt: payload.submittedAt,
+      partner: { accountDeletedAt: null },
+    } satisfies Prisma.DemandWhereInput;
+
+    if (kind === 'triage_question') {
+      const unanswered = await db.triageAnswer.count({
+        where: {
+          id: answerId,
+          answer: null,
+          demand: { ...submission, stage: EtapaSubmissao.AJUSTE_PEDIDO },
+        },
+      });
+      return unanswered === 0;
+    }
+    if (kind === 'demand_returned') {
+      const waiting = await db.demand.count({
+        where: {
+          ...submission,
+          id: demandId,
+          stage: EtapaSubmissao.AJUSTE_PEDIDO,
+        },
+      });
+      return waiting === 0;
+    }
+    if (kind === 'demand_published') {
+      const published = await db.demand.count({
+        where: {
+          ...submission,
+          id: demandId,
+          stage: EtapaSubmissao.PUBLICADA,
+        },
+      });
+      return published === 0 || !(await demandHasSeat(db, demandId!));
+    }
     if (kind === 'proposal_received') {
       const waiting = await db.project.count({
         where: { id: projectId, stage: EstagioProjeto.ENVIADA },
@@ -340,6 +441,27 @@ export class Notices {
     await db.emailNotice.deleteMany({
       where: { OR: [{ sentAt: { lt: limit } }, { failedAt: { lt: limit } }] },
     });
+  }
+
+  private async addForOrganization(
+    tx: Prisma.TransactionClient,
+    kind: NoticeKind,
+    demand: SubmittedDemand,
+    { key, payload }: { key: string; payload: Partial<NoticePayload> },
+  ): Promise<void> {
+    await this.add(tx, [
+      {
+        kind,
+        userId: demand.partner.userId,
+        key,
+        payload: {
+          ...payload,
+          path: organizationPath(demand.id),
+          demandId: demand.id,
+          submittedAt: demand.submittedAt?.toISOString(),
+        },
+      },
+    ]);
   }
 
   /** Conta excluída não entra na fila, nem a anonimizada que continua existindo. */

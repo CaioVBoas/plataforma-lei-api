@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import {
   EstagioProjeto,
+  EtapaProjeto,
   EtapaSubmissao,
   PapelUsuario,
   TipoParceiro,
@@ -17,6 +18,12 @@ import { raceAgainst } from './support/raceAgainst';
 import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
+import { NoticeDispatcher } from './../src/modules/notices/noticeDispatcher.service';
+import { Notices } from './../src/modules/notices/notices.service';
+import {
+  EmailSender,
+  SendMailOptions,
+} from './../src/modules/notifications/emailSender';
 import {
   AiGenerateRequest,
   AiGeneration,
@@ -39,6 +46,13 @@ import {
 } from './../src/modules/triage/flaggedTriage';
 import { TriageService } from './../src/modules/triage/triage.service';
 import { TriageQueue } from './../src/modules/triage/triageQueue.service';
+
+// Só com o e-mail ligado a fila de avisos existe. O remetente é falso e o
+// servidor não resolve: nada sai da máquina.
+process.env.MAIL_ENABLED = 'true';
+process.env.SMTP_HOST = 'smtp.invalid';
+process.env.MAIL_FROM = 'teste@plei.invalid';
+process.env.FRONTEND_URL = 'http://plei.invalid';
 
 const COURSE = 'desenvolvimento-de-software';
 const MINUTE = 60_000;
@@ -126,6 +140,8 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
   let teacherToken: string;
   let teacherId: number;
   let orgEmail: string;
+  let orgUserId: number;
+  const sent: SendMailOptions[] = [];
   const userIds: number[] = [];
   const partnerIds: number[] = [];
 
@@ -143,6 +159,10 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
           },
         }),
       })
+      .overrideProvider(EmailSender)
+      .useValue({
+        send: (mail: SendMailOptions) => Promise.resolve(void sent.push(mail)),
+      })
       .compile();
     app = module.createNestApplication<INestApplication<App>>();
     app.useGlobalPipes(
@@ -154,7 +174,8 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     );
     // Cada teste decide quando a fila anda
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
-    await app.init();
+    // Os pedidos simultâneos precisam de um servidor já no ar
+    await app.listen(0);
     db = app.get(PrismaService);
     const catalog = JSON.parse(
       readFileSync('prisma/data/courseCatalog.json', 'utf-8'),
@@ -168,6 +189,8 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       jest.spyOn(Logger.prototype, level).mockReturnValue();
     }
     await db.triageJob.deleteMany();
+    await db.emailNotice.deleteMany();
+    sent.length = 0;
     ai = new ScriptedProvider();
     queue = newQueue();
     otherQueue = newQueue();
@@ -187,7 +210,14 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
   const newQueue = (
     config = new ConfigService(),
     service = app.get(AiService),
-  ) => new TriageQueue(db, app.get(TriageService), service, config);
+  ) =>
+    new TriageQueue(
+      db,
+      app.get(TriageService),
+      service,
+      app.get(Notices),
+      config,
+    );
 
   async function createOrganization() {
     const email = `${randomUUID()}@ong.org`;
@@ -209,6 +239,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     userIds.push(user.id);
     partnerIds.push(user.partner!.id);
     orgEmail = email;
+    orgUserId = user.id;
     return {
       token: sign(user.id, email, Role.ORGANIZATION),
       partnerId: user.partner!.id,
@@ -859,6 +890,9 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
           expect(demand.publishedAt === null).toBe(first === 'exclusão');
           expect(await menu()).not.toContain(id);
           await expectErased([id]);
+          expect(await queued()).toEqual([]);
+          await sendNotices();
+          expect(sent).toEqual([]);
         },
       );
     });
@@ -910,6 +944,342 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       expect(await db.triageJob.count()).toBe(0);
     });
   });
+
+  describe('avisos à organização', () => {
+    const BAR: DecisionOutput = {
+      ...PUBLISH,
+      decision: 'BARRAR',
+      blockKind: 'OFENSIVO',
+      reason: 'O pedido ofende pessoas.',
+    };
+    const OUTCOMES = [
+      ['pergunta', ASK, 'triage_question', 'triageQuestion'],
+      ['publicação', PUBLISH, 'demand_published', 'demandPublished'],
+      ['devolução', BAR, 'demand_returned', 'demandReturned'],
+    ] as const;
+    const move = (id: number, stage: EtapaSubmissao) =>
+      db.demand.update({ where: { id }, data: { stage } });
+
+    async function decide(decision: DecisionOutput, change: object = {}) {
+      ai.decision = decision;
+      const id = await submit(change);
+      await queue.runPending();
+      return id;
+    }
+
+    it.each(OUTCOMES)(
+      'a %s gera um aviso, com o link da demanda e sem texto no assunto',
+      async (_, decision, kind) => {
+        const id = await decide(decision);
+
+        expect(await queued()).toEqual([kind]);
+        await sendNotices();
+
+        expect(sent).toHaveLength(1);
+        const [{ to, subject, html, text }] = sent;
+        expect(to).toBe(orgEmail);
+        expect(text).toContain(
+          `http://plei.invalid/organizacao/demandas/${id}`,
+        );
+        expect(subject).not.toContain(PUBLISH.title);
+        expect(subject).not.toContain(answers.description);
+        expect(`${subject}${html}${text}`).not.toMatch(/[—–]|ofende/);
+        if (kind === 'demand_returned') {
+          expect(`${html}${text}`).not.toContain(answers.description);
+        }
+      },
+    );
+
+    it.each(OUTCOMES)(
+      'a %s de um resultado descartado não avisa ninguém',
+      async (_, decision) => {
+        ai.decision = decision;
+        const id = await submit();
+        const { reached, release } = pauseAt('decision');
+        const analysis = queue.runPending();
+        await reached;
+        await move(id, EtapaSubmissao.RASCUNHO);
+        release();
+        await analysis;
+
+        expect(await queued()).toEqual([]);
+      },
+    );
+
+    it.each(OUTCOMES)(
+      'a %s desfeita não deixa aviso, e a nova tentativa avisa uma vez',
+      async (_, decision, kind, method) => {
+        const notices = app.get(Notices);
+        const real = notices[method].bind(notices);
+        const failing = jest
+          .spyOn(notices, method)
+          .mockImplementationOnce(async (tx, id) => {
+            await real(tx, id);
+            throw new Error('caiu antes de confirmar');
+          });
+
+        const id = await decide(decision);
+
+        expect(failing).toHaveBeenCalledTimes(1);
+        expect(await queued()).toEqual([]);
+        expect(await load(id)).toMatchObject({
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          triageAnswers: [],
+        });
+
+        await queue.runPending(at(5 * MINUTE));
+        expect(await queued()).toEqual([kind]);
+        failing.mockRestore();
+      },
+    );
+
+    it.each(OUTCOMES)(
+      'o aviso de %s some se a organização saiu antes do envio',
+      async (_, decision) => {
+        await decide(decision);
+        // Sem apagar o usuário, que levaria os avisos junto
+        await db.partner.update({
+          where: { id: partnerId },
+          data: { accountDeletedAt: new Date() },
+        });
+
+        await sendNotices();
+
+        expect(sent).toEqual([]);
+        expect(await queued()).toEqual([]);
+      },
+    );
+
+    it.each(['respondida', 'trocada por um envio sem resposta'])(
+      'pergunta %s antes do envio não vai por e-mail',
+      async (how) => {
+        const id = await decide(ASK);
+        if (how === 'respondida') {
+          await answer(id, 'Só no celular.');
+        } else {
+          await submit({ description: 'Mudei o texto.' }, id);
+        }
+
+        await sendNotices();
+
+        expect(sent).toEqual([]);
+        expect(await queued()).toEqual([]);
+      },
+    );
+
+    it('a pergunta seguinte gera aviso novo, e só ela é enviada', async () => {
+      const id = await decide(ASK);
+      await answer(id, 'Só no celular.');
+      ai.decision = {
+        ...ASK,
+        question: { text: 'Quantos livros?', exampleAnswer: 'Uns cem.' },
+      };
+      await queue.runPending();
+
+      expect(await queued()).toEqual(['triage_question', 'triage_question']);
+      await sendNotices();
+      expect(sent).toHaveLength(1);
+    });
+
+    it('devolvida duas vezes avisa duas, e só a última é enviada', async () => {
+      const id = await decide(BAR);
+      await submit({ description: 'Segunda versão.' }, id);
+      await queue.runPending();
+
+      expect(await queued()).toEqual(['demand_returned', 'demand_returned']);
+      await sendNotices();
+      expect(sent).toHaveLength(1);
+    });
+
+    it('reenviada e publicada de novo gera aviso novo', async () => {
+      const id = await decide(PUBLISH);
+      await sendNotices();
+      await move(id, EtapaSubmissao.RASCUNHO);
+      await submit({}, id);
+      await queue.runPending();
+
+      expect(await queued()).toEqual(['demand_published', 'demand_published']);
+      await sendNotices();
+      expect(sent).toHaveLength(2);
+    });
+
+    it('publicação que saiu do cardápio antes do envio não vai', async () => {
+      await db.partner.update({
+        where: { id: partnerId },
+        data: { classLimit: 1 },
+      });
+      const first = await decide(PUBLISH);
+      const course = await db.course.create({
+        data: {
+          professorId: teacherId,
+          name: 'Turma',
+          code: randomUUID(),
+          semester: '2026.2',
+          enrolledStudents: 30,
+        },
+      });
+      await db.project.create({
+        data: {
+          demandId: first,
+          courseId: course.id,
+          title: 'Projeto',
+          stage: EstagioProjeto.EM_NEGOCIACAO,
+        },
+      });
+
+      await sendNotices();
+
+      expect(sent).toEqual([]);
+      expect(await queued()).toEqual([]);
+    });
+
+    it('publicada sem IA, fora de produção, também avisa', async () => {
+      await submit();
+      await newQueue(
+        new ConfigService({ APP_ENV: 'development' }),
+        new AiService(db, { provider: null, prices: null }),
+      ).runPending();
+
+      expect(await queued()).toEqual(['demand_published']);
+    });
+  });
+
+  describe('envio que saiu da análise', () => {
+    const steps = () => ai.sent.map(({ step }) => step);
+
+    it.each(['retirado', 'reenviado'])(
+      '%s durante a busca: a segunda chamada não acontece',
+      async (how) => {
+        const id = await submit();
+        const { reached, release } = pauseAt('search');
+        const analysis = queue.runPending();
+        await reached;
+        await db.demand.update({
+          where: { id },
+          data: { stage: EtapaSubmissao.RASCUNHO },
+        });
+        if (how === 'reenviado') await submit({ description: 'Novo.' }, id);
+        release();
+        await analysis;
+
+        const old = ai.sent.filter(
+          ({ input }) => input.answers.today === answers.description,
+        );
+        expect(old.map(({ step }) => step)).toEqual(['search']);
+        expect(steps()).toEqual(
+          how === 'retirado' ? ['search'] : ['search', 'search', 'decision'],
+        );
+        expect(await queued()).toEqual(
+          how === 'retirado' ? [] : ['demand_published'],
+        );
+        expect(await db.triageJob.count()).toBe(0);
+      },
+    );
+
+    it('com a conta excluída durante a busca, nada mais vai à IA', async () => {
+      await submit();
+      const { reached, release } = pauseAt('search');
+      const analysis = queue.runPending();
+      await reached;
+      await call('post', '/org-portal/account/delete', {
+        typedEmail: orgEmail,
+      });
+      release();
+      await analysis;
+
+      expect(steps()).toEqual(['search']);
+    });
+
+    it('não repete a decisão que veio inválida', async () => {
+      ai.decision = { ...PUBLISH, courses: [] };
+      const id = await submit();
+      const { reached, release } = pauseAt('decision');
+      const analysis = queue.runPending();
+      await reached;
+      await db.demand.update({
+        where: { id },
+        data: { stage: EtapaSubmissao.RASCUNHO },
+      });
+      release();
+      await analysis;
+
+      expect(steps()).toEqual(['search', 'decision']);
+    });
+  });
+
+  it.each([
+    ['desiste', 0],
+    ['encerra o projeto', 1],
+  ])(
+    'organização que saiu: quando a última turma %s, ficam %i respostas',
+    async (how, kept) => {
+      ai.decision = ASK;
+      const id = await submit();
+      await queue.runPending();
+      await answer(id, 'Só no celular.');
+      ai.decision = PUBLISH;
+      await queue.runPending();
+      const course = await db.course.create({
+        data: {
+          professorId: teacherId,
+          name: 'Turma',
+          code: randomUUID(),
+          semester: '2026.2',
+          enrolledStudents: 30,
+        },
+      });
+      const closing = how !== 'desiste';
+      const project = await db.project.create({
+        data: {
+          demandId: id,
+          courseId: course.id,
+          title: 'Projeto',
+          stage: closing
+            ? EstagioProjeto.REGISTRADA
+            : EstagioProjeto.EM_NEGOCIACAO,
+          milestones: {
+            // Só falta encerrar: as etapas são concluídas em ordem
+            create: Object.values(EtapaProjeto).map((step) => ({
+              step,
+              dueAt: new Date(),
+              doneAt: step === EtapaProjeto.ENCERRAMENTO ? null : new Date(),
+            })),
+          },
+        },
+      });
+      await call('post', '/org-portal/account/delete', {
+        typedEmail: orgEmail,
+      });
+      expect((await load(id)).triageAnswers).toHaveLength(1);
+
+      if (closing) {
+        const response = await request(app.getHttpServer())
+          .patch(`/projects/${project.id}/milestones/closing`)
+          .set('Authorization', `Bearer ${teacherToken}`)
+          .send({ outcome: { summary: 'Entregue.', adoption: 'in_use' } });
+        expect(response.status).toBe(200);
+      } else {
+        const response = await request(app.getHttpServer())
+          .delete(`/projects/${project.id}/withdraw`)
+          .set('Authorization', `Bearer ${teacherToken}`);
+        expect(response.status).toBe(204);
+      }
+
+      const demand = await load(id);
+      expect(demand.stage).toBe(EtapaSubmissao.RASCUNHO);
+      expect(demand.triageAnswers).toHaveLength(kept);
+    },
+  );
+
+  const queued = async () =>
+    (
+      await db.emailNotice.findMany({
+        where: { userId: orgUserId },
+        orderBy: { id: 'asc' },
+      })
+    ).map(({ kind }) => kind);
+
+  const sendNotices = () => app.get(NoticeDispatcher).sendPending();
 
   it('pede a organização antes da demanda, a ordem da exclusão de conta', async () => {
     const id = await submit();

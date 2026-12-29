@@ -3,5 +3,8 @@ export const fakeNotices = () => ({
   project: jest.fn(),
   questionAsked: jest.fn(),
   questionAnswered: jest.fn(),
+  triageQuestion: jest.fn(),
+  demandPublished: jest.fn(),
+  demandReturned: jest.fn(),
   trackSeats: () => Promise.resolve(() => Promise.resolve()),
 });

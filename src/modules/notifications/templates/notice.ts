@@ -1,12 +1,16 @@
 import { escapeHtml, renderBaseLayout } from './baseLayout';
 
 export interface NoticePayload {
-  /** Título da demanda. É texto de usuário. */
-  title: string;
+  /** Título da demanda. É texto de usuário; alguns avisos não o levam. */
+  title?: string;
   /** Caminho da tela no site. */
   path: string;
   reason?: string;
   projectId?: number;
+  demandId?: number;
+  /** Envio da demanda a que o aviso se refere. */
+  submittedAt?: string;
+  answerId?: number;
   milestoneId?: number;
   dueAt?: string;
   step?: string;
@@ -68,6 +72,24 @@ const COPY = {
     body: ({ title }) =>
       `A organização respondeu sua pergunta sobre a demanda "${title}".`,
     action: 'Ler a resposta',
+  },
+  triage_question: {
+    subject: 'Falta uma informação em uma demanda de vocês',
+    body: ({ title }) =>
+      `Antes de publicar a demanda "${title}", temos uma pergunta. Respondam na plataforma.`,
+    action: 'Responder',
+  },
+  demand_published: {
+    subject: 'A demanda de vocês foi publicada',
+    body: ({ title }) =>
+      `A demanda "${title}" já está no cardápio. Os docentes podem ver e enviar propostas.`,
+    action: 'Ver a demanda',
+  },
+  demand_returned: {
+    subject: 'Uma demanda de vocês precisa de ajuste',
+    body: () =>
+      'Uma demanda de vocês não foi publicada. Abram a demanda para ver o motivo, mudar o texto e enviar de novo.',
+    action: 'Ver a demanda',
   },
   invitation: {
     subject: 'O L.E.I. indicou uma demanda para você',

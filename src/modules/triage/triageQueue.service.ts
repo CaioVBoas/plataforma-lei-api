@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, Prisma, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { Notices } from '../notices/notices.service';
 import { lockOrganization } from '../projects/projects.locks';
 import { AiService } from '../ai/ai.service';
 import { eraseTriageRunTexts } from './triageErasure';
@@ -45,6 +46,7 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly triage: TriageService,
     private readonly ai: AiService,
+    private readonly notices: Notices,
     config: ConfigService,
   ) {
     this.isProduction = config.get<string>('APP_ENV') === 'production';
@@ -179,29 +181,55 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `Demanda ${demand.id} publicada sem triagem: AI_PROVIDER não configurado.`,
       );
-      await this.finish(job, (tx) => publishAsWritten(tx, demand.id));
+      await this.finish(job, (tx) =>
+        publishAsWritten(tx, this.notices, demand.id),
+      );
       return;
     }
 
-    const result = await this.triage.triage({
-      demandId: demand.id,
-      answers: {
-        today: demand.description,
-        affected: demand.affectedAudience,
-        wouldHelp: demand.expectedOutcome ?? '',
-        canOffer: demand.offers.join('\n'),
+    const result = await this.triage.triage(
+      {
+        demandId: demand.id,
+        answers: {
+          today: demand.description,
+          affected: demand.affectedAudience,
+          wouldHelp: demand.expectedOutcome ?? '',
+          canOffer: demand.offers.join('\n'),
+        },
+        clarifications: demand.triageAnswers.map(({ question, answer }) => ({
+          question,
+          answer,
+        })),
+        round: demand.triageAnswers.length,
       },
-      clarifications: demand.triageAnswers.map(({ question, answer }) => ({
-        question,
-        answer,
-      })),
-      round: demand.triageAnswers.length,
-    });
-    if (!result.ok) return result;
+      () => this.isStillWaiting(job),
+    );
+    if (!result.ok) {
+      if (result.reason !== 'CANCELADA') return result;
+      await this.prisma.triageJob.deleteMany({ where: { id: job.id } });
+      this.logger.log(
+        `Demanda ${demand.id}: análise interrompida, o envio saiu da análise.`,
+      );
+      return;
+    }
 
     await this.finish(job, (tx) =>
-      writeTriage(tx, demand.id, demand.triageAnswers, result.triage),
+      writeTriage(
+        tx,
+        this.notices,
+        demand.id,
+        demand.triageAnswers,
+        result.triage,
+      ),
     );
+  }
+
+  /** Cada envio tem o próprio job: retirado ou reenviado, este some. */
+  private async isStillWaiting(job: TriageJob): Promise<boolean> {
+    const waiting = await this.prisma.triageJob.count({
+      where: { id: job.id, demand: { stage: EtapaSubmissao.EM_TRIAGEM } },
+    });
+    return waiting > 0;
   }
 
   /** Só grava se a demanda ainda espera por este envio. */

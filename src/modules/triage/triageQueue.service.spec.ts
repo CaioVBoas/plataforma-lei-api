@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AiService } from '../ai/ai.service';
+import { Notices } from '../notices/notices.service';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
 import { TriageQueue } from './triageQueue.service';
@@ -53,6 +54,7 @@ function build() {
     prisma as unknown as PrismaService,
     triage as unknown as TriageService,
     { isAvailable: true } as unknown as AiService,
+    {} as Notices,
     new ConfigService(),
   );
   return { queue, prisma, triage };
