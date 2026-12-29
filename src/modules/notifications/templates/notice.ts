@@ -68,7 +68,7 @@ const COPY = {
     body: ({ title, registered }) =>
       registered
         ? `A organização do projeto "${title}" saiu da plataforma. O projeto continua com a sua turma. Se precisar de ajuda, fale com o L.E.I.`
-        : `A organização da demanda "${title}" saiu da plataforma. A proposta continua aberta: você decide se registra o projeto ou desiste.`,
+        : `A organização da demanda "${title}" saiu da plataforma. O trabalho com a sua turma pode continuar. Se o projeto ainda não está no SIGAA, você decide se registra ou desiste.`,
     action: 'Abrir o projeto',
   },
   project_paused: {

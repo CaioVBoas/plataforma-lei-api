@@ -14,7 +14,7 @@ describe('avisos de saída durante o projeto', () => {
   it.each([
     [
       false,
-      'A organização da demanda "Fila" saiu da plataforma. A proposta continua aberta: você decide se registra o projeto ou desiste.',
+      'A organização da demanda "Fila" saiu da plataforma. O trabalho com a sua turma pode continuar. Se o projeto ainda não está no SIGAA, você decide se registra ou desiste.',
     ],
     [
       true,

@@ -454,22 +454,11 @@ export class Notices {
       });
       return waiting === 0;
     }
-    // Desistência, encerramento ou registro mudam o que o texto afirma.
     if (kind === 'organization_left_project') {
-      const unchanged = await db.project.count({
-        where: {
-          AND: [
-            COUNTING_PROJECT,
-            {
-              id: projectId,
-              stage: payload.registered
-                ? EstagioProjeto.REGISTRADA
-                : EstagioProjeto.EM_NEGOCIACAO,
-            },
-          ],
-        },
+      const ongoing = await db.project.count({
+        where: { AND: [COUNTING_PROJECT, { id: projectId }] },
       });
-      return unchanged === 0;
+      return ongoing === 0;
     }
     if (kind === 'step_overdue') {
       const pending = await db.projectMilestone.count({

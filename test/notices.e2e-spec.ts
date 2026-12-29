@@ -635,7 +635,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     await dispatcher().sendPending();
 
     expect(textsTo(s.negotiating)).toEqual([
-      expect.stringContaining('A proposta continua aberta'),
+      expect.stringContaining('O trabalho com a sua turma pode continuar'),
     ]);
     expect(textsTo(s.negotiating)[0]).toContain(
       `http://plei.invalid/projetos/${s.negotiatingId}`,
@@ -649,7 +649,20 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     expect(sent).toHaveLength(5);
   });
 
-  it('não envia o aviso da organização que saiu se o projeto mudou antes do envio', async () => {
+  it('avisa que a organização saiu mesmo se o projeto foi registrado antes do envio', async () => {
+    const s = await linkedScenario();
+    await deleteOrganization(s.organization).expect(204);
+    await db.project.update({
+      where: { id: s.negotiatingId },
+      data: { stage: 'REGISTRADA' },
+    });
+
+    await dispatcher().sendPending();
+
+    expect(mailsTo(s.negotiating)).toHaveLength(1);
+  });
+
+  it('não envia o aviso da organização que saiu se o projeto acabou antes do envio', async () => {
     const s = await linkedScenario();
     await deleteOrganization(s.organization).expect(204);
 
