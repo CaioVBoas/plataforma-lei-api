@@ -112,6 +112,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
   });
 
   beforeEach(async () => {
+    jest.restoreAllMocks();
     await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
     sent.length = 0;
     failing = false;
@@ -479,6 +480,11 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     await notices.overdueSteps(db, new Date());
 
     expect(await queued(open.professor)).toEqual(['step_overdue']);
+    const [year, month, day] = dueIn(-1).toISOString().slice(0, 10).split('-');
+    const { payload } = await db.emailNotice.findFirstOrThrow({
+      where: { userId: open.professor.userId },
+    });
+    expect(payload).toMatchObject({ due: `${day}/${month}/${year}` });
     for (const professor of others) {
       expect(await queued(professor)).toEqual([]);
     }
