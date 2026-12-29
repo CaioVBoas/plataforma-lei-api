@@ -56,6 +56,31 @@ export async function visibleAutomaticInvitations(
 }
 
 /**
+ * A indicação segue aberta ao docente e o match dele está sendo refeito: ela
+ * pode voltar a aparecer.
+ */
+export async function isAwaitingMatch(
+  prisma: Prisma.TransactionClient,
+  professorId: number,
+  invitationId: number,
+): Promise<boolean> {
+  const waiting = await prisma.demandInvitation.count({
+    where: {
+      id: invitationId,
+      professorId,
+      automatic: true,
+      demand: {
+        AND: [
+          openFor(professorId, await matchableDemand(prisma)),
+          { matchJobs: { some: { professorId } } },
+        ],
+      },
+    },
+  });
+  return waiting > 0;
+}
+
+/**
  * Preenche as vagas de indicação de cada docente com os matches fortes já
  * calculados. Pode ser chamada depois de qualquer mudança que abra ou feche uma
  * vaga, na mesma transação.

@@ -39,7 +39,10 @@ import {
 import { TECHNICAL_TEXT_PROMPT } from './../src/modules/technicalText/technicalText.prompt';
 import { TechnicalTextQueue } from './../src/modules/technicalText/technicalTextQueue.service';
 import { TechnicalTextService } from './../src/modules/technicalText/technicalText.service';
-import { NoticeDispatcher } from './../src/modules/notices/noticeDispatcher.service';
+import {
+  MATCH_WAIT_MS,
+  NoticeDispatcher,
+} from './../src/modules/notices/noticeDispatcher.service';
 import {
   EmailSender,
   SendMailOptions,
@@ -1807,6 +1810,59 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         );
         expect(sent[0].text).not.toContain('L.E.I.');
         expect(await send()).toEqual([]);
+      });
+
+      const noticesOfTeacher = () =>
+        db.emailNotice.findMany({
+          where: { kind: 'automatic_invitation' },
+          select: { attempts: true, sentAt: true, failedAt: true },
+        });
+
+      it('com o match sendo refeito, espera sem gastar tentativa e envia depois', async () => {
+        await publishDirect(1);
+        const courseId = await createCourse();
+        await queue.runPending();
+        await patchCourse(courseId, { skills: ['Banco de dados'] });
+
+        expect(await send()).toEqual([]);
+        expect(await noticesOfTeacher()).toEqual([
+          { attempts: 0, sentAt: null, failedAt: null },
+        ]);
+
+        await queue.runPending();
+        mails.length = 0;
+        await app.get(NoticeDispatcher).sendPending(at(MATCH_WAIT_MS + MINUTE));
+
+        expect(mails.map((mail) => mail.subject)).toEqual([SUBJECT]);
+      });
+
+      it('se o match refeito sai mais fraco, o aviso é descartado', async () => {
+        await publishDirect(1);
+        const courseId = await createCourse();
+        await queue.runPending();
+        ai.strengths = { 'Turma do ensaio': 'good' };
+        await patchCourse(courseId, { skills: ['Banco de dados'] });
+        expect(await send()).toEqual([]);
+
+        await queue.runPending();
+        mails.length = 0;
+        await app.get(NoticeDispatcher).sendPending(at(MATCH_WAIT_MS + MINUTE));
+
+        expect(mails).toEqual([]);
+        expect(await noticesOfTeacher()).toEqual([]);
+      });
+
+      it('match que não fica pronto não segura o aviso para sempre', async () => {
+        await publishDirect(1);
+        const courseId = await createCourse();
+        await queue.runPending();
+        await patchCourse(courseId, { skills: ['Banco de dados'] });
+
+        await app.get(NoticeDispatcher).sendPending(at(49 * 60 * MINUTE));
+
+        expect(await noticesOfTeacher()).toMatchObject([
+          { sentAt: null, failedAt: expect.any(Date) as Date },
+        ]);
       });
 
       it('indicação que deixou de valer antes do envio é descartada', async () => {

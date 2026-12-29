@@ -28,6 +28,8 @@ const VALIDITY_MS = 48 * 60 * 60 * 1000;
  */
 const LEASE_MS = 5 * 60 * 1000;
 const MAX_WAIT_MS = 2 * 60 * 60 * 1000;
+/** Quanto o aviso de indicação espera o match ficar pronto para olhar de novo. */
+export const MATCH_WAIT_MS = 5 * 60 * 1000;
 /** Espera depois de cada falha: 1, 5, 25 minutos e então 2 horas. */
 const backoffMs = (attempts: number) =>
   Math.min(60_000 * 5 ** (attempts - 1), MAX_WAIT_MS);
@@ -140,8 +142,24 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
     }
 
     const payload = notice.payload as unknown as NoticePayload;
-    if (await this.notices.isStale(this.prisma, notice.kind, payload)) {
+    const standing = await this.notices.standing(
+      this.prisma,
+      notice.kind,
+      payload,
+    );
+    if (standing === 'stale') {
       await this.prisma.emailNotice.deleteMany({ where });
+      return;
+    }
+    if (standing === 'recalculating') {
+      // Não houve envio: a tentativa volta. A validade do aviso limita a espera
+      await this.prisma.emailNotice.updateMany({
+        where,
+        data: {
+          attempts: { decrement: 1 },
+          nextAttemptAt: new Date(now.getTime() + MATCH_WAIT_MS),
+        },
+      });
       return;
     }
 

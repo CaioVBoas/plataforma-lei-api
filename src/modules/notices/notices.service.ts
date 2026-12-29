@@ -8,7 +8,11 @@ import {
 } from '@prisma/client';
 import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { recifeDay, toDay } from '../../common/utils/recifeDay';
-import { visibleAutomaticInvitations } from '../matchmaking/automaticInvitations';
+import { PrismaService } from '../../database/prisma.service';
+import {
+  isAwaitingMatch,
+  visibleAutomaticInvitations,
+} from '../matchmaking/automaticInvitations';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
@@ -357,6 +361,32 @@ export class Notices {
           },
         })),
       ),
+    );
+  }
+
+  /**
+   * Na hora do envio. `recalculating`: o match da indicação está sendo refeito,
+   * e só depois dele se sabe se ela vale.
+   */
+  async standing(
+    prisma: PrismaService,
+    kind: string,
+    payload: NoticePayload,
+  ): Promise<'valid' | 'stale' | 'recalculating'> {
+    return prisma.$transaction(
+      async (tx) => {
+        if (!(await this.isStale(tx, kind, payload))) return 'valid';
+        const awaiting =
+          kind === 'automatic_invitation' &&
+          (await isAwaitingMatch(
+            tx,
+            payload.professorId!,
+            payload.invitationId!,
+          ));
+        return awaiting ? 'recalculating' : 'stale';
+      },
+      // Uma só fotografia: o match pode gravar entre uma consulta e outra
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
   }
 

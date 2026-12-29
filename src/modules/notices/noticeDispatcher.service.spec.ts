@@ -1,7 +1,11 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service';
-import { MAX_ATTEMPTS, NoticeDispatcher } from './noticeDispatcher.service';
+import {
+  MATCH_WAIT_MS,
+  MAX_ATTEMPTS,
+  NoticeDispatcher,
+} from './noticeDispatcher.service';
 import { Notices } from './notices.service';
 
 const NOW = new Date('2026-12-28T12:00:00Z');
@@ -29,7 +33,7 @@ describe('NoticeDispatcher', () => {
   const sender = { send: jest.fn() };
   const notices = {
     enabled: true,
-    isStale: jest.fn(),
+    standing: jest.fn(),
     overdueSteps: jest.fn(),
     purge: jest.fn(),
   };
@@ -48,7 +52,7 @@ describe('NoticeDispatcher', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     prisma.user.findUnique.mockResolvedValue({ email: 'olga@ong.org' });
-    notices.isStale.mockResolvedValue(false);
+    notices.standing.mockResolvedValue('valid');
     dispatcher = new NoticeDispatcher(
       prisma as unknown as PrismaService,
       sender,
@@ -155,13 +159,27 @@ describe('NoticeDispatcher', () => {
 
   it('não envia o que deixou de valer', async () => {
     queue(notice({ kind: 'step_overdue' }));
-    notices.isStale.mockResolvedValue(true);
+    notices.standing.mockResolvedValue('stale');
 
     await run();
 
     expect(sender.send).not.toHaveBeenCalled();
     expect(prisma.emailNotice.deleteMany).toHaveBeenCalledWith({
       where: { id: 7 },
+    });
+  });
+
+  it('com o match sendo refeito, espera sem gastar a tentativa', async () => {
+    queue(notice({ kind: 'automatic_invitation', attempts: 3 }));
+    notices.standing.mockResolvedValue('recalculating');
+
+    await run();
+
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(prisma.emailNotice.deleteMany).not.toHaveBeenCalled();
+    expectUpdate({
+      attempts: { decrement: 1 },
+      nextAttemptAt: after(MATCH_WAIT_MS),
     });
   });
 
