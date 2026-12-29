@@ -186,6 +186,20 @@ describe('TechnicalTextService', () => {
       },
     );
 
+    it('recusa versão que repete a doença de alguém', async () => {
+      const health = { kind: 'SAUDE' as const, excerpt: 'pressão alta' };
+      enqueue({
+        people: [josefa, health],
+        technicalText: `${TRANSLATED.technicalText} A responsável tem pressão alta.`,
+      });
+      enqueue({ people: [josefa, health] });
+
+      expect(await translate(`${answer} Ela tem pressão alta.`)).toMatchObject({
+        technicalText: TRANSLATED.technicalText,
+        runId: 2,
+      });
+    });
+
     it('informa quem a resposta cita, e só quem está nela', async () => {
       enqueue({
         people: [josefa, { kind: 'NOME', excerpt: 'Maria Inventada' }],
