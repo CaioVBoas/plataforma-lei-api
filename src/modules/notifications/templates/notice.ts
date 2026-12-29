@@ -6,7 +6,9 @@ export interface NoticePayload {
   /** Caminho da tela no site. */
   path: string;
   reason?: string;
+  projectId?: number;
   milestoneId?: number;
+  dueAt?: string;
   step?: string;
   due?: string;
   registered?: boolean;

@@ -634,15 +634,19 @@ export class OrgDemandsService {
       : partner.name;
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.demandQuestion.update({
-        where: { id: questionId },
+      // Regravar o mesmo texto, como num clique duplo, não é resposta nova.
+      const { count } = await tx.demandQuestion.updateMany({
+        where: {
+          id: questionId,
+          OR: [{ answerText: null }, { answerText: { not: answer } }],
+        },
         data: {
           answerText: answer,
           answeredBy,
           answeredAt: new Date(),
         },
       });
-      await this.notices.questionAnswered(tx, questionId);
+      if (count > 0) await this.notices.questionAnswered(tx, questionId);
     });
 
     const updatedDemand = await this.prisma.demand.findUnique({

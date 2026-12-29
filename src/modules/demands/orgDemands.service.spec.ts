@@ -48,6 +48,7 @@ describe('OrgDemandsService', () => {
     demandQuestion: {
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     demandSkill: {
       deleteMany: jest.fn(),
@@ -783,7 +784,7 @@ describe('OrgDemandsService', () => {
         id: 10,
         demandId: 1,
       });
-      prismaMock.demandQuestion.update.mockResolvedValue({ id: 10 });
+      prismaMock.demandQuestion.updateMany.mockResolvedValue({ count: 1 });
 
       const updatedDemand = {
         id: 1,
@@ -823,8 +824,14 @@ describe('OrgDemandsService', () => {
         'Serão semanais via Google Meet.',
       );
 
-      expect(prismaMock.demandQuestion.update).toHaveBeenCalledWith({
-        where: { id: 10 },
+      expect(prismaMock.demandQuestion.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 10,
+          OR: [
+            { answerText: null },
+            { answerText: { not: 'Serão semanais via Google Meet.' } },
+          ],
+        },
         data: expect.objectContaining({
           answerText: 'Serão semanais via Google Meet.',
           answeredBy: 'Renata Vasconcelos, Hospital das Clínicas',

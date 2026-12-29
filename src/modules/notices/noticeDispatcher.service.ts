@@ -15,7 +15,11 @@ import { Notices } from './notices.service';
 
 const TICK_MS = 30_000;
 const BATCH = 50;
-export const MAX_ATTEMPTS = 5;
+/**
+ * Com a espera máxima, 48 horas dão menos de 30 tentativas. O teto só segura
+ * um aviso que faça o processo morrer no meio do envio, repetidamente.
+ */
+export const MAX_ATTEMPTS = 40;
 /** Aviso que não saiu nesse prazo já não interessa a ninguém. */
 const VALIDITY_MS = 48 * 60 * 60 * 1000;
 /**
@@ -23,8 +27,10 @@ const VALIDITY_MS = 48 * 60 * 60 * 1000;
  * com folga dos prazos do SMTP; se o processo morrer no meio, o aviso volta.
  */
 const LEASE_MS = 5 * 60 * 1000;
-/** Espera depois de cada falha: 1, 5, 25 e 125 minutos. */
-const backoffMs = (attempts: number) => 60_000 * 5 ** (attempts - 1);
+const MAX_WAIT_MS = 2 * 60 * 60 * 1000;
+/** Espera depois de cada falha: 1, 5, 25 minutos e então 2 horas. */
+const backoffMs = (attempts: number) =>
+  Math.min(60_000 * 5 ** (attempts - 1), MAX_WAIT_MS);
 
 @Injectable()
 export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
@@ -59,13 +65,14 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** Uma vez por dia procura etapas atrasadas; a cada passo, envia a fila. */
+  /** A cada passo envia a fila; uma vez por dia, faz a limpeza e os atrasos. */
   async tick(now = new Date()): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       const day = recifeDay(now);
       if (day !== this.sweptDay) {
+        await this.notices.purge(this.prisma, now);
         await this.notices.overdueSteps(this.prisma, now);
         this.sweptDay = day;
       }

@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
-import { createHash } from 'node:crypto';
+import {
+  EstagioProjeto,
+  EtapaProjeto,
+  EtapaSubmissao,
+  Prisma,
+} from '@prisma/client';
 import { recifeDay } from '../../common/utils/recifeDay';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
@@ -12,6 +16,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Até quantos dias depois do vencimento ainda se avisa: aviso velho não sai. */
 const OVERDUE_WINDOW_DAYS = 2;
+
+/** Por quanto tempo um aviso enviado ou desistido fica guardado. */
+const RETENTION_DAYS = 30;
 
 const STEP_NAMES: Record<EtapaProjeto, string> = {
   [EtapaProjeto.PLANO]: 'Revisar o plano',
@@ -28,6 +35,7 @@ const teacherPath = {
 };
 const organizationPath = (demandId: number) =>
   `/organizacao/demandas/${demandId}`;
+const QUESTIONS_TAB = '?aba=perguntas';
 
 const TEACHERS_OF_COURSE = {
   select: {
@@ -104,6 +112,7 @@ export class Notices {
       : teachersOf(course);
     const payload = {
       title: demand.title,
+      projectId,
       path: forOrganization
         ? organizationPath(demand.id)
         : teacherPath.project(projectId),
@@ -142,7 +151,10 @@ export class Notices {
         kind: 'question_asked',
         userId: demand.partner.userId,
         key: `question-${questionId}`,
-        payload: { title: demand.title, path: organizationPath(demand.id) },
+        payload: {
+          title: demand.title,
+          path: `${organizationPath(demand.id)}${QUESTIONS_TAB}`,
+        },
       },
     ]);
   }
@@ -152,25 +164,25 @@ export class Notices {
     questionId: number,
   ): Promise<void> {
     if (!this.enabled) return;
-    const { demand, teacher, answerText } =
+    const { demand, teacher, answeredAt } =
       await tx.demandQuestion.findUniqueOrThrow({
         where: { id: questionId },
         select: {
-          answerText: true,
+          answeredAt: true,
           teacher: { select: { userId: true } },
           demand: { select: { id: true, title: true } },
         },
       });
-    // Gravar a mesma resposta de novo não avisa; mudar a resposta avisa.
-    const answer = createHash('sha256')
-      .update(answerText ?? '')
-      .digest('hex');
     await this.add(tx, [
       {
         kind: 'question_answered',
         userId: teacher.userId,
-        key: `question-${questionId}-${answer}`,
-        payload: { title: demand.title, path: teacherPath.demand(demand.id) },
+        // Cada resposta gravada é um acontecimento, mesmo com texto repetido.
+        key: `question-${questionId}-${answeredAt?.toISOString()}`,
+        payload: {
+          title: demand.title,
+          path: `${teacherPath.demand(demand.id)}${QUESTIONS_TAB}`,
+        },
       },
     ]);
   }
@@ -282,6 +294,7 @@ export class Notices {
           key: `milestone-${id}`,
           payload: {
             milestoneId: id,
+            dueAt: dueAt.toISOString(),
             title: project.demand.title,
             path: teacherPath.project(project.id),
             step: STEP_NAMES[step],
@@ -298,17 +311,38 @@ export class Notices {
     );
   }
 
-  /** A etapa pode ter sido feita, ou o projeto encerrado, enquanto o aviso esperava. */
+  /** O que o aviso diz pode ter deixado de valer enquanto ele esperava. */
   async isStale(
     db: Prisma.TransactionClient,
     kind: string,
-    { milestoneId }: NoticePayload,
+    { projectId, milestoneId, dueAt }: NoticePayload,
   ): Promise<boolean> {
-    if (kind !== 'step_overdue') return false;
-    const pending = await db.projectMilestone.count({
-      where: { id: milestoneId, doneAt: null, project: COUNTING_PROJECT },
+    if (kind === 'proposal_received') {
+      const waiting = await db.project.count({
+        where: { id: projectId, stage: EstagioProjeto.ENVIADA },
+      });
+      return waiting === 0;
+    }
+    if (kind === 'step_overdue') {
+      const pending = await db.projectMilestone.count({
+        where: {
+          id: milestoneId,
+          doneAt: null,
+          // Adiada, a etapa volta a ser avisada se vencer de novo.
+          dueAt: { lte: dueAt },
+          project: COUNTING_PROJECT,
+        },
+      });
+      return pending === 0;
+    }
+    return false;
+  }
+
+  async purge(db: Prisma.TransactionClient, now: Date): Promise<void> {
+    const limit = new Date(now.getTime() - RETENTION_DAYS * DAY_MS);
+    await db.emailNotice.deleteMany({
+      where: { OR: [{ sentAt: { lt: limit } }, { failedAt: { lt: limit } }] },
     });
-    return pending === 0;
   }
 
   private async add(

@@ -31,6 +31,7 @@ describe('NoticeDispatcher', () => {
     enabled: true,
     isStale: jest.fn(),
     overdueSteps: jest.fn(),
+    purge: jest.fn(),
   };
   let dispatcher: NoticeDispatcher;
 
@@ -77,7 +78,8 @@ describe('NoticeDispatcher', () => {
   it.each([
     [1, 60_000],
     [2, 5 * 60_000],
-    [4, 125 * 60_000],
+    [4, 120 * 60_000],
+    [30, 120 * 60_000],
   ])('na falha %i espera %i ms', async (attempts, wait) => {
     queue(notice({ attempts }));
     sender.send.mockRejectedValue(new Error('smtp'));
@@ -145,5 +147,6 @@ describe('NoticeDispatcher', () => {
 
     await dispatcher.tick(new Date('2026-12-29T03:00:00Z'));
     expect(notices.overdueSteps).toHaveBeenCalledTimes(2);
+    expect(notices.purge).toHaveBeenCalledTimes(2);
   });
 });
