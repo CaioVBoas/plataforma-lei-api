@@ -389,12 +389,14 @@ export class DisciplinesService {
   }
 
   private toDto(course: CourseRow): DisciplineDto {
-    const coTeachers: CoTeacherDto[] = course.coTeachers.map(
-      ({ professor }) => ({
+    // O Prisma lê cada relação numa consulta: o colega apagado entre duas delas
+    // chega nulo, apesar do tipo, e já não é da turma.
+    const coTeachers: CoTeacherDto[] = course.coTeachers
+      .filter(({ professor }) => professor?.user)
+      .map(({ professor }) => ({
         email: professor.user.email,
         name: professor.name,
-      }),
-    );
+      }));
     return {
       id: String(course.id),
       name: course.name,

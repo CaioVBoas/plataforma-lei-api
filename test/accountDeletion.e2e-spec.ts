@@ -21,6 +21,7 @@ import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
 import { AccountService } from './../src/modules/account/account.service';
+import { DisciplinesService } from './../src/modules/disciplines/disciplines.service';
 
 const SEMESTER = `e2e-${randomUUID()}`;
 const STEPS = Object.values(EtapaProjeto);
@@ -50,7 +51,7 @@ describe('Exclusão de conta (Postgres real)', () => {
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),
     );
-    await app.init();
+    await app.listen(0);
     db = app.get(PrismaService);
     jwt = app.get(JwtService);
 
@@ -634,6 +635,48 @@ describe('Exclusão de conta (Postgres real)', () => {
         await other.end();
       }
     });
+
+    it.each([
+      [
+        'a própria conta',
+        (_: number, leaving: Account) =>
+          app.get(AccountService).get(String(leaving.userId)),
+        /não encontrado/,
+      ],
+      [
+        'a turma dividida com quem sai',
+        (course: number, _: Account, owner: Account) =>
+          app.get(DisciplinesService).get(String(owner.userId), course),
+        undefined,
+      ],
+    ])(
+      'não quebra a leitura de %s durante a exclusão',
+      async (_, read, refusal) => {
+        const owner = await createProfessor();
+        const leaving = await createProfessor();
+        const course = await createCourse(owner.id, [leaving.id]);
+        const other = new Client({
+          connectionString: process.env.DATABASE_URL,
+        });
+        await other.connect();
+        try {
+          await other.query('BEGIN');
+          await other.query('DELETE FROM users WHERE id = $1', [
+            leaving.userId,
+          ]);
+          await other.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+          const reading = read(course, leaving, owner);
+          const checked = refusal
+            ? expect(reading).rejects.toThrow(refusal)
+            : expect(reading).resolves.toMatchObject({ coTeachers: [] });
+          await waitForBlocked(1);
+          await other.query('COMMIT');
+          await checked;
+        } finally {
+          await other.end();
+        }
+      },
+    );
 
     it('impede remover o último co-docente depois que o responsável saiu', async () => {
       const owner = await createProfessor();

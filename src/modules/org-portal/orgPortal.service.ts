@@ -93,8 +93,9 @@ function toOrgResponse(project: OrgProject) {
         email: toVisibleEmail(professor.user.email),
       }),
     },
+    // Colega apagado no meio da leitura chega nulo, apesar do tipo.
     coTeachers: linked
-      ? (coTeachers ?? []).map((entry) => entry.professor.name)
+      ? (coTeachers ?? []).flatMap((entry) => entry.professor?.name ?? [])
       : [],
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,

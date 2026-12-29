@@ -99,6 +99,18 @@ describe('OrgPortalService', () => {
     expect(result.professor.email).toBe('');
   });
 
+  it('ignora o co-docente apagado no meio da leitura', async () => {
+    prisma.project.findFirst.mockResolvedValue({
+      ...dbProject,
+      course: {
+        ...dbProject.course,
+        coTeachers: [{ professor: null }, { professor: { name: 'Bento' } }],
+      },
+    });
+
+    expect((await service.findOne('2', 1)).coTeachers).toEqual(['Bento']);
+  });
+
   it('nunca seleciona a anotação pedagógica das etapas', async () => {
     prisma.project.findMany.mockResolvedValue([dbProject]);
     await service.findAll('2');

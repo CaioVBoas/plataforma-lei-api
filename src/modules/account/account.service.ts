@@ -59,7 +59,9 @@ export class AccountService {
       select: ACCOUNT_SELECT,
     });
 
-    if (!professor) {
+    // O Prisma lê o usuário numa segunda consulta: se a conta é apagada entre
+    // as duas, ele chega nulo, apesar do tipo.
+    if (!professor?.user) {
       throw new NotFoundException(PROFESSOR_NOT_FOUND);
     }
 
