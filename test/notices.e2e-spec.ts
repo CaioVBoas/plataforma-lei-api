@@ -707,7 +707,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     return (await response!).status;
   }
 
-  it('pergunta feita enquanto a organização sai não falha nem deixa aviso', async () => {
+  it('pergunta feita enquanto a organização sai é recusada, sem pergunta nem aviso', async () => {
     const { professor, organization, demandId } = await scenario();
 
     const status = await during(
@@ -725,7 +725,9 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
         }).then((response) => response),
     );
 
-    expect(status).toBe(201);
+    // Conferida depois da trava: a organização já saiu, então não há lugar
+    expect(status).toBe(400);
+    expect(await db.demandQuestion.count({ where: { demandId } })).toBe(0);
     expect(await queued(organization)).toEqual([]);
   });
 
