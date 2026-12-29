@@ -79,7 +79,7 @@ describe('TriageQueue (timers e falhas)', () => {
     jest.restoreAllMocks();
   });
 
-  it('acorda a fila a cada tick', async () => {
+  it('acorda a fila a cada tick', () => {
     const { queue } = build();
     const wake = jest.spyOn(queue, 'wake').mockReturnValue();
 
