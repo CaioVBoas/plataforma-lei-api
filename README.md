@@ -203,7 +203,7 @@ Tudo roda em uma transação, e o token antigo deixa de valer na hora.
 
 Os outros textos livres (demanda, pergunta, resposta, plano registrado) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
 
-`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda e a resposta a pergunta. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda, a resposta a pergunta e a definição do limite de turmas. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ### Da proposta ao projeto
 
@@ -244,7 +244,8 @@ Cada aviso nasce como uma linha em `email_notices`, na mesma transação do acon
 | --- | --- |
 | Proposta enviada | organização |
 | Aceite, recusa e desistência da organização (com o motivo, se houver) | docentes da turma |
-| Desistência do docente (com o motivo, se houver), ou exclusão da conta com turma em negociação | organização |
+| Desistência do docente (com o motivo, se houver), ou exclusão da conta dele com proposta enviada ou em negociação numa turma sem outro docente | organização |
+| A organização excluiu a conta com proposta sem resposta | docentes da turma, um aviso por proposta. Turma em negociação ou registrada não é avisada |
 | Pergunta sobre a demanda | organização |
 | Resposta à pergunta | quem perguntou |
 | Demanda marcada com "Avise-me" abriu lugar | quem marcou |
@@ -255,7 +256,7 @@ A indicação de demanda já tem o texto e o método `Notices.invited`, mas aind
 - Vários processos da API podem rodar juntos: cada aviso é reservado com `FOR UPDATE SKIP LOCKED`. Se um processo morrer entre o envio e a gravação de `sentAt`, o aviso volta depois de 5 minutos e o e-mail pode chegar duas vezes.
 - Falha no SMTP não afeta a ação da pessoa. O envio é tentado de novo depois de 1, 5 e 25 minutos e então a cada 2 horas, até o aviso completar 48 horas; aí recebe `failedAt`.
 - Na hora de enviar, o aviso que deixou de valer é descartado: proposta nova que já foi respondida ou apagada, e atraso de etapa concluída ou adiada.
-- Avisos enviados ou com falha são apagados depois de 30 dias. Os de uma conta excluída saem na própria exclusão.
+- Avisos enviados ou com falha são apagados depois de 30 dias. Os de uma conta excluída saem na própria exclusão, e ela não entra mais na fila, mesmo quando o cadastro continua anonimizado. Um envio que já estava em andamento ainda pode chegar.
 - Aviso com mais de 48 horas não é enviado, e com `MAIL_ENABLED` diferente de `true` nada entra na fila. Ligar o envio depois não dispara avisos antigos.
 - Para parar o envio, desligue `MAIL_ENABLED` e reinicie a API.
 
@@ -268,7 +269,7 @@ A indicação de demanda já tem o texto e o método `Notices.invited`, mas aind
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
 | **Cardápio** | Demandas publicadas de organizações com lugar para mais uma turma. Atingido o limite, todas as demandas da organização saem; voltam quando um lugar abre | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Avise-me** | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Avise-me** | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Quando abre um lugar, quem marcou recebe um [e-mail de aviso](#e-mails-de-aviso) | `POST /demands/:id/watch` |
 | **Proposta** | O docente oferece uma turma para a demanda. A organização aceita ou recusa. Várias propostas convivem na mesma demanda, e um docente não vê as dos outros. Turma recusada não propõe de novo para a mesma demanda | `Project` com `stage` `ENVIADA`, `EM_NEGOCIACAO`, `RECUSADA` ou `DESISTIDA` |
 | **Projeto** | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos | `Project` com `stage` `REGISTRADA` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
