@@ -11,7 +11,7 @@ describe('PanelService', () => {
       EtapaProjeto.FINAL,
     ];
     const tx = {
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([{ email: 'docente@ufpe.br' }]),
       project: {
         findFirst: jest.fn().mockResolvedValue({
           stage: EstagioProjeto.EM_NEGOCIACAO,
