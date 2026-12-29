@@ -6,7 +6,19 @@ Instruções para quem programa com IA neste repositório (Claude Code, Codex, C
 
 API da Plataforma LEI (L.E.I., CIn/UFPE), em NestJS 11, Prisma 7 e PostgreSQL 16. O frontend é o [plataforma-lei-web](https://github.com/CaioVBoas/plataforma-lei-web).
 
-**O fluxo do LEI em um parágrafo.** Uma organização de fora da UFPE escreve uma **demanda**, que é um problema real. O L.E.I. faz a **triagem** e, se aprovar, a demanda entra no **cardápio**. Um docente reserva a demanda por 7 dias e a leva para uma **disciplina** (a turma) que leciona no semestre. Isso cria o **projeto**, que passa por etapas com prazos tirados do calendário acadêmico. O texto da proposta é o **plano SIGAA** do projeto. O glossário completo, com o nome de cada termo no código, está na seção "Glossário do domínio" do README.
+**O fluxo do LEI em um parágrafo.** Uma organização (ONG, órgão público, coletivo ou unidade da UFPE) conta um problema real em linguagem leiga: é a **demanda**. A IA faz a **triagem** e compara a demanda com as ementas, para ordenar o **cardápio** de cada docente e indicar as que mais combinam. O docente envia uma **proposta** com uma **turma**. A organização aceita ou recusa, e cada aceite conta no limite de turmas dela. Depois do aceite, os dois combinam escopo, entregas e datas no **painel**. O registro no SIGAA transforma a proposta em **projeto** e trava o plano. Depois vêm a entrega parcial, a entrega final e a confirmação da organização.
+
+Este é o fluxo decidido. Enquanto os PRs dele não entrarem, a `develop` ainda tem a reserva de 7 dias e publica a demanda sem triagem.
+
+- **Demanda** (`Demand`): o problema trazido pela organização.
+- **Triagem**: análise da demanda pela IA antes de ir para o cardápio.
+- **Cardápio** (`GET /demands/menu`): demandas que o docente pode levar.
+- **Indicação**: demanda sugerida a um docente.
+- **Turma** (`Course`): turma do docente no semestre. Nos textos, use "turma", não "disciplina".
+- **Proposta** e **Projeto** (`Project`): o mesmo registro. Vira projeto no registro do SIGAA.
+- **Painel**: onde os dois lados combinam escopo, entregas e datas.
+
+O glossário completo, com o nome de cada termo no código, está na seção "Glossário do domínio" do README.
 
 ## Como trabalhar
 
@@ -63,9 +75,9 @@ A lista de módulos, rotas e papéis está na seção "Arquitetura" do README.
 
 - Acesso controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller.
 - Toda entrada passa por DTO com class-validator. Campos desconhecidos são recusados (`forbidNonWhitelisted`).
-- Regra de negócio violada responde `422` com `BusinessRuleException`.
+- Em código novo, regra de negócio violada responde `422` com `BusinessRuleException`, entrada inválida responde `400` e duplicidade responde `409`. Há services antigos que usam `400` ou `409` para regra de negócio: não mude o status sem ajustar o site.
 - O banco usa enums em português (`DOCENTE`) e a API expõe em inglês (`PROFESSOR`). A tradução fica em `src/common/mappers/`.
-- Todo endpoint aparece no Swagger. O frontend usa o Swagger como contrato, e os ids trafegam como string.
+- Todo endpoint aparece no Swagger, que é o contrato com o frontend. Os ids trafegam como string, exceto em `projects`, onde são números.
 - Comentário explica o porquê, não o que o código já diz.
 
 ## Banco e migrations
@@ -80,4 +92,5 @@ A lista de módulos, rotas e papéis está na seção "Arquitetura" do README.
 - Branch a partir da `develop`, com o código do Jira no nome (ex.: `PLEI-42`).
 - Commits no padrão `tipo(escopo): descrição (PLEI-XX)`, em português. Exemplo: `feat(demands): filtrar por nível (PLEI-42)`.
 - PR pequeno, para a `develop`, com uma tarefa por PR. A `main` é produção.
-- Nunca faça commit do `.env` nem de qualquer segredo (`JWT_SECRET`, senhas de SMTP, chaves de IA). Variável nova entra no `.env.example` sem o valor e na tabela de variáveis do README.
+- Nunca faça commit do `.env` nem de segredo real (`JWT_SECRET` de produção, senhas de SMTP, chaves de IA). Variável nova entra no `.env.example` e na tabela do README. Segredo entra vazio; configuração comum pode ter um padrão local.
+- A IA só faz commit ou push com autorização explícita de quem está conduzindo a tarefa.
