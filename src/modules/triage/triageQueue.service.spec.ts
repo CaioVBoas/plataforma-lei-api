@@ -1,0 +1,126 @@
+import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EtapaSubmissao, TriageJob } from '@prisma/client';
+import { PrismaService } from '../../database/prisma.service';
+import { AiService } from '../ai/ai.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { TriageService } from './triage.service';
+import { TriageResult } from './triage.types';
+import { TriageQueue } from './triageQueue.service';
+
+const START = new Date('2026-12-29T12:00:00Z');
+const MINUTE = 60_000;
+const TICK = 15_000;
+const LEASE = 2 * MINUTE;
+const FIRST_WAIT = MINUTE;
+
+function jobFixture(): TriageJob {
+  return {
+    id: 9,
+    demandId: 4,
+    failures: 0,
+    invalidOutputs: 0,
+    nextAttemptAt: START,
+    flaggedAt: null,
+  } as unknown as TriageJob;
+}
+
+function demandFixture() {
+  return {
+    id: 4,
+    stage: EtapaSubmissao.EM_TRIAGEM,
+    description: 'Os livros emprestados somem.',
+    affectedAudience: 'Leitores do bairro',
+    expectedOutcome: 'Saber quem está com cada livro',
+    offers: ['Um computador'],
+    triageAnswers: [],
+  };
+}
+
+function build() {
+  const prisma = {
+    $queryRaw: jest.fn(),
+    demand: { findUnique: jest.fn() },
+    triageJob: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      deleteMany: jest.fn(),
+    },
+  };
+  const triage = { triage: jest.fn() };
+  const queue = new TriageQueue(
+    prisma as unknown as PrismaService,
+    triage as unknown as TriageService,
+    { isAvailable: true } as unknown as AiService,
+    new ConfigService(),
+    { demandPublished: jest.fn(), wake: jest.fn() } as unknown as MatchQueue,
+  );
+  return { queue, prisma, triage };
+}
+
+describe('TriageQueue (timers e falhas)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: START });
+    jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+    jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('acorda a fila a cada tick', () => {
+    const { queue } = build();
+    const wake = jest.spyOn(queue, 'wake').mockReturnValue();
+
+    queue.onModuleInit();
+    jest.advanceTimersByTime(TICK);
+    jest.advanceTimersByTime(TICK);
+    queue.onModuleDestroy();
+
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it('renova a reserva enquanto a análise dura mais de dois minutos', async () => {
+    const { queue, prisma, triage } = build();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([jobFixture()])
+      .mockResolvedValue([]);
+    prisma.demand.findUnique.mockResolvedValue(demandFixture());
+    let finish: (result: TriageResult) => void = () => {};
+    triage.triage.mockReturnValue(
+      new Promise<TriageResult>((resolve) => (finish = resolve)),
+    );
+
+    const running = queue.runPending();
+    await jest.advanceTimersByTimeAsync(3 * MINUTE);
+
+    const renewals = prisma.triageJob.updateMany.mock.calls.map(
+      ([args]: [{ data: { nextAttemptAt: Date } }]) => args.data.nextAttemptAt,
+    );
+    expect(renewals).toHaveLength(6);
+    expect(renewals.at(-1)).toEqual(new Date(Date.now() + LEASE));
+
+    finish({ ok: false, step: 'BUSCA', reason: 'ERRO_PROVEDOR' });
+    await running;
+  });
+
+  it('erro inesperado adia o job em vez de deixá-lo reservado', async () => {
+    const { queue, prisma, triage } = build();
+    prisma.$queryRaw
+      .mockResolvedValueOnce([jobFixture()])
+      .mockResolvedValue([]);
+    prisma.demand.findUnique.mockResolvedValue(demandFixture());
+    triage.triage.mockRejectedValue(new Error('conexão caiu'));
+
+    await queue.runPending();
+
+    expect(prisma.triageJob.updateMany).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: {
+        failures: 1,
+        nextAttemptAt: new Date(START.getTime() + FIRST_WAIT),
+      },
+    });
+  });
+});

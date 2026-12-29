@@ -456,6 +456,11 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     ).toBe(400);
     expect(await listFlagged(db)).toMatchObject([{ demandId: id }]);
     expect(await retryFlagged(db, id)).toBe(true);
+    expect((await load(id)).triageJob).toMatchObject({
+      flaggedAt: null,
+      failures: 0,
+      invalidOutputs: 0,
+    });
     expect(await retryFlagged(db, id)).toBe(false);
     ai.decision = PUBLISH;
     await queue.runPending();
@@ -622,4 +627,91 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
 
     expect((await load(next)).stage).toBe(EtapaSubmissao.PUBLICADA);
   });
+
+  it('resposta com nome ou CPF chega ao docente já mascarada', async () => {
+    ai.decision = ASK;
+    const id = await submit();
+    await queue.runPending();
+    expect(
+      (await answer(id, 'Josefa Exemplo da Silva, CPF 11144477735.')).status,
+    ).toBe(201);
+
+    ai.people = [{ kind: 'NOME', excerpt: 'Josefa Exemplo da Silva' }];
+    ai.decision = PUBLISH;
+    await queue.runPending();
+
+    const seen = await call('get', `/demands/${id}`, undefined, teacherToken);
+    expect(seen.body.demand).toMatchObject({
+      clarifications: [
+        {
+          question: 'Há internet aí?',
+          answer: '[nome removido], CPF [documento removido].',
+        },
+      ],
+    });
+    expect(JSON.stringify(seen.body)).not.toMatch(/Josefa|11144477735/);
+  });
+
+  it('demanda que saiu da triagem: a fila tira o job e não chama a IA', async () => {
+    const id = await submit();
+    await db.demand.update({
+      where: { id },
+      data: { stage: EtapaSubmissao.RASCUNHO },
+    });
+
+    await queue.runPending();
+
+    expect(ai.sent).toEqual([]);
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.RASCUNHO,
+      triageJob: null,
+    });
+  });
+
+  it('a gravação do resultado espera a linha da demanda, sem escrever por cima', async () => {
+    const id = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+
+    let locked = () => {};
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    let commit = () => {};
+    const committing = new Promise<void>((resolve) => (commit = resolve));
+    const withdrawal = db.$transaction(
+      async (tx) => {
+        await tx.demand.update({
+          where: { id },
+          data: { stage: EtapaSubmissao.RASCUNHO },
+        });
+        locked();
+        await committing;
+      },
+      { timeout: 15_000 },
+    );
+    await lockTaken;
+    release();
+    await waitForLockWait('demands');
+    commit();
+    await withdrawal;
+    await analysis;
+
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.RASCUNHO,
+      publishedAt: null,
+      triageJob: null,
+    });
+  });
+
+  /** Espera até uma sessão ficar presa num bloqueio sobre a tabela. */
+  async function waitForLockWait(table: string) {
+    for (let tries = 0; tries < 400; tries++) {
+      const [{ waiting }] = await db.$queryRaw<{ waiting: bigint }[]>`
+        SELECT count(*) AS waiting FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND query ILIKE ${`%${table}%`}`;
+      if (Number(waiting) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`nenhuma sessão esperou o bloqueio de ${table}`);
+  }
 });

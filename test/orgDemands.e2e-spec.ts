@@ -269,6 +269,35 @@ describe('Envio de demanda pela organização (Postgres real)', () => {
     ]);
   });
 
+  it('com duas perguntas em aberto, a resposta vai para a mais nova', async () => {
+    const demandId = await createReturnedDemand();
+    await db.triageAnswer.create({
+      data: { demandId, question: 'Quem cuida?' },
+    });
+    await db.triageAnswer.create({
+      data: { demandId, question: 'Quantas pessoas são?' },
+    });
+
+    const { status } = await send('post', `${demandId}/triage-answer`, {
+      answer: 'Trinta.',
+      consent: true,
+    });
+
+    expect(status).toBe(201);
+    expect(
+      await db.triageAnswer.findMany({
+        where: { demandId },
+        orderBy: { id: 'asc' },
+      }),
+    ).toEqual([
+      expect.objectContaining({ question: 'Quem cuida?', answer: null }),
+      expect.objectContaining({
+        question: 'Quantas pessoas são?',
+        answer: 'Trinta.',
+      }),
+    ]);
+  });
+
   it('não apaga o rascunho que foi enviado durante a exclusão', async () => {
     const demandId = await createDemand({ stage: EtapaSubmissao.RASCUNHO });
 
