@@ -22,11 +22,13 @@ import {
   Skill,
   Reference,
   DemandQuestion,
+  TriageAnswer,
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
-import { CLARIFICATIONS } from './clarifications';
+import { TriageQueue } from '../triage/triageQueue.service';
+import { CLARIFICATIONS, toClarifications } from './clarifications';
 import { CONSENT_VERSION } from './consent';
 import { problemFromText, titleFromText } from './demandText';
 import { SaveDraftDto } from './dto/saveDraft.dto';
@@ -217,7 +219,10 @@ function toReview(demand: Demand): SubmissionReview | undefined {
 
 @Injectable()
 export class OrgDemandsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly triageQueue: TriageQueue,
+  ) {}
 
   async getPartner(userId: string | number): Promise<Partner> {
     const parsedId =
@@ -380,7 +385,7 @@ export class OrgDemandsService {
     const partner = await this.getPartner(userId);
     const draft = this.cleanDraft(dto.draft);
 
-    return this.prisma.$transaction(async (tx) => {
+    const submission = await this.prisma.$transaction(async (tx) => {
       if (!dto.id) {
         const sentBefore = await this.findSameSubmission(tx, partner, draft);
         if (sentBefore) {
@@ -389,9 +394,11 @@ export class OrgDemandsService {
       }
       const demandId = await this.writeDraft(tx, partner, dto.id, draft);
       await this.recordSubmission(tx, demandId);
-      await this.publishWithoutTriage(tx, demandId, partner);
+      await this.startTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
+    this.triageQueue.wake();
+    return submission;
   }
 
   async answerTriage(
@@ -409,7 +416,7 @@ export class OrgDemandsService {
       throw new BadRequestException('Escreva a resposta.');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const submission = await this.prisma.$transaction(async (tx) => {
       const demand = await this.lockOwnDemand(tx, partner, demandId);
       // Demanda devolvida antes de existir o tipo conta como pergunta.
       if (
@@ -420,13 +427,13 @@ export class OrgDemandsService {
         throw new BadRequestException('Não há pergunta esperando resposta.');
       }
 
-      await tx.triageAnswer.create({
-        data: { demandId, question: demand.reviewNote, answer },
-      });
+      await this.recordAnswer(tx, demandId, demand.reviewNote, answer);
       await this.recordSubmission(tx, demandId);
-      await this.publishWithoutTriage(tx, demandId, partner);
+      await this.startTriage(tx, demandId, partner);
       return this.loadSubmission(tx, demandId, partner);
     });
+    this.triageQueue.wake();
+    return submission;
   }
 
   async deleteDraft(userId: string, id: string): Promise<{ id: string }> {
@@ -655,7 +662,31 @@ export class OrgDemandsService {
     return same?.id;
   }
 
-  /** Vale para todo envio, com ou sem triagem. O consentimento chega validado pelo DTO. */
+  private async recordAnswer(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+    note: string,
+    answer: string,
+  ): Promise<void> {
+    const answered = { answer, answeredAt: new Date() };
+    const asked = await tx.triageAnswer.findFirst({
+      where: { demandId, answer: null },
+      orderBy: { id: 'desc' },
+    });
+    if (asked) {
+      await tx.triageAnswer.update({
+        where: { id: asked.id },
+        data: answered,
+      });
+    } else {
+      // Devolvida à mão pelo L.E.I., sem passar pela triagem
+      await tx.triageAnswer.create({
+        data: { demandId, question: note, ...answered },
+      });
+    }
+  }
+
+  /** Vale para todo envio. O consentimento chega validado pelo DTO. */
   private async recordSubmission(
     tx: Prisma.TransactionClient,
     demandId: number,
@@ -686,12 +717,10 @@ export class OrgDemandsService {
   }
 
   /**
-   * Enquanto não há triagem, quem envia publica direto. Título, frase,
-   * competências e restrições são refeitos a cada envio, para não republicar o
-   * que a organização já não vê no formulário. É o ponto que o PLEI-88
-   * substitui.
+   * Título e frase saem do texto a cada envio, para não mostrar os de uma
+   * versão antiga; a triagem escreve os definitivos.
    */
-  private async publishWithoutTriage(
+  private async startTriage(
     tx: Prisma.TransactionClient,
     demandId: number,
     partner: Partner,
@@ -708,14 +737,14 @@ export class OrgDemandsService {
         problem: problemFromText(demand.description),
         constraints: [],
         meetingCadence: partner.meetingCadence || demand.meetingCadence,
-        stage: EtapaSubmissao.PUBLICADA,
-        publishedAt: new Date(),
+        stage: EtapaSubmissao.EM_TRIAGEM,
         reviewNote: null,
         reviewKind: null,
         reviewedBy: null,
         reviewedAt: null,
       },
     });
+    await this.triageQueue.enqueue(tx, demandId);
   }
 
   private async loadSubmission(
@@ -913,7 +942,7 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       references?: Reference[];
-      triageAnswers?: ClarificationDto[];
+      triageAnswers?: Pick<TriageAnswer, 'question' | 'answer'>[];
     },
     partner: Partner,
   ): DemandSubmission {
@@ -955,7 +984,7 @@ export class OrgDemandsService {
           url: r.url,
           description: r.description ?? '',
         })) ?? [],
-      clarifications: demand.triageAnswers ?? [],
+      clarifications: toClarifications(demand.triageAnswers),
     };
   }
 
@@ -964,7 +993,7 @@ export class OrgDemandsService {
       partner: Partner;
       skills?: { skill: Skill }[];
       references?: Reference[];
-      triageAnswers?: ClarificationDto[];
+      triageAnswers?: Pick<TriageAnswer, 'question' | 'answer'>[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
       projects: { milestones: ProjectMilestone[] }[];
     },
@@ -1042,7 +1071,7 @@ export class OrgDemandsService {
             replies,
           };
         }) ?? [],
-      clarifications: demand.triageAnswers ?? [],
+      clarifications: toClarifications(demand.triageAnswers),
     };
   }
 

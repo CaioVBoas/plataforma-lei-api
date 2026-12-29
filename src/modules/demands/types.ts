@@ -87,6 +87,10 @@ export interface DemandDto {
   references: ReferenceDto[];
   questions: DemandQuestionDto[];
   clarifications: ClarificationDto[];
+  /** O que pode atrapalhar a turma, segundo a triagem. */
+  risks: string[];
+  /** Limites que a organização contou, como lugar, horário e equipamento. */
+  limitations: string[];
   invitation?: DemandInvitationDto;
 }
 

@@ -85,7 +85,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Enviar demanda para triagem',
     description:
-      'Exige `description`, `affectedPublic`, `expectedOutcome`, ao menos um item em `offers` e `consent: true`, que fica gravado com data e versão do texto. Por enquanto publica direto, refazendo título, frase, competências e restrições. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
+      'Exige `description`, `affectedPublic`, `expectedOutcome`, ao menos um item em `offers` e `consent: true`, que fica gravado com data e versão do texto. Responde na hora com `stage: in-review`; a triagem roda depois e publica, pergunta ou devolve. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
   })
   @ApiResponse({ status: 201, description: 'Demanda enviada' })
   @ApiResponse({

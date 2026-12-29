@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../database/prisma.module';
+import { TriageModule } from '../triage/triage.module';
 import { DemandsController } from './demands.controller';
 import { DemandsService } from './demands.service';
 import { OrgDemandsController } from './orgDemands.controller';
 import { OrgDemandsService } from './orgDemands.service';
 
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, TriageModule],
   controllers: [DemandsController, OrgDemandsController],
   providers: [DemandsService, OrgDemandsService],
   exports: [DemandsService, OrgDemandsService],

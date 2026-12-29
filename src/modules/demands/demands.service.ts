@@ -19,7 +19,7 @@ import {
   isProjectOpen,
   byMostRecent,
 } from '../projects/projects.rules';
-import { CLARIFICATIONS } from './clarifications';
+import { CLARIFICATIONS, toClarifications } from './clarifications';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -425,7 +425,9 @@ export class DemandsService {
       watching,
       references,
       questions,
-      clarifications: demand.triageAnswers ?? [],
+      clarifications: toClarifications(demand.triageAnswers),
+      risks: demand.risks ?? [],
+      limitations: demand.limitations ?? [],
     };
 
     if (invitation) {

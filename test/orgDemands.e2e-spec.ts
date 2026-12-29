@@ -14,6 +14,7 @@ import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
 import { CONSENT_REQUIRED } from './../src/modules/demands/consent';
+import { TriageQueue } from './../src/modules/triage/triageQueue.service';
 import { raceAgainst } from './support/raceAgainst';
 
 const LOCK_DEMAND = 'SELECT id FROM demands WHERE id = $1 FOR UPDATE';
@@ -51,6 +52,8 @@ describe('Envio de demanda pela organização (Postgres real)', () => {
         transform: true,
       }),
     );
+    // A triagem tem o próprio e2e; aqui ela disputaria as travas
+    jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
     await app.init();
     db = app.get(PrismaService);
     jwt = app.get(JwtService);

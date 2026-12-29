@@ -14,6 +14,7 @@ import {
   TipoRevisao,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { TriageQueue } from '../triage/triageQueue.service';
 import { CONSENT_VERSION } from './consent';
 import { OrgDemandsService } from './orgDemands.service';
 
@@ -59,10 +60,14 @@ describe('OrgDemandsService', () => {
     },
     triageAnswer: {
       create: jest.fn(),
+      findFirst: jest.fn(),
+      update: jest.fn(),
     },
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
+
+  const queue = { enqueue: jest.fn(), wake: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -74,6 +79,7 @@ describe('OrgDemandsService', () => {
       providers: [
         OrgDemandsService,
         { provide: PrismaService, useValue: prismaMock },
+        { provide: TriageQueue, useValue: queue },
       ],
     }).compile();
 
@@ -615,10 +621,12 @@ describe('OrgDemandsService', () => {
         problem: 'Os pacientes esperam meses.',
         constraints: [],
         meetingCadence: 'Quinzenal',
-        stage: EtapaSubmissao.PUBLICADA,
+        stage: EtapaSubmissao.EM_TRIAGEM,
         reviewNote: null,
         reviewKind: null,
       });
+      expect(queue.enqueue).toHaveBeenCalledWith(prismaMock, 100);
+      expect(queue.wake).toHaveBeenCalled();
       expect(prismaMock.demandSkill.deleteMany).toHaveBeenCalledWith({
         where: { demandId: 100 },
       });
@@ -682,6 +690,7 @@ describe('OrgDemandsService', () => {
       expect.objectContaining({
         include: expect.objectContaining({
           triageAnswers: {
+            where: { answer: { not: null } },
             select: { question: true, answer: true },
             orderBy: { id: 'asc' },
           },
@@ -753,16 +762,31 @@ describe('OrgDemandsService', () => {
             demandId: 100,
             question: 'Quantas pessoas são?',
             answer: 'Umas trinta.',
+            answeredAt: expect.any(Date) as Date,
           },
         });
         for (const data of writes()) {
           expect(data).not.toHaveProperty('description');
         }
         expect(writes().at(-1)).toMatchObject({
-          stage: EtapaSubmissao.PUBLICADA,
+          stage: EtapaSubmissao.EM_TRIAGEM,
         });
+        expect(queue.enqueue).toHaveBeenCalledWith(prismaMock, 100);
       },
     );
+
+    it('responde a pergunta que a triagem gravou, sem o exemplo', async () => {
+      givenDemand({ ...returned, reviewNote: 'Quantas? Exemplo: dez.' });
+      prismaMock.triageAnswer.findFirst.mockResolvedValue({ id: 5 });
+
+      await service.answerTriage('10', '100', 'Trinta.');
+
+      expect(prismaMock.triageAnswer.update).toHaveBeenCalledWith({
+        where: { id: 5 },
+        data: { answer: 'Trinta.', answeredAt: expect.any(Date) as Date },
+      });
+      expect(prismaMock.triageAnswer.create).not.toHaveBeenCalled();
+    });
 
     it.each([
       ['barrada', { ...returned, reviewKind: TipoRevisao.BARRADA }],
