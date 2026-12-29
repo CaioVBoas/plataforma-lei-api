@@ -2,6 +2,7 @@ import { TipoParceiro } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateAccountDto } from '../../modules/account/dto/updateAccount.dto';
+import { ConfirmDeliveryDto } from '../../modules/org-portal/dto/confirmDelivery.dto';
 import { CreatePanelRequestDto } from '../../modules/panel/dto/createPanelRequest.dto';
 import { UpdatePanelDto } from '../../modules/panel/dto/updatePanel.dto';
 import { CompleteMilestoneDto } from '../../modules/projects/dto/completeMilestone.dto';
@@ -250,6 +251,7 @@ describe('validação dos corpos de requisição', () => {
       ['scope', 2000, UpdatePanelDto, { version: 1 }],
       ['deliverables', 2000, UpdatePanelDto, { version: 1 }],
       ['text', 1000, CreatePanelRequestDto, {}],
+      ['comment', 1000, ConfirmDeliveryDto, {}],
     ] as const;
 
     it.each(cases)(
