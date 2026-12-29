@@ -38,6 +38,16 @@ export class AuthController {
     summary: 'Validar dados do docente e gerar código de verificação',
   })
   @ApiResponse({ status: 200, type: CodeSentDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Dados inválidos. Sem o aceite dos termos, o corpo traz `code: "TERMS_NOT_ACCEPTED"`',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'E-mail já cadastrado. Se a versão aceita não é a vigente, o corpo traz `code: "TERMS_OUTDATED"`',
+  })
   requestProfessorSignupCode(
     @Body() dto: RegisterProfessorDto,
   ): Promise<CodeSentDto> {
@@ -51,8 +61,14 @@ export class AuthController {
   })
   @ApiResponse({ status: 200, type: CodeSentDto })
   @ApiResponse({
+    status: 400,
+    description:
+      'Dados inválidos. Sem o aceite dos termos, o corpo traz `code: "TERMS_NOT_ACCEPTED"`',
+  })
+  @ApiResponse({
     status: 409,
-    description: 'E-mail ou nome de organização já cadastrado',
+    description:
+      'E-mail ou nome de organização já cadastrado. Se a versão aceita não é a vigente, o corpo traz `code: "TERMS_OUTDATED"`',
   })
   requestPartnerSignupCode(
     @Body() dto: RegisterPartnerDto,
@@ -92,7 +108,16 @@ export class AuthController {
   @Post('register/professor')
   @ApiOperation({ summary: 'Registrar docente' })
   @ApiResponse({ status: 201, type: AuthResponseDto })
-  @ApiResponse({ status: 409, description: 'E-mail já cadastrado' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Dados inválidos. Sem o aceite dos termos, o corpo traz `code: "TERMS_NOT_ACCEPTED"`',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'E-mail já cadastrado. Se a versão aceita não é a vigente, o corpo traz `code: "TERMS_OUTDATED"`',
+  })
   registerProfessor(
     @Body() dto: RegisterProfessorDto,
   ): Promise<AuthResponseDto> {
@@ -103,8 +128,14 @@ export class AuthController {
   @ApiOperation({ summary: 'Registrar parceiro' })
   @ApiResponse({ status: 201, type: AuthResponseDto })
   @ApiResponse({
+    status: 400,
+    description:
+      'Dados inválidos. Sem o aceite dos termos, o corpo traz `code: "TERMS_NOT_ACCEPTED"`',
+  })
+  @ApiResponse({
     status: 409,
-    description: 'E-mail ou nome de organização já cadastrado',
+    description:
+      'E-mail ou nome de organização já cadastrado. Se a versão aceita não é a vigente, o corpo traz `code: "TERMS_OUTDATED"`',
   })
   registerPartner(@Body() dto: RegisterPartnerDto): Promise<AuthResponseDto> {
     return this.authService.registerPartner(dto);

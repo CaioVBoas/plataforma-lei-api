@@ -12,6 +12,7 @@ import * as bcrypt from 'bcryptjs';
 import { Role } from '../../common/enums/role.enum';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailSender, SendMailOptions } from '../notifications/emailSender';
+import { TERMS_VERSION } from '../terms/terms';
 import { AuthService } from './auth.service';
 
 describe('AuthService', () => {
@@ -38,6 +39,7 @@ describe('AuthService', () => {
       create: createMock(),
       findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
     },
+    termsAcceptance: { create: createMock() },
     $executeRaw: jest.fn<Promise<number>, [TemplateStringsArray, string]>(),
   };
 
@@ -229,6 +231,7 @@ describe('AuthService', () => {
       name: 'João Pereira',
       department: 'Centro de Informática',
       courseKeys: ['banco-de-dados'],
+      acceptedTermsVersion: TERMS_VERSION,
       code: '123456',
     };
 
@@ -349,6 +352,7 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      acceptedTermsVersion: TERMS_VERSION,
       classLimit: 3,
       code: '123456',
     };
@@ -463,6 +467,7 @@ describe('AuthService', () => {
       location: 'Recife',
       focalName: 'Ana',
       focalRole: 'Coordenadora',
+      acceptedTermsVersion: TERMS_VERSION,
       classLimit: 3,
     };
 
@@ -489,6 +494,69 @@ describe('AuthService', () => {
         ).resolves.toMatchObject({ sentTo: dto.email });
       },
     );
+  });
+
+  describe('aceite dos termos', () => {
+    const base = { email: 'novo@cin.ufpe.br', password: 'senhaSegura123' };
+    const accepted = { acceptedTermsVersion: TERMS_VERSION, code: '123456' };
+    const professorDto = {
+      ...base,
+      ...accepted,
+      name: 'Novo Docente',
+      department: 'Centro de Informática',
+      courseKeys: ['banco-de-dados'],
+    };
+    const partnerDto = {
+      ...base,
+      ...accepted,
+      name: 'ONG Verde Recife',
+      type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+      location: 'Recife',
+      focalName: 'Ana',
+      focalRole: 'Coordenadora',
+      classLimit: 3,
+    };
+
+    beforeEach(() => {
+      tx.user.create.mockResolvedValue({
+        id: 7,
+        email: base.email,
+        role: PapelUsuario.DOCENTE,
+      });
+      tx.professor.create.mockResolvedValue({ name: 'Novo Docente' });
+      tx.partner.create.mockResolvedValue({ name: 'ONG Verde Recife' });
+      tx.partner.findMany.mockResolvedValue([]);
+    });
+
+    it.each([
+      ['docente', () => service.registerProfessor(professorDto)],
+      ['organizacao', () => service.registerPartner(partnerDto)],
+    ] as const)(
+      'é gravado junto da conta de %s, na mesma transação',
+      async (role, register) => {
+        seedCode('cadastro', role, base.email);
+
+        await register();
+
+        expect(tx.termsAcceptance.create).toHaveBeenCalledWith({
+          data: { userId: 7, version: TERMS_VERSION },
+        });
+      },
+    );
+
+    it('versão vencida não gasta o código', async () => {
+      seedCode('cadastro', 'docente', base.email);
+
+      await expect(
+        service.registerProfessor({
+          ...professorDto,
+          acceptedTermsVersion: 'antiga',
+        }),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.registerProfessor(professorDto),
+      ).resolves.toBeDefined();
+    });
   });
 
   describe('payload do JWT', () => {
@@ -715,6 +783,7 @@ describe('AuthService', () => {
         name: 'Novo Docente',
         department: 'Centro de Informática',
         courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       const sent = await service.requestProfessorSignupCode(dto);
@@ -774,6 +843,7 @@ describe('AuthService', () => {
         name: 'Novo Docente',
         department: 'Centro de Informática',
         courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       beforeEach(() => {
@@ -852,6 +922,7 @@ describe('AuthService', () => {
           location: 'Recife',
           focalName: 'Ana',
           focalRole: 'Coordenadora',
+          acceptedTermsVersion: TERMS_VERSION,
           classLimit: 3,
         });
         prisma.user.findUnique.mockResolvedValue({
@@ -881,6 +952,7 @@ describe('AuthService', () => {
         name: 'Novo Docente',
         department: 'Centro de Informática',
         courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       const partnerDto = {
@@ -891,6 +963,7 @@ describe('AuthService', () => {
         location: 'Boa Viagem, Recife',
         focalName: 'Ana Souza',
         focalRole: 'Coordenadora de projetos',
+        acceptedTermsVersion: TERMS_VERSION,
         classLimit: 3,
       };
 

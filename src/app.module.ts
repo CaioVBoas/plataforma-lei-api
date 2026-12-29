@@ -18,6 +18,7 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { PanelModule } from './modules/panel/panel.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { SkillsModule } from './modules/skills/skills.module';
+import { TermsModule } from './modules/terms/terms.module';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     SkillsModule,
     OrganizationsModule,
     DemandsModule,
+    TermsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

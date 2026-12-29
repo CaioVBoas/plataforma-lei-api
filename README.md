@@ -114,6 +114,10 @@ docker compose exec api node dist/src/modules/calendar/importCalendar.cli.js    
 
 A importação atualiza cada semestre pelo nome, sem duplicar, e deixa só o marcado como vigente. Um erro no arquivo diz o semestre e a data, e nada é gravado. Semestre que saiu do arquivo continua no banco. Mudar datas não altera as etapas de projetos que já existem. Na imagem, o arquivo vai junto do build: para mudar uma data em produção, gere a imagem de novo. O seed de demonstração usa o mesmo arquivo.
 
+## Aceite dos termos
+
+O cadastro de docente e de organização, inclusive o pedido de código, exige `acceptedTermsVersion` igual à versão que `GET /terms` devolve. Sem o campo, `400` com `code: "TERMS_NOT_ACCEPTED"`; com outra versão, `409` com `code: "TERMS_OUTDATED"`. O aceite é gravado com data junto da conta e some com ela. Contas anteriores não são cobradas. A versão vigente está em [`terms.ts`](src/modules/terms/terms.ts), ainda provisória.
+
 ## Variáveis de ambiente
 
 O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
@@ -212,6 +216,7 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | Módulo          | Prefixo                                         | Responsabilidade                                                                                  | Acesso                          |
 | --------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------- |
 | `auth`          | `/auth`                                         | Cadastro, login e recuperação de senha por código                                                 | Público; `/auth/me` exige login |
+| `terms`         | `/terms`                                        | Versão vigente dos termos de uso e da política de privacidade                                     | Público                         |
 | `account`       | `/account`                                      | Dados, cadeiras, senha e exclusão da conta do docente; situação do cadastro                       | `PROFESSOR` (ver abaixo)        |
 | `courseCatalog` | `/course-catalog`                               | Cadeiras do catálogo para o docente escolher no cadastro                                          | Público                         |
 | `calendar`      | `/calendar`                                     | Semestre atual e seus prazos                                                                      | Qualquer papel, com login       |

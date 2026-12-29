@@ -9,6 +9,7 @@ import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
 import { EmailSender } from './../src/modules/notifications/emailSender';
+import { TERMS_VERSION } from './../src/modules/terms/terms';
 
 const PREFIX = `cad${randomUUID().slice(0, 8)}`;
 const SEMESTER = `e2e-${randomUUID()}`;
@@ -61,6 +62,7 @@ describe('Cadastro do docente (Postgres real)', () => {
       password: PASSWORD,
       name: 'Docente em análise',
       department: 'Centro de Informática',
+      acceptedTermsVersion: TERMS_VERSION,
       courseKeys,
     };
     const sent = await http
@@ -192,6 +194,7 @@ describe('Cadastro do docente (Postgres real)', () => {
       password: PASSWORD,
       name: 'Docente',
       department: 'Centro de Informática',
+      acceptedTermsVersion: TERMS_VERSION,
     };
 
     it.each([

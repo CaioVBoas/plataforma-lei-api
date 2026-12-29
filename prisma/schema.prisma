@@ -149,6 +149,7 @@ model User {
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
   emailNotices      EmailNotice[]
+  termsAcceptances  TermsAcceptance[]
 
   @@map("users")
 }
@@ -170,6 +171,19 @@ model EmailNotice {
 
   @@index([sentAt, failedAt, nextAttemptAt])
   @@map("email_notices")
+}
+
+/// Que versão dos termos a pessoa aceitou, e quando.
+model TermsAcceptance {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  version    String
+  acceptedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, version])
+  @@map("terms_acceptances")
 }
 
 model Professor {
