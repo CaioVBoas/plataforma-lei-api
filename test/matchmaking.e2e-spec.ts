@@ -245,7 +245,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     jest.spyOn(app.get(MatchQueue), 'wake').mockReturnValue();
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
     jest.spyOn(app.get(TechnicalTextQueue), 'wake').mockReturnValue();
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     // O envio de avisos também anda só quando o teste manda
     app.get(NoticeDispatcher).onModuleDestroy();
     db = app.get(PrismaService);
