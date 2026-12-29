@@ -227,7 +227,7 @@ Tudo roda em uma transação, e o token antigo deixa de valer na hora.
 
 Os outros textos livres (demanda, pergunta, resposta, plano registrado) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
 
-`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda e a resposta a pergunta. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, as demandas da organização (salvar, enviar, excluir o rascunho e responder à triagem) e a resposta a pergunta. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ### Da proposta ao projeto
 

@@ -31,6 +31,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { recifeDay, recifeTime, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
+import { lockOrganizations } from '../projects/projects.locks';
 import {
   countsTowardLimit,
   hasSeat,
@@ -432,7 +433,7 @@ export class OrgDemandsService {
     const partner = await this.getPartner(userId);
     const draft = this.cleanDraft(dto.draft);
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.writeAsOrganization(userId, partner, async (tx) => {
       const demandId = await this.writeDraft(tx, partner, dto.id, draft);
       return this.loadSubmission(tx, demandId, partner);
     });
@@ -445,9 +446,9 @@ export class OrgDemandsService {
     const partner = await this.getPartner(userId);
     const draft = this.cleanDraft(dto.draft);
 
-    const submission = await withActiveAccount(
-      this.prisma,
-      parseUserId(userId),
+    const submission = await this.writeAsOrganization(
+      userId,
+      partner,
       async (tx) => {
         if (!dto.id) {
           const sentBefore = await this.findSameSubmission(tx, partner, draft);
@@ -480,9 +481,9 @@ export class OrgDemandsService {
       throw new BadRequestException('Escreva a resposta.');
     }
 
-    const submission = await withActiveAccount(
-      this.prisma,
-      parseUserId(userId),
+    const submission = await this.writeAsOrganization(
+      userId,
+      partner,
       async (tx) => {
         const demand = await this.lockOwnDemand(tx, partner, demandId);
         // Demanda devolvida antes de existir o tipo conta como pergunta.
@@ -511,7 +512,7 @@ export class OrgDemandsService {
       throw new BadRequestException('ID inválido.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.writeAsOrganization(userId, partner, async (tx) => {
       const demand = await this.lockOwnDemand(tx, partner, demandId);
       if (demand.stage !== EtapaSubmissao.RASCUNHO) {
         throw new BadRequestException('Só rascunho pode ser excluído.');
@@ -604,6 +605,21 @@ export class OrgDemandsService {
   // ---------------------------------------------------------------------------
   // Helpers e Mapeamentos
   // ---------------------------------------------------------------------------
+
+  /**
+   * Conta e depois organização, na ordem de `projects.locks`: a exclusão da
+   * conta e a fila da triagem esperam, e um segundo envio enxerga o primeiro.
+   */
+  private writeAsOrganization<T>(
+    userId: string,
+    partner: Partner,
+    write: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      await lockOrganizations(tx, [partner.id]);
+      return write(tx);
+    });
+  }
 
   /** A trava faz um segundo clique esperar e enxergar o que o primeiro gravou. */
   private async lockOwnDemand(
@@ -707,8 +723,6 @@ export class OrgDemandsService {
     ) {
       return undefined;
     }
-    // Sem linha de demanda para travar, a trava é na organização.
-    await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partner.id} FOR NO KEY UPDATE`;
     const same = await tx.demand.findFirst({
       where: {
         partnerId: partner.id,
