@@ -21,9 +21,13 @@ function longWait(now: Date): Prisma.TriageJobWhereInput[] {
   ];
 }
 
-/** Demanda em análise que passou de um dos limites, parada pela fila ou não. */
+/** Demanda em análise, ainda na fila, que passou de um dos limites. */
 function waitingTooLong(now: Date): Prisma.TriageJobWhereInput {
-  return { demand: { stage: EtapaSubmissao.EM_TRIAGEM }, OR: longWait(now) };
+  return {
+    flaggedAt: null,
+    demand: { stage: EtapaSubmissao.EM_TRIAGEM },
+    OR: longWait(now),
+  };
 }
 
 /** Demanda em análise que a fila desistiu ou que está esperando demais. */

@@ -636,6 +636,16 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
           submittedAt: new Date(now.getTime() - HOUR),
         },
       });
+      const { id: stopped } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+        },
+      });
+      await db.triageJob.create({
+        data: { demandId: stopped, flaggedAt: now },
+      });
       await db.triageJob.create({ data: { demandId: old } });
       await db.triageJob.create({
         data: { demandId: failing, failures: 5 },
