@@ -1284,6 +1284,83 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
   });
 
+  describe('entrega por confirmar quando alguém sai', () => {
+    const confirm = (account: Account, id: number) =>
+      send('post', `/org-portal/projects/${id}/confirm-delivery`, account, {
+        comment: 'Recebido',
+      });
+
+    async function closedProject() {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const courseId = await createCourse(professor.id);
+      const { id } = await createProject(org.id, courseId, {
+        registered: true,
+        doneSteps: STEPS.length,
+      });
+      return { org, professor, id };
+    }
+
+    const commentOf = async (id: number) =>
+      (await db.project.findUniqueOrThrow({ where: { id } })).deliveryComment;
+
+    it('deixa a organização confirmar depois que o docente sai', async () => {
+      const { org, professor, id } = await closedProject();
+
+      expect((await deleteProfessor(professor)).status).toBe(204);
+
+      expect((await confirm(org, id)).status).toBe(200);
+      expect(await commentOf(id)).toBe('Recebido');
+    });
+
+    it('fica sem confirmação quando a organização sai antes', async () => {
+      const { org, professor, id } = await closedProject();
+
+      expect((await deleteOrganization(org)).status).toBe(204);
+
+      expect((await confirm(org, id)).status).toBe(401);
+      const seen = await send('get', `/projects/${id}`, professor);
+      expect(seen.body).toMatchObject({ organizationDeparted: true });
+      expect(seen.body).not.toHaveProperty('deliveryConfirmedAt');
+    });
+
+    it('grava ou recusa a confirmação que disputa com a exclusão da organização', async () => {
+      for (const confirmFirst of [true, false]) {
+        const { org, id } = await closedProject();
+        const confirming = () => confirm(org, id);
+        const remove = () => deleteOrganization(org);
+
+        const responses = await raceAgainst(
+          lockPartner(org.id),
+          confirmFirst ? [confirming, remove] : [remove, confirming],
+        );
+
+        expect(responses.map(({ status }) => status)).toEqual(
+          confirmFirst ? [200, 204] : [204, 404],
+        );
+        expect(await commentOf(id)).toBe(confirmFirst ? 'Recebido' : null);
+      }
+    });
+
+    it('confirma a entrega que disputa com a exclusão do docente', async () => {
+      for (const confirmFirst of [true, false]) {
+        const { org, professor, id } = await closedProject();
+        const confirming = () => confirm(org, id);
+        const remove = () => deleteProfessor(professor);
+
+        const responses = await raceAgainst(
+          lockPartner(org.id),
+          confirmFirst ? [confirming, remove] : [remove, confirming],
+        );
+
+        expect(responses.map(({ status }) => status)).toEqual(
+          confirmFirst ? [200, 204] : [204, 200],
+        );
+        expect(await commentOf(id)).toBe('Recebido');
+      }
+    });
+  });
+
   describe('painel da proposta quando alguém sai', () => {
     const teacherPanel = (id: number) => `/projects/${id}/panel`;
     const organizationPanel = (id: number) =>
