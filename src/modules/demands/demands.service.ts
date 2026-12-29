@@ -12,6 +12,7 @@ import {
   TipoParceiro,
   ViabilidadeEscopo,
 } from '@prisma/client';
+import { recifeDay, recifeTime } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import {
   byMostRecent,
@@ -60,16 +61,17 @@ const SCOPE_FIT_MAP: Record<ViabilidadeEscopo, ScopeFitDto> = {
   [ViabilidadeEscopo.APERTADO_EXIGE_RECORTE]: 'needs-cut',
 };
 
+/** Só para instantes: data pura passa por `toDay`. */
 function toIsoDate(date: Date | string | null | undefined): string {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
-  return d.toISOString().slice(0, 10);
+  return recifeDay(d);
 }
 
 function toClockTime(date: Date | string | null | undefined): string {
   if (!date) return '00:00';
   const d = typeof date === 'string' ? new Date(date) : date;
-  return d.toISOString().slice(11, 16);
+  return recifeTime(d);
 }
 
 export const DEMAND_INCLUDE = {

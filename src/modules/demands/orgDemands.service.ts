@@ -24,6 +24,7 @@ import {
   DemandQuestion,
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
+import { recifeDay, recifeTime, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import {
   countsTowardLimit,
@@ -799,30 +800,24 @@ export class OrgDemandsService {
 
     if (demand.stage === EtapaSubmissao.RASCUNHO) {
       stage = 'draft';
-      date = demand.updatedAt.toISOString().split('T')[0];
+      date = recifeDay(demand.updatedAt);
     } else if (demand.stage === EtapaSubmissao.EM_TRIAGEM) {
       stage = 'in-review';
-      date = (demand.submittedAt ?? demand.updatedAt)
-        .toISOString()
-        .split('T')[0];
+      date = recifeDay(demand.submittedAt ?? demand.updatedAt);
     } else if (demand.stage === EtapaSubmissao.AJUSTE_PEDIDO) {
       stage = 'needs-changes';
-      date = (demand.reviewedAt ?? demand.updatedAt)
-        .toISOString()
-        .split('T')[0];
+      date = recifeDay(demand.reviewedAt ?? demand.updatedAt);
     } else {
       // PUBLICADA
       const openProject = demand.projects.find(countsTowardLimit);
       if (openProject) {
         stage = 'in-project';
-        date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
-          .toISOString()
-          .split('T')[0];
+        date = recifeDay(
+          openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt,
+        );
       } else {
         stage = 'open';
-        date = (demand.publishedAt ?? demand.updatedAt)
-          .toISOString()
-          .split('T')[0];
+        date = recifeDay(demand.publishedAt ?? demand.updatedAt);
       }
       onMenu = hasSeat(partnerLoad, demand.id);
       if (onMenu) {
@@ -837,9 +832,7 @@ export class OrgDemandsService {
         ? {
             note: demand.reviewNote,
             by: demand.reviewedBy ?? 'L.E.I.',
-            at: (demand.reviewedAt ?? demand.updatedAt)
-              .toISOString()
-              .split('T')[0],
+            at: recifeDay(demand.reviewedAt ?? demand.updatedAt),
           }
         : undefined;
 
@@ -887,18 +880,16 @@ export class OrgDemandsService {
         logo: partner.logo ?? undefined,
       },
       stage,
-      updatedAt: demand.updatedAt.toISOString().split('T')[0],
+      updatedAt: recifeDay(demand.updatedAt),
       submittedAt: demand.submittedAt
-        ? demand.submittedAt.toISOString().split('T')[0]
+        ? recifeDay(demand.submittedAt)
         : undefined,
       review:
         demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
           ? {
               note: demand.reviewNote,
               by: demand.reviewedBy ?? 'L.E.I.',
-              at: (demand.reviewedAt ?? demand.updatedAt)
-                .toISOString()
-                .split('T')[0],
+              at: recifeDay(demand.reviewedAt ?? demand.updatedAt),
             }
           : undefined,
       title: demand.title,
@@ -959,9 +950,7 @@ export class OrgDemandsService {
       scopeNote: demand.scopeNote ?? demand.expectedOutcome ?? '',
       meetingCadence: demand.meetingCadence ?? '',
       offers: demand.offers ?? [],
-      publishedAt: (demand.publishedAt ?? demand.createdAt)
-        .toISOString()
-        .split('T')[0],
+      publishedAt: recifeDay(demand.publishedAt ?? demand.createdAt),
       status: hasSeat(partnerLoad, demand.id) ? 'open' : 'full',
       watching: false,
       references:
@@ -972,19 +961,15 @@ export class OrgDemandsService {
         })) ?? [],
       questions:
         demand.questions?.map((q) => {
-          const askedDate = q.askedAt.toISOString().split('T')[0];
-          const askedTime = q.askedAt.toISOString().slice(11, 16);
+          const askedDate = recifeDay(q.askedAt);
+          const askedTime = recifeTime(q.askedAt);
           const replies: QuestionReply[] = q.answerText
             ? [
                 {
                   id: `${q.id}-r1`,
                   text: q.answerText,
-                  at: q.answeredAt
-                    ? q.answeredAt.toISOString().split('T')[0]
-                    : askedDate,
-                  time: q.answeredAt
-                    ? q.answeredAt.toISOString().slice(11, 16)
-                    : askedTime,
+                  at: q.answeredAt ? recifeDay(q.answeredAt) : askedDate,
+                  time: q.answeredAt ? recifeTime(q.answeredAt) : askedTime,
                   by: q.answeredBy ?? demand.partner.name,
                 },
               ]
@@ -1017,7 +1002,7 @@ export class OrgDemandsService {
       semester: project.course?.semester ?? '',
       teams: project.teams,
       ...(project.message && { message: project.message }),
-      createdAt: project.createdAt.toISOString().split('T')[0],
+      createdAt: recifeDay(project.createdAt),
       slotsLeft: slotsLeft(partnerLoad),
     };
   }
@@ -1055,12 +1040,12 @@ export class OrgDemandsService {
       semester: project.course?.semester ?? '',
       teams: project.teams,
       teacherName: project.course?.professor?.name ?? '',
-      createdAt: project.createdAt.toISOString().split('T')[0],
+      createdAt: recifeDay(project.createdAt),
       milestones:
         project.milestones?.map((m) => ({
           id: milestoneStepMap[m.step] ?? 'plan',
-          dueAt: m.dueAt.toISOString().split('T')[0],
-          doneAt: m.doneAt ? m.doneAt.toISOString().split('T')[0] : undefined,
+          dueAt: toDay(m.dueAt),
+          doneAt: m.doneAt ? recifeDay(m.doneAt) : undefined,
         })) ?? [],
       outcome: project.outcomeSummary
         ? {

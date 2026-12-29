@@ -472,6 +472,64 @@ describe('OrgDemandsService', () => {
       }
     });
 
+    it('mostra instantes no horário de Recife e prazos no próprio dia', async () => {
+      occupy(null);
+      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+      // 21h30 e 00h30 de 28/12 em Recife.
+      const evening = new Date('2026-12-29T00:30:00Z');
+      const earlyMorning = new Date('2026-12-28T03:30:00Z');
+      prismaMock.demand.findFirst.mockResolvedValue({
+        id: 20,
+        partner: mockPartner,
+        stage: EtapaSubmissao.PUBLICADA,
+        publishedAt: evening,
+        questions: [
+          {
+            id: 1,
+            text: 'Dúvida',
+            askedAt: earlyMorning,
+            answerText: 'Resposta',
+            answeredAt: evening,
+          },
+        ],
+        projects: [
+          {
+            id: 5,
+            stage: EstagioProjeto.EM_NEGOCIACAO,
+            createdAt: evening,
+            milestones: [
+              {
+                step: EtapaProjeto.KICKOFF,
+                dueAt: new Date('2026-12-28T00:00:00Z'),
+                doneAt: evening,
+              },
+            ],
+          },
+        ],
+      });
+
+      const result = await service.getDemand('10', '20');
+
+      expect(result).toMatchObject({
+        demand: {
+          publishedAt: '2026-12-28',
+          questions: [
+            {
+              askedAt: '2026-12-28',
+              askedTime: '00:30',
+              replies: [{ at: '2026-12-28', time: '21:30' }],
+            },
+          ],
+        },
+        projects: [
+          {
+            createdAt: '2026-12-28',
+            milestones: [{ dueAt: '2026-12-28', doneAt: '2026-12-28' }],
+          },
+        ],
+      });
+    });
+
     it('deve lançar NotFoundException se demanda não existir', async () => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
       prismaMock.demand.findFirst.mockResolvedValue(null);

@@ -734,6 +734,34 @@ describe('DemandsService', () => {
       expect(result.questions[0].mine).toBe(true);
     });
 
+    it('mostra dia e hora da conversa no horário de Recife', async () => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+      const demand = createMockDemand({
+        publishedAt: new Date('2026-12-29T00:30:00Z'),
+        questions: [
+          {
+            id: 101,
+            text: 'Dúvida',
+            askedAt: new Date('2026-12-28T03:30:00Z'),
+            answerText: 'Resposta',
+            answeredAt: new Date('2026-12-29T00:30:00Z'),
+          },
+        ],
+      });
+      prisma.demand.findUnique.mockResolvedValue(demand);
+
+      expect(await service.askQuestion(1, '1', 'Dúvida')).toMatchObject({
+        publishedAt: '2026-12-28',
+        questions: [
+          {
+            askedAt: '2026-12-28',
+            askedTime: '00:30',
+            replies: [{ at: '2026-12-28', time: '21:30' }],
+          },
+        ],
+      });
+    });
+
     it('deve lançar BadRequestException se a pergunta for vazia', async () => {
       prisma.professor.findUnique.mockResolvedValue(mockProfessor);
 

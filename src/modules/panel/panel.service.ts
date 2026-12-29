@@ -7,6 +7,7 @@ import {
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { parseUserId } from '../../common/utils/parseUserId';
+import { toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { isLinked, isRegistered } from '../projects/projects.rules';
 import { lockOrganization } from '../projects/projects.workflow';
@@ -18,7 +19,6 @@ import {
   PanelProject,
   panelSelect,
   panelValues,
-  toDay,
   toPanelResponse,
 } from './panel.mapper';
 import {

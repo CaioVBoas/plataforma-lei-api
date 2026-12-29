@@ -1,4 +1,5 @@
 import { CampoPainel, EtapaProjeto, Prisma } from '@prisma/client';
+import { toDay } from '../../common/utils/recifeDay';
 import { isRegistered } from '../projects/projects.rules';
 import { toProjectSide } from '../projects/projects.stages';
 import { PanelDto } from './dto/panel.dto';
@@ -34,9 +35,6 @@ export const FIELD_TO_DB: Record<PanelField, CampoPainel> = {
 const FIELD_FROM_DB = Object.fromEntries(
   Object.entries(FIELD_TO_DB).map(([field, campo]) => [campo, field]),
 ) as Record<CampoPainel, PanelField>;
-
-/** Como no calendário acadêmico, o dia é o da data em UTC. */
-export const toDay = (date: Date): string => date.toISOString().slice(0, 10);
 
 export function milestoneOf(project: PanelProject, step: EtapaProjeto) {
   const milestone = project.milestones.find((m) => m.step === step);
