@@ -1322,19 +1322,19 @@ describe('Exclusão de conta (Postgres real)', () => {
       scope: (await db.project.findUniqueOrThrow({ where: { id: projectId } }))
         .scope,
     });
-    const ERASED = { requests: 0, changes: 1, scope: 'Combinado' };
+    const KEPT = { requests: 1, changes: 1, scope: 'Combinado' };
 
-    it('apaga os pedidos e fecha o painel quando o único docente sai', async () => {
+    it('fecha o painel e guarda os pedidos da organização quando o único docente sai', async () => {
       const { org, professor, id } = await openPanel();
 
       expect((await deleteProfessor(professor)).status).toBe(204);
 
-      expect(await panelRecords(id)).toEqual(ERASED);
+      expect(await panelRecords(id)).toEqual(KEPT);
       const panel = await send('get', organizationPanel(id), org);
       expect(panel.status).toBe(404);
     });
 
-    it('mantém o painel do registrado, sem os pedidos, quando o docente sai', async () => {
+    it('mantém o painel do registrado, com os pedidos, quando o docente sai', async () => {
       const { org, professor, id } = await openPanel({ registered: true });
 
       expect((await deleteProfessor(professor)).status).toBe(204);
@@ -1343,7 +1343,7 @@ describe('Exclusão de conta (Postgres real)', () => {
       expect(panel.body).toMatchObject({
         editable: false,
         scope: 'Combinado',
-        requests: [],
+        requests: [{ text: 'Ajuste pedido' }],
         history: [{ side: 'teacher', field: 'scope' }],
       });
     });
@@ -1353,7 +1353,7 @@ describe('Exclusão de conta (Postgres real)', () => {
 
       expect((await deleteProfessor(professor)).status).toBe(204);
 
-      expect(await panelRecords(id)).toEqual({ ...ERASED, requests: 1 });
+      expect(await panelRecords(id)).toEqual(KEPT);
     });
 
     it.each([false, true])(

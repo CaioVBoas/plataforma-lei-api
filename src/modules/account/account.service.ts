@@ -283,10 +283,6 @@ export class AccountService {
       },
       data: { endReason: null },
     });
-    // Pedido é texto de quem falava com este docente, e pode citá-lo.
-    await tx.panelRequest.deleteMany({
-      where: { project: inAbandonedCourse },
-    });
     await tx.projectMilestone.updateMany({
       where: { project: inAbandonedCourse },
       data: { note: null },
