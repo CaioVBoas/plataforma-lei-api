@@ -21,6 +21,7 @@ import { Role } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../auth/guards/jwtAuth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { EndReasonDto } from '../projects/dto/endReason.dto';
+import { ConfirmDeliveryDto } from './dto/confirmDelivery.dto';
 import { OrgPortalService } from './orgPortal.service';
 
 @ApiTags('org-portal')
@@ -108,5 +109,32 @@ export class OrgPortalController {
     @Body() dto: EndReasonDto,
   ) {
     return this.orgPortalService.withdraw(user.userId, id, dto?.reason);
+  }
+
+  @Post('projects/:id/confirm-delivery')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Confirmar a entrega de um projeto encerrado',
+    description:
+      'Opcional e uma vez só. O histórico público mostra que a entrega foi confirmada; o comentário só aparece para a organização e os docentes da turma.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Projeto com `deliveryConfirmedAt` e `deliveryComment`',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Projeto de outra organização ou sem turma aceita',
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'Projeto ainda não encerrado ou entrega já confirmada',
+  })
+  confirmDelivery(
+    @CurrentUser() user: { userId: string },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ConfirmDeliveryDto,
+  ) {
+    return this.orgPortalService.confirmDelivery(user.userId, id, dto?.comment);
   }
 }

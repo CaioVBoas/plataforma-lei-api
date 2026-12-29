@@ -1,5 +1,7 @@
 import { EstagioProjeto, EtapaProjeto, ParteProjeto } from '@prisma/client';
 import {
+  buildAcceptedProject,
+  computeMilestoneDates,
   countsTowardLimit,
   hasSeat,
   isClosed,
@@ -11,7 +13,13 @@ import {
 } from './projects.rules';
 
 const STAGES = Object.values(EstagioProjeto);
-const ACTIONS: ProjectAction[] = ['accept', 'refuse', 'withdraw', 'register'];
+const ACTIONS: ProjectAction[] = [
+  'accept',
+  'refuse',
+  'withdraw',
+  'leave',
+  'register',
+];
 const PARTIES = Object.values(ParteProjeto);
 
 describe('nextStage', () => {
@@ -22,6 +30,9 @@ describe('nextStage', () => {
     'ENVIADA withdraw DOCENTE': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO withdraw DOCENTE': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO withdraw ORGANIZACAO': EstagioProjeto.DESISTIDA,
+    'ENVIADA leave DOCENTE': EstagioProjeto.DESISTIDA,
+    'EM_NEGOCIACAO leave DOCENTE': EstagioProjeto.DESISTIDA,
+    'ENVIADA leave ORGANIZACAO': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO register DOCENTE': EstagioProjeto.REGISTRADA,
   };
 
@@ -31,8 +42,8 @@ describe('nextStage', () => {
     ),
   );
 
-  it('cobre as 40 combinações', () => {
-    expect(combinations).toHaveLength(40);
+  it('cobre as 50 combinações', () => {
+    expect(combinations).toHaveLength(50);
   });
 
   it.each(combinations)('%s + %s por %s', (stage, action, party) => {
@@ -69,6 +80,7 @@ describe('estágios', () => {
 describe('hasSeat', () => {
   const load = (classLimit: number | null, ...projects: number[]) => ({
     classLimit,
+    accountDeletedAt: null as Date | null,
     demands: projects.map((count, index) => ({
       id: index + 1,
       _count: { projects: count },
@@ -91,6 +103,11 @@ describe('hasSeat', () => {
     expect(hasSeat(load(null, 1, 0), 2)).toBe(true);
   });
 
+  it('quem excluiu a conta não recebe mais ninguém', () => {
+    const deleted = { ...load(3, 0), accountDeletedAt: new Date() };
+    expect(hasSeat(deleted, 1)).toBe(false);
+  });
+
   it('acima do limite continua sem lugar', () => {
     expect(hasSeat(load(1, 1, 1), 2)).toBe(false);
     expect(slotsLeft(load(1, 1, 1))).toBe(0);
@@ -99,5 +116,51 @@ describe('hasSeat', () => {
   it('diz quantos lugares restam, ou nada sem limite definido', () => {
     expect(slotsLeft(load(3, 1, 0))).toBe(2);
     expect(slotsLeft(load(null, 1, 0))).toBeUndefined();
+  });
+});
+
+describe('buildAcceptedProject', () => {
+  const scopeOf = (demand: {
+    scopeNote?: string;
+    expectedOutcome?: string;
+  }) => {
+    const date = new Date('2026-08-24');
+    const calendar = {
+      startsAt: date,
+      endsAt: date,
+      linkDeadline: date,
+      midtermAt: date,
+      finalAt: date,
+    };
+    const source = { title: 'Demanda', ...demand };
+    return buildAcceptedProject(date, calendar, source, {}, 1).scope;
+  };
+
+  it('começa com o escopo que o docente leu na demanda', () => {
+    expect(scopeOf({ scopeNote: 'Recorte', expectedOutcome: 'Ajuda' })).toBe(
+      'Recorte',
+    );
+    expect(scopeOf({ expectedOutcome: 'Ajuda' })).toBe('Ajuda');
+    expect(scopeOf({})).toBe('');
+    expect(scopeOf({ scopeNote: 'x'.repeat(3000) })).toHaveLength(2000);
+  });
+});
+
+describe('computeMilestoneDates', () => {
+  it.each([
+    ['00h30', '2026-08-24T03:30:00Z'],
+    ['21h30', '2026-08-25T00:30:00Z'],
+  ])('conta os prazos a partir do dia de Recife, às %s', (_, now) => {
+    const day = (date: string) => new Date(`${date}T00:00:00Z`);
+    const dates = computeMilestoneDates(new Date(now), {
+      linkDeadline: day('2026-09-13'),
+      midtermAt: day('2026-10-09'),
+      finalAt: day('2026-11-27'),
+      endsAt: day('2026-12-04'),
+    });
+
+    expect(dates.PLANO).toEqual(day('2026-08-31'));
+    expect(dates.KICKOFF).toEqual(day('2026-09-03'));
+    expect(dates.SIGAA).toEqual(day('2026-09-13'));
   });
 });

@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EmailNotice } from '@prisma/client';
-import { isDeletedAccountEmail } from '../../common/utils/deletedAccount';
+import { isDeletedEmail } from '../../common/utils/deletedAccount';
 import { recifeDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailSender } from '../notifications/emailSender';
@@ -130,7 +130,7 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
       where: { id: notice.userId },
       select: { email: true },
     });
-    if (!user || isDeletedAccountEmail(user.email)) {
+    if (!user || isDeletedEmail(user.email)) {
       await this.prisma.emailNotice.deleteMany({
         where: { userId: notice.userId },
       });

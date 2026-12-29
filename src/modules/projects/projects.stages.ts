@@ -9,7 +9,7 @@ export enum ProjectStage {
   WITHDRAWN = 'withdrawn',
 }
 
-export type EndedBy = 'teacher' | 'organization';
+export type ProjectSide = 'teacher' | 'organization';
 
 const STAGE_FROM_DB: Record<EstagioProjeto, ProjectStage> = {
   [EstagioProjeto.ENVIADA]: ProjectStage.SENT,
@@ -19,7 +19,7 @@ const STAGE_FROM_DB: Record<EstagioProjeto, ProjectStage> = {
   [EstagioProjeto.DESISTIDA]: ProjectStage.WITHDRAWN,
 };
 
-const ENDED_BY_FROM_DB: Record<ParteProjeto, EndedBy> = {
+const SIDE_FROM_DB: Record<ParteProjeto, ProjectSide> = {
   [ParteProjeto.DOCENTE]: 'teacher',
   [ParteProjeto.ORGANIZACAO]: 'organization',
 };
@@ -27,12 +27,18 @@ const ENDED_BY_FROM_DB: Record<ParteProjeto, EndedBy> = {
 export const toProjectStage = (stage: EstagioProjeto): ProjectStage =>
   STAGE_FROM_DB[stage];
 
+export const toProjectSide = (side: ParteProjeto): ProjectSide =>
+  SIDE_FROM_DB[side];
+
 export interface StageFields {
   stage: ProjectStage;
   message?: string;
   endedAt?: string;
-  endedBy?: EndedBy;
+  endedBy?: ProjectSide;
   endReason?: string;
+  deliveryConfirmedAt?: string;
+  /** Só para a organização e os docentes da turma. */
+  deliveryComment?: string;
 }
 
 /** Campos de proposta comuns a toda resposta de projeto. */
@@ -42,12 +48,20 @@ export function toStageFields(project: {
   endedAt: Date | null;
   endedBy: ParteProjeto | null;
   endReason: string | null;
+  deliveryConfirmedAt: Date | null;
+  deliveryComment: string | null;
 }): StageFields {
   return {
     stage: toProjectStage(project.stage),
     ...(project.message && { message: project.message }),
     ...(project.endedAt && { endedAt: project.endedAt.toISOString() }),
-    ...(project.endedBy && { endedBy: ENDED_BY_FROM_DB[project.endedBy] }),
+    ...(project.endedBy && { endedBy: toProjectSide(project.endedBy) }),
     ...(project.endReason && { endReason: project.endReason }),
+    ...(project.deliveryConfirmedAt && {
+      deliveryConfirmedAt: project.deliveryConfirmedAt.toISOString(),
+    }),
+    ...(project.deliveryComment && {
+      deliveryComment: project.deliveryComment,
+    }),
   };
 }

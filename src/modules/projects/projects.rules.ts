@@ -5,11 +5,14 @@ import {
   ParteProjeto,
   Prisma,
 } from '@prisma/client';
+import { recifeDay } from '../../common/utils/recifeDay';
 import { STEP_ORDER, toEtapa } from './projects.steps';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ProjectAction = 'accept' | 'refuse' | 'withdraw' | 'register';
+/** `leave`: quem pede está excluindo a conta. */
+export type ProjectAction =
+  'accept' | 'refuse' | 'withdraw' | 'leave' | 'register';
 
 interface Transition {
   from: EstagioProjeto[];
@@ -39,6 +42,17 @@ const TRANSITIONS: Record<
     },
     [ParteProjeto.ORGANIZACAO]: {
       from: [EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+  },
+  leave: {
+    [ParteProjeto.DOCENTE]: {
+      from: [EstagioProjeto.ENVIADA, EstagioProjeto.EM_NEGOCIACAO],
+      to: EstagioProjeto.DESISTIDA,
+    },
+    // A turma já aceita continua com o docente.
+    [ParteProjeto.ORGANIZACAO]: {
+      from: [EstagioProjeto.ENVIADA],
       to: EstagioProjeto.DESISTIDA,
     },
   },
@@ -115,6 +129,7 @@ export function countsTowardLimit(project: ProjectProgress): boolean {
 /** O que `hasSeat` precisa saber da organização. */
 export const PARTNER_LOAD = {
   classLimit: true,
+  accountDeletedAt: true,
   demands: {
     select: {
       id: true,
@@ -125,6 +140,7 @@ export const PARTNER_LOAD = {
 
 export interface PartnerLoad {
   classLimit: number | null;
+  accountDeletedAt: Date | null;
   demands: { id: number; _count: { projects: number } }[];
 }
 
@@ -140,9 +156,11 @@ export function slotsLeft(partner: PartnerLoad): number | undefined {
 
 /**
  * Diz se a organização pode receber mais uma turma na demanda. O limite soma
- * todas as demandas dela; sem limite definido, vale uma turma por demanda.
+ * todas as demandas dela; sem limite definido, vale uma turma por demanda. Quem
+ * excluiu a conta não recebe mais ninguém, mesmo com lugar sobrando.
  */
 export function hasSeat(partner: PartnerLoad, demandId: number): boolean {
+  if (partner.accountDeletedAt) return false;
   const free = slotsLeft(partner);
   if (free !== undefined) return free > 0;
   const demand = partner.demands.find(({ id }) => id === demandId);
@@ -201,7 +219,7 @@ export function computeMilestoneDates(
   calendar: CalendarDates,
 ): Record<EtapaProjeto, Date> {
   const deadline = calendar.linkDeadline.getTime();
-  const start = now.getTime();
+  const start = Date.parse(recifeDay(now));
   return {
     [EtapaProjeto.PLANO]: new Date(Math.min(start + 7 * DAY_MS, deadline)),
     [EtapaProjeto.KICKOFF]: new Date(start + (deadline - start) / 2),
@@ -228,6 +246,7 @@ export interface PlanSourceDemand {
   description?: string | null;
   affectedAudience?: string | null;
   expectedOutcome?: string | null;
+  scopeNote?: string | null;
   meetingCadence?: string | null;
 }
 
@@ -297,6 +316,8 @@ export const WORKLOAD_TEMPLATE: {
   },
 ];
 
+export const PANEL_TEXT_LIMIT = 2000;
+
 /** Tudo o que o projeto ganha quando a organização aceita a proposta. */
 export function buildAcceptedProject(
   now: Date,
@@ -307,6 +328,11 @@ export function buildAcceptedProject(
 ) {
   const dates = computeMilestoneDates(now, calendar);
   return {
+    // O mesmo texto que o docente leu na demanda.
+    scope: truncate(
+      demand.scopeNote || demand.expectedOutcome || '',
+      PANEL_TEXT_LIMIT,
+    ),
     startDate: calendar.startsAt,
     endDate: calendar.endsAt,
     milestones: {

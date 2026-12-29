@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsOptional, IsString } from 'class-validator';
+import { MaxCharacters } from '../../../common/validation/maxCharacters';
 
 export class EndReasonDto {
   @ApiProperty({
@@ -8,7 +9,7 @@ export class EndReasonDto {
     description: 'Motivo, visível para o outro lado',
   })
   @IsString()
-  @MaxLength(500, { message: 'O motivo passa de 500 caracteres.' })
+  @MaxCharacters(500, { message: 'O motivo passa de 500 caracteres.' })
   @IsOptional()
   reason?: string;
 }

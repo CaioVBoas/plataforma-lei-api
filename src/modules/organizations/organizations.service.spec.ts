@@ -22,6 +22,8 @@ describe('OrganizationsService', () => {
   const closedProject = {
     title: 'App',
     outcomeSummary: null,
+    outcomeAdoption: null,
+    deliveryConfirmedAt: null,
     course: {
       semester: '2026.1',
       name: 'Extensão',
@@ -114,6 +116,8 @@ describe('OrganizationsService', () => {
             disciplineName: 'Extensão',
             teacherName: 'Paola',
             result: '',
+            outcomeAdoption: null,
+            deliveryConfirmed: false,
           },
         ],
       });
@@ -126,6 +130,9 @@ describe('OrganizationsService', () => {
 
       const { select } = prisma.partner.findMany.mock.calls[0][0];
       expect(select.demands.select.projects.where).toEqual(CLOSED_PROJECT);
+      expect(select.demands.select.projects.select).not.toHaveProperty(
+        'deliveryComment',
+      );
     });
 
     it('ordena o histórico do mais recente ao mais antigo', async () => {

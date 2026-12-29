@@ -3,18 +3,26 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ParteProjeto, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { DELETED_FOCAL_NAME } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
 import { Notices } from '../notices/notices.service';
+import { AuthService } from '../auth/auth.service';
 import {
   ChangePasswordDto,
   DeleteAccountDto,
 } from '../auth/dto/accessAccount.dto';
+import { lockOrganizations } from '../projects/projects.locks';
+import {
+  endProjectsOnLeave,
+  hideDemandsOfDeletedPartners,
+} from '../projects/projects.workflow';
 import { OrgAccountDto } from './dto/orgAccount.dto';
 import { OrgProfileDto } from './dto/orgProfile.dto';
 import { SetClassLimitDto } from './dto/setClassLimit.dto';
@@ -50,11 +58,14 @@ type OrgRecord = Prisma.PartnerGetPayload<{ select: typeof ORG_SELECT }>;
 /** Canal padrão do schema, usado quando o registro antigo veio sem nenhum. */
 const DEFAULT_CHANNEL = 'E-mail';
 
+const PARTNER_NOT_FOUND = 'Perfil de organização não encontrado.';
+
 @Injectable()
 export class OrgProfileService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly authService: AuthService,
   ) {}
 
   async getAccount(userId: string): Promise<OrgAccountDto> {
@@ -65,10 +76,8 @@ export class OrgProfileService {
     userId: string,
     dto: UpdateOrgAccountDto,
   ): Promise<OrgAccountDto> {
-    const partner = await this.getPartner(userId);
-
     // A conta é o ponto focal: nome e cargo são as mesmas colunas do contato.
-    const updated = await this.update(partner.id, {
+    const updated = await this.update(userId, {
       focalName: dto.name?.trim(),
       focalRole: dto.position?.trim(),
       phone: dto.phone?.trim(),
@@ -81,7 +90,8 @@ export class OrgProfileService {
   async setClassLimit(userId: string, dto: SetClassLimitDto): Promise<void> {
     const partner = await this.getPartner(userId);
 
-    await this.prisma.$transaction(async (tx) => {
+    await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      await lockOrganizations(tx, [partner.id]);
       // Sem limite valia uma turma por demanda; definir um pode abrir lugares.
       const announce = await this.notices.trackSeats(tx, { id: partner.id });
       // A condição vai na própria gravação: num clique duplo, só uma passa.
@@ -107,7 +117,7 @@ export class OrgProfileService {
     const partner = await this.getPartner(userId);
     const { contact } = dto;
 
-    const updated = await this.update(partner.id, {
+    const updated = await this.update(userId, {
       type: dto.type,
       location: dto.location?.trim(),
       about: dto.about?.trim(),
@@ -130,9 +140,7 @@ export class OrgProfileService {
     userId: string,
     dto: UpdateOrgImagesDto,
   ): Promise<OrgProfileDto> {
-    const partner = await this.getPartner(userId);
-
-    const updated = await this.update(partner.id, {
+    const updated = await this.update(userId, {
       logo: dto.logo === undefined ? undefined : toStoredImage(dto.logo),
       cover: dto.cover === undefined ? undefined : toStoredImage(dto.cover),
     });
@@ -148,7 +156,7 @@ export class OrgProfileService {
       select: { id: true, passwordHash: true },
     });
     if (!user) {
-      throw new NotFoundException('Perfil de organização não encontrado.');
+      throw new NotFoundException(PARTNER_NOT_FOUND);
     }
 
     const matches = await bcrypt.compare(dto.current, user.passwordHash);
@@ -167,10 +175,9 @@ export class OrgProfileService {
     }
 
     const passwordHash = await bcrypt.hash(dto.next, SALT_ROUNDS);
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
-    });
+    await withActiveAccount(this.prisma, user.id, (tx) =>
+      tx.user.update({ where: { id: user.id }, data: { passwordHash } }),
+    );
   }
 
   async deleteAccount(userId: string, dto: DeleteAccountDto): Promise<void> {
@@ -184,20 +191,59 @@ export class OrgProfileService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await withActiveAccount(this.prisma, id, async (tx) => {
+      await lockOrganizations(tx, [partner.id]);
+      const ownProjects = { demand: { partnerId: partner.id } };
+      await tx.project.updateMany({
+        where: { ...ownProjects, endedBy: ParteProjeto.ORGANIZACAO },
+        data: { endReason: null },
+      });
+      await tx.panelRequest.deleteMany({
+        where: { project: ownProjects },
+      });
+      // Ninguém mais responderia. Turma já aceita segue com o docente.
+      await endProjectsOnLeave(tx, ownProjects, ParteProjeto.ORGANIZACAO);
+      await tx.demandQuestion.updateMany({
+        where: {
+          demand: { partnerId: partner.id },
+          answeredBy: { not: partner.name },
+        },
+        data: { answeredBy: `${DELETED_FOCAL_NAME}, ${partner.name}` },
+      });
+      if (partner.focalName) {
+        await tx.demandInvitation.updateMany({
+          where: {
+            demand: { partnerId: partner.id },
+            fromName: {
+              in: [partner.focalName, `${partner.focalName}, ${partner.name}`],
+            },
+          },
+          data: { fromName: DELETED_FOCAL_NAME },
+        });
+      }
+      await tx.demandWatcher.deleteMany({
+        where: { demand: { partnerId: partner.id } },
+      });
+      // Logo e capa saem junto: podem ser fotos com pessoas identificáveis.
       await tx.partner.update({
         where: { id: partner.id },
         data: {
           userId: null,
-          contactEmail: partner.contactEmail ?? email,
+          accountDeletedAt: new Date(),
+          focalName: DELETED_FOCAL_NAME,
+          focalRole: null,
+          phone: null,
+          contactEmail: null,
+          channel: null,
+          logo: null,
+          cover: null,
         },
       });
-      await tx.demandQuestion.updateMany({
-        where: { authorId: id },
-        data: { authorId: null },
-      });
+      await hideDemandsOfDeletedPartners(tx, { partnerId: partner.id });
       await tx.user.delete({ where: { id } });
     });
+
+    this.authService.discardCodes(email);
   }
 
   private async getPartner(userId: string): Promise<OrgRecord> {
@@ -207,20 +253,30 @@ export class OrgProfileService {
     });
 
     if (!partner) {
-      throw new NotFoundException('Perfil de organização não encontrado.');
+      throw new NotFoundException(PARTNER_NOT_FOUND);
     }
 
     return partner;
   }
 
   private update(
-    id: number,
-    data: Prisma.PartnerUpdateInput,
+    userId: string,
+    data: Prisma.PartnerUpdateManyMutationInput,
   ): Promise<OrgRecord> {
-    return this.prisma.partner.update({
-      where: { id },
-      data,
-      select: ORG_SELECT,
+    const id = parseUserId(userId);
+
+    return withActiveAccount(this.prisma, id, async (tx) => {
+      const { count } = await tx.partner.updateMany({
+        where: { userId: id },
+        data,
+      });
+      if (count === 0) {
+        throw new NotFoundException(PARTNER_NOT_FOUND);
+      }
+      return tx.partner.findUniqueOrThrow({
+        where: { userId: id },
+        select: ORG_SELECT,
+      });
     });
   }
 }

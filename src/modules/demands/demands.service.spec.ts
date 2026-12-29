@@ -122,11 +122,9 @@ describe('DemandsService', () => {
     partner: {
       findMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
-  Object.assign(prisma, {
-    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
-  });
-
   /** Ocupa as demandas informadas de uma organização sem limite definido. */
   const occupy = (...taken: number[]) =>
     prisma.partner.findMany.mockResolvedValue([
@@ -142,6 +140,10 @@ describe('DemandsService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     occupy();
+    prisma.$queryRaw.mockResolvedValue([{ email: 'paola.accioly@ufpe.br' }]);
+    prisma.$transaction.mockImplementation(
+      (write: (tx: typeof prisma) => unknown) => write(prisma),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -303,6 +305,64 @@ describe('DemandsService', () => {
       'Projeto 3',
       'Projeto 1',
     ]);
+  });
+
+  it('põe adoção e confirmação no histórico, sem o comentário', () => {
+    const { partner } = createMockDemand();
+    const closed = {
+      title: 'Projeto',
+      createdAt: new Date(),
+      outcomeSummary: 'Em uso',
+      outcomeAdoption: 'EM_USO',
+      deliveryConfirmedAt: new Date(),
+      deliveryComment: 'Só para a turma',
+      course: { semester: '2026.2', name: 'Extensão', professor: null },
+    };
+
+    const { history } = service.mapOrganization({
+      ...partner,
+      demands: [{ projects: [closed] }],
+    } as unknown as Parameters<DemandsService['mapOrganization']>[0]);
+
+    expect(history).toEqual([
+      {
+        title: 'Projeto',
+        semester: '2026.2',
+        disciplineName: 'Extensão',
+        teacherName: '',
+        result: 'Em uso',
+        outcomeAdoption: 'in_use',
+        deliveryConfirmed: true,
+      },
+    ]);
+  });
+
+  it('não usa o combinado do painel como resultado no histórico', () => {
+    const { partner } = createMockDemand();
+
+    const { history } = service.mapOrganization({
+      ...partner,
+      demands: [
+        {
+          projects: [
+            {
+              id: 1,
+              title: 'Projeto 1',
+              createdAt: new Date('2026-08-01'),
+              outcomeSummary: null,
+              agreedDeliverable: 'Combinado só da turma e da organização',
+              course: {
+                semester: '2026.2',
+                name: 'Extensão',
+                professor: { name: 'Paola' },
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<DemandsService['mapOrganization']>[0]);
+
+    expect(history[0].result).toBe('');
   });
 
   describe('demanda com vários projetos', () => {
@@ -710,6 +770,34 @@ describe('DemandsService', () => {
       expect(result.questions[0].text).toBe('Qual é o formato dos dados?');
       expect(result.questions[0].teacherName).toBe('Paola Accioly');
       expect(result.questions[0].mine).toBe(true);
+    });
+
+    it('mostra dia e hora da conversa no horário de Recife', async () => {
+      prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+      const demand = createMockDemand({
+        publishedAt: new Date('2026-12-29T00:30:00Z'),
+        questions: [
+          {
+            id: 101,
+            text: 'Dúvida',
+            askedAt: new Date('2026-12-28T03:30:00Z'),
+            answerText: 'Resposta',
+            answeredAt: new Date('2026-12-29T00:30:00Z'),
+          },
+        ],
+      });
+      prisma.demand.findUnique.mockResolvedValue(demand);
+
+      expect(await service.askQuestion(1, '1', 'Dúvida')).toMatchObject({
+        publishedAt: '2026-12-28',
+        questions: [
+          {
+            askedAt: '2026-12-28',
+            askedTime: '00:30',
+            replies: [{ at: '2026-12-28', time: '21:30' }],
+          },
+        ],
+      });
     });
 
     it('deve lançar BadRequestException se a pergunta for vazia', async () => {

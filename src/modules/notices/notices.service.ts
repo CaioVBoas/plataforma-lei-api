@@ -6,7 +6,7 @@ import {
   EtapaSubmissao,
   Prisma,
 } from '@prisma/client';
-import { recifeDay } from '../../common/utils/recifeDay';
+import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
@@ -298,12 +298,7 @@ export class Notices {
             title: project.demand.title,
             path: teacherPath.project(project.id),
             step: STEP_NAMES[step],
-            due: dueAt
-              .toISOString()
-              .slice(0, 10)
-              .split('-')
-              .reverse()
-              .join('/'),
+            due: toDay(dueAt).split('-').reverse().join('/'),
             registered: isRegistered(project),
           },
         })),

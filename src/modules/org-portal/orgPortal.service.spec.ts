@@ -21,6 +21,8 @@ const dbProject = {
   endDate: null,
   outcomeSummary: null,
   outcomeAdoption: null,
+  deliveryConfirmedAt: null,
+  deliveryComment: null,
   milestones: [{ step: EtapaProjeto.PARCIAL, dueAt: new Date(), doneAt: null }],
   course: {
     name: 'Desenvolvimento de Software',
@@ -61,6 +63,7 @@ describe('OrgPortalService', () => {
     jest.resetAllMocks();
     prisma.partner.findUnique.mockResolvedValue({ id: 5 });
     prisma.project.update.mockResolvedValue(dbProject);
+    prisma.$queryRaw.mockResolvedValue([{ email: 'renata@hc.br' }]);
     prisma.$transaction.mockImplementation(
       (run: (tx: typeof prisma) => unknown) => run(prisma),
     );
@@ -85,6 +88,34 @@ describe('OrgPortalService', () => {
       email: 'paola@ufpe.br',
     });
     expect(result.milestones[0].step).toBe('midterm');
+  });
+
+  it('não mostra o e-mail de docente que excluiu a conta', async () => {
+    const { course } = dbProject;
+    const professor = {
+      ...course.professor,
+      user: { email: 'b1f0@deleted.local' },
+    };
+    prisma.project.findFirst.mockResolvedValue({
+      ...dbProject,
+      course: { ...course, professor },
+    });
+
+    const result = await service.findOne('2', 1);
+
+    expect(result.professor.email).toBe('');
+  });
+
+  it('ignora o co-docente apagado no meio da leitura', async () => {
+    prisma.project.findFirst.mockResolvedValue({
+      ...dbProject,
+      course: {
+        ...dbProject.course,
+        coTeachers: [{ professor: null }, { professor: { name: 'Bento' } }],
+      },
+    });
+
+    expect((await service.findOne('2', 1)).coTeachers).toEqual(['Bento']);
   });
 
   it('nunca seleciona a anotação pedagógica das etapas', async () => {
@@ -145,14 +176,58 @@ describe('OrgPortalService', () => {
 
       const result = await service.refuse('2', 1);
 
-      expect(result.professor).toEqual({
-        name: 'Paola',
-        department: null,
-        phone: null,
-        email: null,
-      });
+      expect(result.professor).toStrictEqual({ name: 'Paola' });
     },
   );
+
+  describe('confirmDelivery', () => {
+    const closed = {
+      ...dbProject,
+      stage: EstagioProjeto.REGISTRADA,
+      milestones: [
+        {
+          step: EtapaProjeto.ENCERRAMENTO,
+          dueAt: new Date(),
+          doneAt: new Date(),
+        },
+      ],
+    };
+
+    it('grava só a confirmação e o comentário', async () => {
+      prisma.project.findFirst.mockResolvedValue(closed);
+
+      await service.confirmDelivery('2', 1, '  Obrigada!  ');
+      await service.confirmDelivery('2', 1, '   ');
+
+      const saved = prisma.project.update.mock.calls as [{ data: object }][];
+      expect(saved.map(([{ data }]) => data)).toEqual([
+        {
+          deliveryConfirmedAt: expect.any(Date) as Date,
+          deliveryComment: 'Obrigada!',
+        },
+        {
+          deliveryConfirmedAt: expect.any(Date) as Date,
+          deliveryComment: null,
+        },
+      ]);
+    });
+
+    it.each([
+      ['sem encerramento', { ...closed, milestones: [] }, 422],
+      ['já confirmado', { ...closed, deliveryConfirmedAt: new Date() }, 422],
+      ['em negociação', dbProject, 422],
+      ['sem aceite', { ...dbProject, stage: EstagioProjeto.ENVIADA }, 404],
+      ['recusado', { ...dbProject, stage: EstagioProjeto.RECUSADA }, 404],
+      ['desistido', { ...dbProject, stage: EstagioProjeto.DESISTIDA }, 404],
+    ])('%s: não grava', async (_, project, status) => {
+      prisma.project.findFirst.mockResolvedValue(project);
+
+      await expect(service.confirmDelivery('2', 1)).rejects.toMatchObject({
+        status,
+      });
+      expect(prisma.project.update).not.toHaveBeenCalled();
+    });
+  });
 
   describe('accept', () => {
     const days = (n: number) => new Date(Date.now() + n * 86_400_000);
@@ -224,7 +299,7 @@ describe('OrgPortalService', () => {
     it('recusa depois do prazo do semestre', async () => {
       prisma.academicCalendar.findUnique.mockResolvedValue({
         ...calendar,
-        linkDeadline: days(-1),
+        linkDeadline: days(-2),
       });
 
       await expect(service.accept('2', 1)).rejects.toThrow(/prazo/);

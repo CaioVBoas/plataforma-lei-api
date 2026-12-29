@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { PrismaClient, PapelUsuario, NivelCurso, TipoParceiro, ViabilidadeEscopo, EtapaSubmissao, EstagioProjeto, EtapaProjeto } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import * as bcrypt from 'bcryptjs';
+import { toDay } from '../src/common/utils/recifeDay';
 import { buildAcceptedProject } from '../src/modules/projects/projects.rules';
 
 // Prisma 7 exige driver adapter, igual ao PrismaService da aplicação.
@@ -199,7 +200,7 @@ async function main() {
         constraints: ['on-site', 'sensitive-data'],
         offers: ['Acesso ao processo de trabalho do ambulatório', 'Acompanhamento pela coordenação de regulação'],
         stage: EtapaSubmissao.PUBLICADA,
-        publishedAt: new Date('2026-08-10T00:00:00Z'),
+        publishedAt: new Date('2026-08-10T12:00:00Z'),
       },
     });
     const demandSkillNames = [
@@ -275,7 +276,7 @@ async function main() {
           scopeFit: ViabilidadeEscopo.CABE_NO_SEMESTRE,
           offers: ['Conversa com a equipe do setor'],
           stage: EtapaSubmissao.PUBLICADA,
-          publishedAt: new Date('2026-08-12T00:00:00Z'),
+          publishedAt: new Date('2026-08-12T12:00:00Z'),
           projects: {
             create: {
               courseId: course.id,
@@ -283,6 +284,7 @@ async function main() {
               teams,
               stage,
               message: 'A turma já fez um painel parecido e pode começar pelo levantamento.',
+              messageAuthorId: course.professorId,
               createdAt: new Date('2026-08-20T12:00:00Z'),
               ...(stage === EstagioProjeto.REGISTRADA && { sigaaCode: 'PJ-DEMO-001' }),
               ...(stage !== EstagioProjeto.ENVIADA && {
@@ -290,7 +292,9 @@ async function main() {
                 milestones: {
                   create: accepted.milestones.create.map((milestone) => ({
                     ...milestone,
-                    doneAt: done.some((step) => step === milestone.step) ? milestone.dueAt : null,
+                    doneAt: done.some((step) => step === milestone.step) 
+                      ? new Date(`${toDay(milestone.dueAt)}T12:00:00Z`)
+                      : null,
                   })),
                 },
               }),

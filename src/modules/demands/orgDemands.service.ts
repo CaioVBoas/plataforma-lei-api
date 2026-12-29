@@ -23,7 +23,11 @@ import {
   Reference,
   DemandQuestion,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { isDeletedEmail } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
+import { recifeDay, recifeTime, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { Notices } from '../notices/notices.service';
 import {
@@ -188,10 +192,31 @@ export type OrgDemandDetail =
 const ORG_PROJECTS = {
   include: {
     milestones: { orderBy: { id: 'asc' as const } },
-    course: { include: { professor: true } },
+    course: {
+      include: {
+        professor: { include: { user: { select: { email: true } } } },
+        coTeachers: {
+          include: { professor: true },
+          orderBy: { professorId: 'asc' as const },
+        },
+      },
+    },
   },
   orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
 } satisfies Prisma.Demand$projectsArgs;
+
+type ProposalCourse = Course & {
+  professor?: (Professor & { user?: { email: string } | null }) | null;
+  coTeachers?: { professor?: Professor | null }[];
+};
+
+/** Quem assina a proposta: se o responsável saiu, o co-docente que continua. */
+function presentingTeacherName(course?: ProposalCourse | null): string {
+  const owner = course?.professor;
+  const departed = owner?.user && isDeletedEmail(owner.user.email);
+  const colleague = course?.coTeachers?.[0]?.professor;
+  return (departed && colleague?.name) || owner?.name || '';
+}
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -493,48 +518,51 @@ export class OrgDemandsService {
       }
 
       const now = new Date();
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+        tx.demand.update({ where: { id: demandId }, data }),
+      );
     } else {
       const now = new Date();
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        partnerId: partner.id,
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      const created = await withActiveAccount(
+        this.prisma,
+        parseUserId(userId),
+        (tx) => tx.demand.create({ data }),
+      );
       demandId = created.id;
     }
 
@@ -633,7 +661,7 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.$transaction(async (tx) => {
+    await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
       // Regravar o mesmo texto, como num clique duplo, não é resposta nova.
       const { count } = await tx.demandQuestion.updateMany({
         where: {
@@ -810,30 +838,24 @@ export class OrgDemandsService {
 
     if (demand.stage === EtapaSubmissao.RASCUNHO) {
       stage = 'draft';
-      date = demand.updatedAt.toISOString().split('T')[0];
+      date = recifeDay(demand.updatedAt);
     } else if (demand.stage === EtapaSubmissao.EM_TRIAGEM) {
       stage = 'in-review';
-      date = (demand.submittedAt ?? demand.updatedAt)
-        .toISOString()
-        .split('T')[0];
+      date = recifeDay(demand.submittedAt ?? demand.updatedAt);
     } else if (demand.stage === EtapaSubmissao.AJUSTE_PEDIDO) {
       stage = 'needs-changes';
-      date = (demand.reviewedAt ?? demand.updatedAt)
-        .toISOString()
-        .split('T')[0];
+      date = recifeDay(demand.reviewedAt ?? demand.updatedAt);
     } else {
       // PUBLICADA
       const openProject = demand.projects.find(countsTowardLimit);
       if (openProject) {
         stage = 'in-project';
-        date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
-          .toISOString()
-          .split('T')[0];
+        date = recifeDay(
+          openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt,
+        );
       } else {
         stage = 'open';
-        date = (demand.publishedAt ?? demand.updatedAt)
-          .toISOString()
-          .split('T')[0];
+        date = recifeDay(demand.publishedAt ?? demand.updatedAt);
       }
       onMenu = hasSeat(partnerLoad, demand.id);
       if (onMenu) {
@@ -848,9 +870,7 @@ export class OrgDemandsService {
         ? {
             note: demand.reviewNote,
             by: demand.reviewedBy ?? 'L.E.I.',
-            at: (demand.reviewedAt ?? demand.updatedAt)
-              .toISOString()
-              .split('T')[0],
+            at: recifeDay(demand.reviewedAt ?? demand.updatedAt),
           }
         : undefined;
 
@@ -898,18 +918,16 @@ export class OrgDemandsService {
         logo: partner.logo ?? undefined,
       },
       stage,
-      updatedAt: demand.updatedAt.toISOString().split('T')[0],
+      updatedAt: recifeDay(demand.updatedAt),
       submittedAt: demand.submittedAt
-        ? demand.submittedAt.toISOString().split('T')[0]
+        ? recifeDay(demand.submittedAt)
         : undefined,
       review:
         demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
           ? {
               note: demand.reviewNote,
               by: demand.reviewedBy ?? 'L.E.I.',
-              at: (demand.reviewedAt ?? demand.updatedAt)
-                .toISOString()
-                .split('T')[0],
+              at: recifeDay(demand.reviewedAt ?? demand.updatedAt),
             }
           : undefined,
       title: demand.title,
@@ -970,9 +988,7 @@ export class OrgDemandsService {
       scopeNote: demand.scopeNote ?? demand.expectedOutcome ?? '',
       meetingCadence: demand.meetingCadence ?? '',
       offers: demand.offers ?? [],
-      publishedAt: (demand.publishedAt ?? demand.createdAt)
-        .toISOString()
-        .split('T')[0],
+      publishedAt: recifeDay(demand.publishedAt ?? demand.createdAt),
       status: hasSeat(partnerLoad, demand.id) ? 'open' : 'full',
       watching: false,
       references:
@@ -983,19 +999,15 @@ export class OrgDemandsService {
         })) ?? [],
       questions:
         demand.questions?.map((q) => {
-          const askedDate = q.askedAt.toISOString().split('T')[0];
-          const askedTime = q.askedAt.toISOString().slice(11, 16);
+          const askedDate = recifeDay(q.askedAt);
+          const askedTime = recifeTime(q.askedAt);
           const replies: QuestionReply[] = q.answerText
             ? [
                 {
                   id: `${q.id}-r1`,
                   text: q.answerText,
-                  at: q.answeredAt
-                    ? q.answeredAt.toISOString().split('T')[0]
-                    : askedDate,
-                  time: q.answeredAt
-                    ? q.answeredAt.toISOString().slice(11, 16)
-                    : askedTime,
+                  at: q.answeredAt ? recifeDay(q.answeredAt) : askedDate,
+                  time: q.answeredAt ? recifeTime(q.answeredAt) : askedTime,
                   by: q.answeredBy ?? demand.partner.name,
                 },
               ]
@@ -1015,20 +1027,18 @@ export class OrgDemandsService {
   }
 
   private toOrgProposalSummary(
-    project: Project & {
-      course?: (Course & { professor?: Professor | null }) | null;
-    },
+    project: Project & { course?: ProposalCourse | null },
     partnerLoad: PartnerLoad,
   ): OrgProposalSummary {
     return {
       id: String(project.id),
       demandId: String(project.demandId),
-      teacherName: project.course?.professor?.name ?? '',
+      teacherName: presentingTeacherName(project.course),
       disciplineName: project.course?.name ?? '',
       semester: project.course?.semester ?? '',
       teams: project.teams,
       ...(project.message && { message: project.message }),
-      createdAt: project.createdAt.toISOString().split('T')[0],
+      createdAt: recifeDay(project.createdAt),
       slotsLeft: slotsLeft(partnerLoad),
     };
   }
@@ -1066,12 +1076,12 @@ export class OrgDemandsService {
       semester: project.course?.semester ?? '',
       teams: project.teams,
       teacherName: project.course?.professor?.name ?? '',
-      createdAt: project.createdAt.toISOString().split('T')[0],
+      createdAt: recifeDay(project.createdAt),
       milestones:
         project.milestones?.map((m) => ({
           id: milestoneStepMap[m.step] ?? 'plan',
-          dueAt: m.dueAt.toISOString().split('T')[0],
-          doneAt: m.doneAt ? m.doneAt.toISOString().split('T')[0] : undefined,
+          dueAt: toDay(m.dueAt),
+          doneAt: m.doneAt ? recifeDay(m.doneAt) : undefined,
         })) ?? [],
       outcome: project.outcomeSummary
         ? {

@@ -1,10 +1,15 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { toVisibleEmail } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
 import { Notices, ProjectEvent } from '../notices/notices.service';
+import { lockOrganization } from '../projects/projects.locks';
 import {
   buildAcceptedProject,
+  isClosed,
   isLinked,
   LINKED_PROJECT,
 } from '../projects/projects.rules';
@@ -13,7 +18,6 @@ import { toAdoption, toStep } from '../projects/projects.steps';
 import {
   demandHasSeat,
   endingData,
-  lockOrganization,
   requireNextStage,
   requireOpenSemester,
 } from '../projects/projects.workflow';
@@ -35,6 +39,8 @@ const orgProjectSelect = {
   endDate: true,
   outcomeSummary: true,
   outcomeAdoption: true,
+  deliveryConfirmedAt: true,
+  deliveryComment: true,
   milestones: {
     select: { step: true, dueAt: true, doneAt: true },
     orderBy: { id: 'asc' },
@@ -75,22 +81,35 @@ function toOrgResponse(project: OrgProject) {
     endedAt,
     endedBy,
     endReason,
+    deliveryConfirmedAt,
+    deliveryComment,
     ...rest
   } = project;
   const { professor, coTeachers, ...courseInfo } = course;
   const linked = isLinked(project);
   return {
     ...rest,
-    ...toStageFields({ stage, message, endedAt, endedBy, endReason }),
+    ...toStageFields({
+      stage,
+      message,
+      endedAt,
+      endedBy,
+      endReason,
+      deliveryConfirmedAt,
+      deliveryComment,
+    }),
     course: courseInfo,
     professor: {
       name: professor.name,
-      department: linked ? professor.department : null,
-      phone: linked ? professor.phone : null,
-      email: linked ? professor.user.email : null,
+      ...(linked && {
+        department: professor.department,
+        phone: professor.phone,
+        email: toVisibleEmail(professor.user.email),
+      }),
     },
+    // Colega apagado no meio da leitura chega nulo, apesar do tipo.
     coTeachers: linked
-      ? (coTeachers ?? []).map((entry) => entry.professor.name)
+      ? (coTeachers ?? []).flatMap((entry) => entry.professor?.name ?? [])
       : [],
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,
@@ -127,8 +146,10 @@ export class OrgPortalService {
   }
 
   async accept(userId: string, id: number) {
-    const event = 'proposal_accepted';
-    return this.changeProject(userId, id, event, async (tx, project) => {
+    const accept = async (
+      tx: Prisma.TransactionClient,
+      project: OrgProject,
+    ) => {
       const stage = requireNextStage(
         project.stage,
         'accept',
@@ -153,7 +174,8 @@ export class OrgPortalService {
         stage,
         ...buildAcceptedProject(now, calendar, demand, course, project.teams),
       };
-    });
+    };
+    return this.changeProject(userId, id, accept, 'proposal_accepted');
   }
 
   async refuse(userId: string, id: number, reason?: string) {
@@ -164,6 +186,29 @@ export class OrgPortalService {
     return this.end(userId, id, 'withdraw', reason);
   }
 
+  /** Opcional e uma vez só. Não muda estágio, vaga nem cardápio. */
+  async confirmDelivery(userId: string, id: number, comment?: string) {
+    return this.changeProject(userId, id, (_tx, project) => {
+      if (!isLinked(project)) {
+        throw new NotFoundException('Projeto não encontrado.');
+      }
+      if (!isClosed(project)) {
+        throw new BusinessRuleException(
+          'A entrega só pode ser confirmada depois que o projeto encerra.',
+        );
+      }
+      if (project.deliveryConfirmedAt) {
+        throw new BusinessRuleException(
+          'A entrega deste projeto já foi confirmada.',
+        );
+      }
+      return {
+        deliveryConfirmedAt: new Date(),
+        deliveryComment: comment?.trim() || null,
+      };
+    });
+  }
+
   private end(
     userId: string,
     id: number,
@@ -172,8 +217,12 @@ export class OrgPortalService {
   ) {
     const event =
       action === 'refuse' ? 'proposal_refused' : 'withdrawn_by_organization';
-    return this.changeProject(userId, id, event, (_tx, project) =>
-      endingData(project.stage, action, ParteProjeto.ORGANIZACAO, reason),
+    return this.changeProject(
+      userId,
+      id,
+      (_tx, project) =>
+        endingData(project.stage, action, ParteProjeto.ORGANIZACAO, reason),
+      event,
     );
   }
 
@@ -181,27 +230,31 @@ export class OrgPortalService {
   private async changeProject(
     userId: string,
     id: number,
-    event: ProjectEvent,
     change: (
       tx: Prisma.TransactionClient,
       project: OrgProject,
     ) => Prisma.ProjectUpdateInput | Promise<Prisma.ProjectUpdateInput>,
+    event?: ProjectEvent,
   ) {
     const partner = await this.getPartner(userId);
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const { demand } = await this.getOwnProject(tx, partner.id, id);
-      await lockOrganization(tx, demand.id);
-      const project = await this.getOwnProject(tx, partner.id, id);
-      const announce = await this.notices.trackSeats(tx, { id: partner.id });
-      const changed = await tx.project.update({
-        where: { id },
-        data: await change(tx, project),
-        select: orgProjectSelect,
-      });
-      await this.notices.project(tx, id, event);
-      await announce(`project-${id}`);
-      return changed;
-    });
+    const updated = await withActiveAccount(
+      this.prisma,
+      parseUserId(userId),
+      async (tx) => {
+        const { demand } = await this.getOwnProject(tx, partner.id, id);
+        await lockOrganization(tx, demand.id);
+        const project = await this.getOwnProject(tx, partner.id, id);
+        const announce = await this.notices.trackSeats(tx, { id: partner.id });
+        const changed = await tx.project.update({
+          where: { id },
+          data: await change(tx, project),
+          select: orgProjectSelect,
+        });
+        if (event) await this.notices.project(tx, id, event);
+        await announce(`project-${id}`);
+        return changed;
+      },
+    );
     return toOrgResponse(updated);
   }
 

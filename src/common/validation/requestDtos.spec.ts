@@ -2,6 +2,12 @@ import { TipoParceiro } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateAccountDto } from '../../modules/account/dto/updateAccount.dto';
+import { ConfirmDeliveryDto } from '../../modules/org-portal/dto/confirmDelivery.dto';
+import { CreatePanelRequestDto } from '../../modules/panel/dto/createPanelRequest.dto';
+import { UpdatePanelDto } from '../../modules/panel/dto/updatePanel.dto';
+import { CompleteMilestoneDto } from '../../modules/projects/dto/completeMilestone.dto';
+import { CreateProposalDto } from '../../modules/projects/dto/createProposal.dto';
+import { EndReasonDto } from '../../modules/projects/dto/endReason.dto';
 import { RegisterPartnerDto } from '../../modules/auth/dto/registerPartner.dto';
 import { RegisterProfessorDto } from '../../modules/auth/dto/registerProfessor.dto';
 import { SetClassLimitDto } from '../../modules/orgProfile/dto/setClassLimit.dto';
@@ -218,6 +224,90 @@ describe('validação dos corpos de requisição', () => {
       await expect(
         errorsOf(UpdateOrgImagesDto, { logo: 'logo.png' }),
       ).resolves.toContain('Envie uma imagem.');
+    });
+  });
+
+  describe('CompleteMilestoneDto', () => {
+    it.each([[[]], ['resumo'], [1]])(
+      'recusa resultado que não é um objeto (%j)',
+      async (outcome) => {
+        await expect(
+          errorsOf(CompleteMilestoneDto, { outcome }),
+        ).resolves.not.toEqual([]);
+      },
+    );
+
+    it('aceita o resultado completo', async () => {
+      await expect(
+        errorsOf(CompleteMilestoneDto, {
+          outcome: { summary: 'Entregue.', adoption: 'in_use' },
+        }),
+      ).resolves.toEqual([]);
+    });
+  });
+
+  // O banco conta o seletor de variação do emoji, então a validação também.
+  describe('limite de texto contado como no banco', () => {
+    const emoji = '\u2764\uFE0F';
+    const cases = [
+      ['scope', 2000, UpdatePanelDto, { version: 1 }],
+      ['deliverables', 2000, UpdatePanelDto, { version: 1 }],
+      ['text', 1000, CreatePanelRequestDto, {}],
+      ['comment', 1000, ConfirmDeliveryDto, {}],
+    ] as const;
+
+    it.each(cases)(
+      '%s aceita até %i caracteres',
+      async (field, limit, dto, rest) => {
+        await expect(
+          errorsOf(dto as new () => object, {
+            ...rest,
+            [field]: emoji.repeat(limit / 2),
+          }),
+        ).resolves.toEqual([]);
+      },
+    );
+
+    it.each(cases)(
+      '%s recusa o que passa de %i caracteres',
+      async (field, limit, dto, rest) => {
+        await expect(
+          errorsOf(dto as new () => object, {
+            ...rest,
+            [field]: `${emoji.repeat(limit / 2)}a`,
+          }),
+        ).resolves.toHaveLength(1);
+      },
+    );
+  });
+
+  describe('textos da proposta', () => {
+    // Cada coração são dois caracteres para o banco
+    const heart = '\u2764\ufe0f';
+
+    it('conta o recado da proposta como o banco', async () => {
+      const proposal = { demandId: 1, courseId: 1 };
+      await expect(
+        errorsOf(CreateProposalDto, {
+          ...proposal,
+          message: heart.repeat(300),
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        errorsOf(CreateProposalDto, {
+          ...proposal,
+          message: heart.repeat(301),
+        }),
+      ).resolves.toEqual(['O recado passa de 600 caracteres.']);
+    });
+
+    it('conta o motivo do encerramento como o banco', async () => {
+      await expect(
+        errorsOf(EndReasonDto, { reason: heart.repeat(250) }),
+      ).resolves.toEqual([]);
+      await expect(
+        errorsOf(EndReasonDto, { reason: heart.repeat(251) }),
+      ).resolves.toEqual(['O motivo passa de 500 caracteres.']);
     });
   });
 });

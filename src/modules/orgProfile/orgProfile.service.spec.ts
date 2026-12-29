@@ -1,10 +1,11 @@
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import { OrgProfileService } from './orgProfile.service';
 
 const notices = fakeNotices();
@@ -21,13 +22,21 @@ describe('OrgProfileService', () => {
   const prisma = {
     partner: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
+      findUniqueOrThrow: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       update: jest.fn<Promise<unknown>, [UpdateCall]>(),
-      updateMany: jest.fn<Promise<{ count: number }>, [object]>(),
+      updateMany: jest.fn<Promise<{ count: number }>, [UpdateCall]>(),
     },
+    demand: { updateMany: jest.fn() },
+    project: { findMany: jest.fn(), updateMany: jest.fn() },
+    demandWatcher: { deleteMany: jest.fn() },
+    panelRequest: { deleteMany: jest.fn() },
+    demandQuestion: { updateMany: jest.fn() },
+    demandInvitation: { updateMany: jest.fn() },
+    user: { delete: jest.fn() },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn<unknown, [(client: unknown) => unknown]>(),
   };
-  Object.assign(prisma, {
-    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
-  });
+  const authService = { discardCodes: jest.fn() };
 
   const LOGIN_EMAIL = 'renata.vasconcelos@exemplo.org.br';
 
@@ -54,20 +63,24 @@ describe('OrgProfileService', () => {
     ...overrides,
   });
 
-  const lastUpdateData = () => prisma.partner.update.mock.calls[0][0].data;
+  const lastUpdateData = () => prisma.partner.updateMany.mock.calls[0][0].data;
 
   beforeEach(async () => {
     jest.clearAllMocks();
 
     prisma.partner.findUnique.mockResolvedValue(stored());
-    prisma.partner.update.mockResolvedValue(stored());
     prisma.partner.updateMany.mockResolvedValue({ count: 1 });
+    prisma.partner.findUniqueOrThrow.mockResolvedValue(stored());
+    prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ email: LOGIN_EMAIL }]);
+    prisma.project.findMany.mockResolvedValue([{ id: 40 }]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrgProfileService,
         { provide: Notices, useValue: notices },
         { provide: PrismaService, useValue: prisma },
+        { provide: AuthService, useValue: authService },
       ],
     }).compile();
 
@@ -112,7 +125,9 @@ describe('OrgProfileService', () => {
         phone: '(81) 90000-0000',
       });
 
-      expect(prisma.partner.update.mock.calls[0][0].where).toEqual({ id: 7 });
+      expect(prisma.partner.updateMany.mock.calls[0][0].where).toEqual({
+        userId: 3,
+      });
       expect(lastUpdateData()).toMatchObject({
         focalName: 'Ana Souza',
         focalRole: 'Diretora',
@@ -268,13 +283,78 @@ describe('OrgProfileService', () => {
     });
   });
 
+  describe('deleteAccount', () => {
+    it('apaga o login e os dados do representante, sem tocar no perfil', async () => {
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      const { accountDeletedAt, ...data } =
+        prisma.partner.update.mock.calls[0][0].data;
+      expect(accountDeletedAt).toBeInstanceOf(Date);
+      expect(data).toEqual({
+        userId: null,
+        focalName: 'Representante que saiu da plataforma',
+        focalRole: null,
+        phone: null,
+        contactEmail: null,
+        channel: null,
+        logo: null,
+        cover: null,
+      });
+      expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 3 } });
+      expect(authService.discardCodes).toHaveBeenCalledWith(LOGIN_EMAIL);
+    });
+
+    it('tira o nome do representante das respostas, mantendo a organização', async () => {
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      expect(prisma.demandQuestion.updateMany).toHaveBeenCalledWith({
+        where: {
+          demand: { partnerId: 7 },
+          answeredBy: { not: 'Hospital das Clínicas' },
+        },
+        data: {
+          answeredBy:
+            'Representante que saiu da plataforma, Hospital das Clínicas',
+        },
+      });
+    });
+
+    it('encerra as propostas que ninguém mais responderia', async () => {
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      expect(prisma.project.findMany).toHaveBeenCalledWith({
+        where: {
+          AND: [{ demand: { partnerId: 7 } }, { stage: { in: ['ENVIADA'] } }],
+        },
+        select: { id: true },
+      });
+      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({
+        where: { id: { in: [40] } },
+        data: {
+          stage: 'DESISTIDA',
+          endedAt: expect.any(Date) as Date,
+          endedBy: 'ORGANIZACAO',
+          endReason: null,
+        },
+      });
+    });
+
+    it('não mexe em nada quando o e-mail digitado não confere', async () => {
+      await expect(
+        service.deleteAccount('3', { typedEmail: 'outra@exemplo.org.br' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   it('responde 404 quando o usuário não tem organização', async () => {
     prisma.partner.findUnique.mockResolvedValue(null);
+    prisma.partner.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(service.getProfile('3')).rejects.toThrow(NotFoundException);
     await expect(service.updateImages('3', { logo: '' })).rejects.toThrow(
       'Perfil de organização não encontrado.',
     );
-    expect(prisma.partner.update).not.toHaveBeenCalled();
   });
 });

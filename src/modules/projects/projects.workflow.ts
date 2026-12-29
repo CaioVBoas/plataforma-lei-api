@@ -1,11 +1,14 @@
 import {
   AcademicCalendar,
   EstagioProjeto,
+  EtapaSubmissao,
   ParteProjeto,
   Prisma,
 } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import {
+  COUNTING_PROJECT,
   hasSeat,
   nextStage,
   PARTNER_LOAD,
@@ -37,18 +40,6 @@ export function requireNextStage(
   return next;
 }
 
-/**
- * Toda mudança de estágio passa por esta trava, na linha da organização. Quem
- * espera precisa reler o projeto e as vagas depois dela: o que foi lido antes
- * pode já não valer.
- */
-export async function lockOrganization(
-  tx: Prisma.TransactionClient,
-  demandId: number,
-): Promise<void> {
-  await tx.$queryRaw`SELECT p.id FROM partners p JOIN demands d ON d."partnerId" = p.id WHERE d.id = ${demandId} FOR UPDATE OF p`;
-}
-
 /** Demandas em que a organização ainda pode receber uma turma. */
 export async function findDemandIdsWithSeat(
   db: Prisma.TransactionClient,
@@ -72,10 +63,10 @@ export async function demandHasSeat(
   return ids.has(demandId);
 }
 
-/** Dados de quem encerra a proposta por recusa ou desistência. */
+/** Dados de quem encerra a proposta. */
 export function endingData(
   stage: EstagioProjeto,
-  action: 'refuse' | 'withdraw',
+  action: 'refuse' | 'withdraw' | 'leave',
   by: ParteProjeto,
   reason?: string,
 ) {
@@ -85,6 +76,55 @@ export function endingData(
     endedBy: by,
     endReason: reason?.trim() || null,
   } satisfies Prisma.ProjectUpdateInput;
+}
+
+/**
+ * Encerra o que ficaria aberto sem uma das partes, que está excluindo a conta.
+ * Chame com as organizações desses projetos travadas. Devolve os ids do que
+ * encerrou, para quem chamou avisar o outro lado.
+ */
+export async function endProjectsOnLeave(
+  tx: Prisma.TransactionClient,
+  where: Prisma.ProjectWhereInput,
+  by: ParteProjeto,
+): Promise<number[]> {
+  const stages = Object.values(EstagioProjeto).filter((stage) =>
+    nextStage(stage, 'leave', by),
+  );
+  const open = await tx.project.findMany({
+    where: { AND: [where, { stage: { in: stages } }] },
+    select: { id: true },
+  });
+  const ids = open.map(({ id }) => id);
+  await tx.project.updateMany({
+    where: { id: { in: ids } },
+    data: endingData(stages[0], 'leave', by),
+  });
+  return ids;
+}
+
+/**
+ * Demanda de organização que excluiu a conta nunca volta ao cardápio: quando
+ * nenhuma turma a ocupa mais, vira rascunho. Chame depois de qualquer mudança
+ * que possa liberar o lugar, com a organização travada.
+ */
+export async function hideDemandsOfDeletedPartners(
+  tx: Prisma.TransactionClient,
+  where: Prisma.DemandWhereInput,
+): Promise<void> {
+  await tx.demand.updateMany({
+    where: {
+      AND: [
+        where,
+        {
+          stage: { not: EtapaSubmissao.RASCUNHO },
+          partner: { accountDeletedAt: { not: null } },
+          projects: { none: COUNTING_PROJECT },
+        },
+      ],
+    },
+    data: { stage: EtapaSubmissao.RASCUNHO },
+  });
 }
 
 /** Calendário da turma, desde que o prazo de vínculo não tenha passado. */
@@ -101,7 +141,8 @@ export async function requireOpenSemester(
       'Não há calendário acadêmico para o semestre da disciplina.',
     );
   }
-  if (now > calendar.linkDeadline) {
+  // O dia do prazo ainda vale, até a meia-noite de Recife.
+  if (recifeDay(now) > toDay(calendar.linkDeadline)) {
     throw new BusinessRuleException(
       'O prazo semestral para vincular projetos já encerrou.',
     );
