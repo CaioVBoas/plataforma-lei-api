@@ -8,10 +8,10 @@ import {
   IsOptional,
   IsString,
   Matches,
-  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
+import { MaxCharacters } from '../../../common/validation/maxCharacters';
 import { PANEL_TEXT_LIMIT } from '../../projects/projects.rules';
 
 const DAY_MESSAGE = 'Informe uma data válida, no formato AAAA-MM-DD.';
@@ -47,7 +47,7 @@ export class UpdatePanelDto {
 
   @ApiProperty({ required: false, maxLength: PANEL_TEXT_LIMIT })
   @IsString()
-  @MaxLength(PANEL_TEXT_LIMIT, {
+  @MaxCharacters(PANEL_TEXT_LIMIT, {
     message: `O escopo passa de ${PANEL_TEXT_LIMIT} caracteres.`,
   })
   @IsOptional()
@@ -55,7 +55,7 @@ export class UpdatePanelDto {
 
   @ApiProperty({ required: false, maxLength: PANEL_TEXT_LIMIT })
   @IsString()
-  @MaxLength(PANEL_TEXT_LIMIT, {
+  @MaxCharacters(PANEL_TEXT_LIMIT, {
     message: `Os entregáveis passam de ${PANEL_TEXT_LIMIT} caracteres.`,
   })
   @IsOptional()

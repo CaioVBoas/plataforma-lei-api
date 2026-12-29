@@ -2,6 +2,9 @@ import { TipoParceiro } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateAccountDto } from '../../modules/account/dto/updateAccount.dto';
+import { CreatePanelRequestDto } from '../../modules/panel/dto/createPanelRequest.dto';
+import { UpdatePanelDto } from '../../modules/panel/dto/updatePanel.dto';
+import { CompleteMilestoneDto } from '../../modules/projects/dto/completeMilestone.dto';
 import { RegisterPartnerDto } from '../../modules/auth/dto/registerPartner.dto';
 import { RegisterProfessorDto } from '../../modules/auth/dto/registerProfessor.dto';
 import { SetClassLimitDto } from '../../modules/orgProfile/dto/setClassLimit.dto';
@@ -219,5 +222,58 @@ describe('validação dos corpos de requisição', () => {
         errorsOf(UpdateOrgImagesDto, { logo: 'logo.png' }),
       ).resolves.toContain('Envie uma imagem.');
     });
+  });
+
+  describe('CompleteMilestoneDto', () => {
+    it.each([[[]], ['resumo'], [1]])(
+      'recusa resultado que não é um objeto (%j)',
+      async (outcome) => {
+        await expect(
+          errorsOf(CompleteMilestoneDto, { outcome }),
+        ).resolves.not.toEqual([]);
+      },
+    );
+
+    it('aceita o resultado completo', async () => {
+      await expect(
+        errorsOf(CompleteMilestoneDto, {
+          outcome: { summary: 'Entregue.', adoption: 'in_use' },
+        }),
+      ).resolves.toEqual([]);
+    });
+  });
+
+  // O banco conta o seletor de variação do emoji, então a validação também.
+  describe('limite de texto contado como no banco', () => {
+    const emoji = '\u2764\uFE0F';
+    const cases = [
+      ['scope', 2000, UpdatePanelDto, { version: 1 }],
+      ['deliverables', 2000, UpdatePanelDto, { version: 1 }],
+      ['text', 1000, CreatePanelRequestDto, {}],
+    ] as const;
+
+    it.each(cases)(
+      '%s aceita até %i caracteres',
+      async (field, limit, dto, rest) => {
+        await expect(
+          errorsOf(dto as new () => object, {
+            ...rest,
+            [field]: emoji.repeat(limit / 2),
+          }),
+        ).resolves.toEqual([]);
+      },
+    );
+
+    it.each(cases)(
+      '%s recusa o que passa de %i caracteres',
+      async (field, limit, dto, rest) => {
+        await expect(
+          errorsOf(dto as new () => object, {
+            ...rest,
+            [field]: `${emoji.repeat(limit / 2)}a`,
+          }),
+        ).resolves.toHaveLength(1);
+      },
+    );
   });
 });

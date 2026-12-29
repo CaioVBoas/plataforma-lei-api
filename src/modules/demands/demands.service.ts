@@ -472,7 +472,7 @@ export class DemandsService {
         semester: project.course.semester,
         disciplineName: project.course.name,
         teacherName: project.course.professor?.name || '',
-        result: project.outcomeSummary || project.agreedDeliverable || '',
+        result: project.outcomeSummary ?? '',
         ...toHistoryOutcome(project),
       });
     }
