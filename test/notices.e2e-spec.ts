@@ -87,7 +87,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
         transform: true,
       }),
     );
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     notices = app.get(Notices);
     jwt = app.get(JwtService);

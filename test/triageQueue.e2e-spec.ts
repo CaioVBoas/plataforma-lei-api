@@ -183,7 +183,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     jest.spyOn(app.get(MatchQueue), 'wake').mockReturnValue();
     await app.init();
     // Os pedidos simultâneos precisam de um servidor já no ar
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     const catalog = JSON.parse(
       readFileSync('prisma/data/courseCatalog.json', 'utf-8'),

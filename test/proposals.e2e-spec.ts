@@ -75,7 +75,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
         transform: true,
       }),
     );
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     jwt = app.get(JwtService);
     blocker = new Client({ connectionString: process.env.DATABASE_URL });

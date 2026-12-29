@@ -54,7 +54,7 @@ describe('Envio de demanda pela organização (Postgres real)', () => {
     );
     // A triagem tem o próprio e2e; aqui ela disputaria as travas
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     jwt = app.get(JwtService);
   });

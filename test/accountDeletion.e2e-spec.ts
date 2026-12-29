@@ -51,7 +51,7 @@ describe('Exclusão de conta (Postgres real)', () => {
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),
     );
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     jwt = app.get(JwtService);
 
