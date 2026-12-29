@@ -118,6 +118,8 @@ describe('DemandsService', () => {
     partner: {
       findMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
 
   /** Ocupa as demandas informadas de uma organização sem limite definido. */
@@ -135,6 +137,10 @@ describe('DemandsService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     occupy();
+    prisma.$queryRaw.mockResolvedValue([{ email: 'paola.accioly@ufpe.br' }]);
+    prisma.$transaction.mockImplementation(
+      (write: (tx: typeof prisma) => unknown) => write(prisma),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [

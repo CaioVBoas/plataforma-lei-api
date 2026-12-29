@@ -1,24 +1,34 @@
 import { AdocaoResultado, Prisma } from '@prisma/client';
+import { ProjectDto } from './dto/project.dto';
 import { toStageFields } from './projects.stages';
 import { toAdoption, toStep } from './projects.steps';
 
-export const projectInclude = {
-  course: true,
-  demand: {
-    select: { id: true, title: true, partnerId: true, level: true },
+/** O que se lê do projeto para o docente. A autoria dos textos é interna. */
+export const projectView = {
+  include: {
+    course: true,
+    demand: {
+      select: {
+        id: true,
+        title: true,
+        partnerId: true,
+        level: true,
+        partner: { select: { accountDeletedAt: true } },
+      },
+    },
+    milestones: { orderBy: { id: 'asc' } },
+    proposalSections: { orderBy: { order: 'asc' } },
+    workloads: { orderBy: { id: 'asc' } },
   },
-  milestones: { orderBy: { id: 'asc' } },
-  proposalSections: { orderBy: { order: 'asc' } },
-  workloads: { orderBy: { id: 'asc' } },
-} satisfies Prisma.ProjectInclude;
+  omit: { messageAuthorId: true, endReasonAuthorId: true },
+} satisfies Prisma.ProjectDefaultArgs;
 
-export type ProjectDetail = Prisma.ProjectGetPayload<{
-  include: typeof projectInclude;
-}>;
+export type ProjectDetail = Prisma.ProjectGetPayload<typeof projectView>;
 
 /** Visão do docente: traduz estágio, etapa e adoção para o contrato externo. */
-export function toProjectResponse(project: ProjectDetail) {
+export function toProjectResponse(project: ProjectDetail): ProjectDto {
   const {
+    demand: { partner, ...demand },
     milestones,
     outcomeAdoption,
     stage,
@@ -41,6 +51,8 @@ export function toProjectResponse(project: ProjectDetail) {
       deliveryConfirmedAt,
       deliveryComment,
     }),
+    ...(partner.accountDeletedAt && { organizationDeparted: true }),
+    demand,
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,
       step: toStep(step),

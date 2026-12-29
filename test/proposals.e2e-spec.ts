@@ -14,6 +14,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import * as activeAccount from './../src/common/utils/activeAccount';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
 import { PanelDto } from './../src/modules/panel/dto/panel.dto';
@@ -23,7 +24,7 @@ import {
   COUNTING_PROJECT,
   isClosed,
 } from './../src/modules/projects/projects.rules';
-import * as workflow from './../src/modules/projects/projects.workflow';
+import * as locks from './../src/modules/projects/projects.locks';
 
 const SEMESTER = `e2e-${randomUUID()}`;
 const LATE_SEMESTER = `e2e-${randomUUID()}`;
@@ -873,7 +874,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       ).toBe(404);
     });
 
-    it('conta de docente excluída leva o painel em negociação e mantém o registrado', async () => {
+    it('conta de docente excluída fecha o painel em negociação e mantém o registrado', async () => {
       const open = await negotiating();
       const registered = await readyToRegister();
       for (const { professor, organization, id } of [open, registered]) {
@@ -893,9 +894,11 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
         expect(status).toBe(204);
       }
 
-      const left = { where: { projectId: open.id } };
-      expect(await db.panelRequest.count(left)).toBe(0);
-      expect(await db.panelChange.count(left)).toBe(0);
+      expect(await stageOf(open.id)).toBe(EstagioProjeto.DESISTIDA);
+      expect(
+        (await send('get', organizationPanel(open.id), open.organization))
+          .status,
+      ).toBe(404);
       const kept = await send(
         'get',
         organizationPanel(registered.id),
@@ -903,7 +906,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       );
       expect(kept.body).toMatchObject({
         scope: 'Combinado',
-        requests: [{ text: 'Ajuste' }],
+        requests: [],
         history: [{ side: 'teacher', field: 'scope' }],
       });
     });
@@ -1053,12 +1056,20 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       }
     }
 
-    /** Sem a trava: os dois pedidos seguem juntos e leem o mesmo estado. */
+    /**
+     * Sem as travas da conta e da organização: os dois pedidos seguem juntos e
+     * leem o mesmo estado.
+     */
     async function raceWithoutLock(_: number, first: Call, second: Call) {
       let arrived = 0;
       let release = () => {};
       const both = new Promise<void>((resolve) => (release = resolve));
-      jest.spyOn(workflow, 'lockOrganization').mockImplementation(() => {
+      jest
+        .spyOn(activeAccount, 'withActiveAccount')
+        .mockImplementation((prisma, _userId, write) =>
+          prisma.$transaction(write),
+        );
+      jest.spyOn(locks, 'lockOrganization').mockImplementation(() => {
         arrived += 1;
         if (arrived === 2) release();
         return both;
@@ -1292,7 +1303,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     );
 
     it.each(Object.entries(SCENARIOS))(
-      'controle, sem a trava: %s dá errado',
+      'controle, sem as travas: %s dá errado',
       async (_, prepare) => {
         const results: boolean[] = [];
         for (let round = 0; round < ROUNDS; round += 1) {
