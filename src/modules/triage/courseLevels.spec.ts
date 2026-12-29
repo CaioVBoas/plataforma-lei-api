@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
-import { earliestPeriods, levelOfPeriod } from './courseLevels';
+import { earliestPeriods, levelOfDemand } from './courseLevels';
 
 const catalog = JSON.parse(
   readFileSync('prisma/data/courseCatalog.json', 'utf-8'),
@@ -37,14 +37,14 @@ describe('earliestPeriods', () => {
   });
 });
 
-describe('levelOfPeriod', () => {
+describe('levelOfDemand', () => {
   it.each([
-    [1, 'INICIANTE'],
-    [2, 'INICIANTE'],
-    [3, 'INTERMEDIARIO'],
-    [5, 'INTERMEDIARIO'],
-    [6, 'AVANCADO'],
-  ])('põe o período %i em %s', (period, level) => {
-    expect(levelOfPeriod(period)).toBe(level);
+    [[2, 3], 'INTERMEDIARIO'],
+    [[2, 7], 'INTERMEDIARIO'],
+    [[1, 2], 'INICIANTE'],
+    [[6, 7], 'AVANCADO'],
+    [[], 'INTERMEDIARIO'],
+  ])('com cadeiras dos períodos %j, é %s', (periods, level) => {
+    expect(levelOfDemand(periods)).toBe(level);
   });
 });

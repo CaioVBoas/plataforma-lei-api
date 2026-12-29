@@ -42,6 +42,12 @@ enum EtapaSubmissao {
   PUBLICADA
 }
 
+/// Por que a triagem devolveu a demanda para a organização.
+enum TipoRevisao {
+  PERGUNTA
+  BARRADA
+}
+
 enum AdocaoResultado {
   EM_USO
   PARCIAL
@@ -169,6 +175,8 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -192,7 +200,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -282,24 +289,38 @@ model Demand {
   offers           String[]
 
   // Triagem e ciclo de vida
-  stage       EtapaSubmissao @default(PUBLICADA)
-  submittedAt DateTime?
-  reviewNote  String?        @db.Text
-  reviewedBy  String?
-  reviewedAt  DateTime?
-  publishedAt DateTime?
+  stage                 EtapaSubmissao    @default(PUBLICADA)
+  submittedAt           DateTime?
+  reviewNote            String?           @db.Text
+  reviewKind            TipoRevisao?
+  /// Quando e a que texto a organização consentiu no último envio.
+  consentAt             DateTime?
+  consentVersion        String?
+  reviewedBy            String?
+  reviewedAt            DateTime?
+  publishedAt           DateTime?
+
+  // Escrito pela triagem ao publicar, para o docente
+  risks       String[]
+  /// Limites que a organização contou, em texto. `constraints` guarda códigos.
+  limitations String[]
+  triageRunId Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  partner     Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  skills      DemandSkill[]
-  references  Reference[]
-  questions   DemandQuestion[]
-  watchers    DemandWatcher[]
-  invitations DemandInvitation[]
-  project     Project?
-  aiRuns      AiRun[]
+  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  skills              DemandSkill[]
+  references          Reference[]
+  questions           DemandQuestion[]
+  watchers            DemandWatcher[]
+  invitations         DemandInvitation[]
+  projects            Project[]
+  triageAnswers       TriageAnswer[]
+  aiRuns AiRun[] @relation("AiRunsOfDemand")
+  triageRun AiRun? @relation("TriageDecision", fields: [triageRunId], references: [id], onDelete: SetNull)
+  triageJob TriageJob?
+  indicatedCourses DemandCatalogCourse[]
 
   @@map("demands")
 }
@@ -348,6 +369,57 @@ model DemandQuestion {
   @@map("demand_questions")
 }
 
+/// Perguntas da triagem, na ordem. Sem resposta, a organização ainda não
+/// respondeu ou preferiu mudar o texto.
+model TriageAnswer {
+  id         Int       @id @default(autoincrement())
+  demandId   Int
+  question   String    @db.Text
+  askedAt    DateTime  @default(now())
+  answer     String?   @db.Text
+  answeredAt DateTime?
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@index([demandId])
+  @@map("triage_answers")
+}
+
+/// Fila da triagem. Cada envio ganha uma linha nova, que substitui a anterior:
+/// o id diz de que envio é o resultado. A linha some quando a triagem termina.
+model TriageJob {
+  id             Int       @id @default(autoincrement())
+  demandId       Int       @unique
+  /// Falhas seguidas do provedor; não têm limite.
+  failures       Int       @default(0)
+  /// Respostas que não puderam ser usadas.
+  invalidOutputs Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  /// Desistiu de tentar sozinha: alguém do L.E.I. precisa olhar.
+  flaggedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@map("triage_jobs")
+}
+
+/// Cadeiras que a triagem indicou para a demanda, da mais para a menos adequada.
+model DemandCatalogCourse {
+  demandId        Int
+  catalogCourseId Int
+  position        Int
+  reason          String @db.Text
+  /// Trecho da ementa ou do conteúdo que sustenta a indicação.
+  excerpt         String @db.Text
+
+  demand        Demand        @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  catalogCourse CatalogCourse @relation(fields: [catalogCourseId], references: [id], onDelete: Cascade)
+
+  @@id([demandId, catalogCourseId])
+  @@map("demand_catalog_courses")
+}
+
 model Reference {
   id          Int      @id @default(autoincrement())
   demandId    Int
@@ -368,7 +440,7 @@ model Reference {
 
 model Project {
   id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
+  demandId          Int
   courseId          Int
   title             String
   agreedDeliverable String?          @db.Text
@@ -387,6 +459,7 @@ model Project {
   proposalSections ProposalSection[]
   workloads        Workload[]
 
+  @@index([demandId])
   @@map("projects")
 }
 
@@ -458,7 +531,8 @@ model AiRun {
   attempt       Int
   createdAt     DateTime         @default(now())
 
-  demand Demand? @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  demand         Demand?  @relation("AiRunsOfDemand", fields: [demandId], references: [id], onDelete: Cascade)
+  decidedDemands Demand[] @relation("TriageDecision")
 
   @@index([demandId, createdAt])
   @@map("ai_runs")
@@ -488,6 +562,8 @@ model CatalogCourse {
   sourcePage       Int
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+
+  demands DemandCatalogCourse[]
 
   @@map("catalog_courses")
 }

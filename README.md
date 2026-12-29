@@ -62,12 +62,13 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, uma demanda publicada e duas contas, ambas com a senha `Senha123!`:
+O seed cria um semestre, uma disciplina, uma demanda publicada e três contas, todas com a senha `Senha123!`:
 
 | Papel | E-mail |
 | --- | --- |
 | Docente | `paola.accioly@ufpe.br` |
 | Organização | `renata.vasconcelos@exemplo.org.br` |
+| Organização sem limite de turmas | `marcos.lima@exemplo.org.br` |
 
 Para entrar, use o Swagger ou:
 
@@ -138,13 +139,13 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `npm test` | Testes unitários (Jest); não precisam de banco |
 | `npm run test:watch` | Testes unitários em modo watch |
 | `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
 | `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
 | `npm run lint` | O mesmo, corrigindo o que for possível |
 | `npm run build` | Compila para `dist/` |
 | `npm run start:prod` | Executa o que foi compilado |
 
-O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
 ### Mudando o banco
 
@@ -206,10 +207,10 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
 | `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
-| `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
 | `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
-| `triage` | nenhum | Avalia uma demanda com IA. O envio da demanda ainda não o chama | Só outros módulos |
+| `triage` | nenhum | Avalia com IA as demandas enviadas, em segundo plano | Só outros módulos |
 | `matchmaking` | nenhum | Diz com IA quanto cada turma combina com uma demanda. Nenhuma rota o chama ainda | Só outros módulos |
 | `technicalText` | nenhum | Escreve com IA a versão técnica de uma resposta da organização. Nenhuma rota o chama ainda | Só outros módulos |
 
@@ -236,16 +237,37 @@ docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
 
 ### Triagem
 
-`TriageService.triage` recebe as respostas da organização e devolve publicar, perguntar ou barrar. Ele só avalia: não lê nem grava a demanda.
+O envio grava a demanda em `EM_TRIAGEM`, cria uma linha em `triage_jobs` e responde na hora. `TriageQueue` pega uma demanda por vez, `TriageService` decide entre publicar, perguntar e barrar, e `triageOutcome.ts` grava o resultado.
+
+Antes de ligar a IA, rode `npm run catalog:import`: sem o catálogo de cadeiras, nada sai da análise.
 
 1. **Busca:** a IA lê a lista das cadeiras do catálogo, escolhe até 12 e aponta trechos que identificam pessoas.
 2. **Decisão:** a IA lê a ementa e o conteúdo completos dessas cadeiras e decide.
-3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram. Sem cadeira ou sem competência, a demanda não é publicada. Pedido que a IA considera grande demais vira pergunta, mesmo que ela queira publicar.
+3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram, por uma regra provisória em `levelOfDemand`. Sem cadeira ou sem competência, a demanda não é publicada. Pedido que a IA considera grande demais vira pergunta, mesmo que ela queira publicar.
 
 - As competências saem de [`skillVocabulary.ts`](src/modules/skills/skillVocabulary.ts), porque demanda e turma combinam pelo nome. `npm run catalog:import` grava a lista em `skills`.
-- CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda: a busca precisa deles para encontrá-los, e eles ficam no `input` dela em `ai_runs`.
+- CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda, porque a busca precisa deles para encontrá-los. Achados, saem também do que já estava em `ai_runs`; se nenhuma busca da demanda deu certo, continuam lá.
 - `PERSONAL_DATA_POLICY`, em `triage.service.ts`, diz se um texto que identifica alguém volta para a organização ou só é sinalizado.
 - Mude `TRIAGE_PROMPT_VERSION` a cada alteração nos prompts ou nos schemas e meça com `npm run ai:eval` ([como usar](test/ai/README.md)).
+
+**Quando dá errado**, a demanda segue em análise e nunca é barrada:
+
+| O que houve | O que a fila faz |
+| --- | --- |
+| Cota esgotada ou provedor fora do ar | Tenta de novo sem limite, com espera de 1 minuto que dobra até 1 hora. Cota esgotada pausa a fila toda |
+| Três respostas que não dá para usar | Para e registra erro no log. A organização não consegue reenviar: destrave com `triage:queue` |
+| Sem `AI_PROVIDER`, com `APP_ENV=production` | Não toca nas demandas e registra um erro no log. Anda quando a API reiniciar com a IA configurada |
+| Sem `AI_PROVIDER`, fora de produção | Publica sem competências, com aviso no log |
+| A API caiu no meio | Outro processo, ou ela mesma ao voltar, retoma em até 2 minutos |
+| Retirada, reenviada ou apagada durante a análise | Descarta o resultado antigo |
+
+```bash
+npm run triage:queue                                         # demandas paradas
+npm run triage:queue -- 12                                   # devolve a 12 à fila
+docker compose exec api node dist/src/cli/triageQueue.js 12  # no container
+```
+
+Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as demandas param na fila. Para desenvolver sem chave, deixe a variável vazia.
 
 ### Match
 
@@ -269,11 +291,12 @@ docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
 | Termo | Significado | No código |
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
-| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas que ainda não viraram projeto | `GET /demands/menu` |
+| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
+| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. A organização responde quatro perguntas (o que acontece, quem sofre, o que ajudaria, o que oferece). O envio e a resposta exigem consentimento, gravado com data e versão do texto. O envio passa pela [triagem](#triagem), que escreve título, frase, competências, altura, recorte, riscos e limites. Ela faz no máximo duas perguntas. Demanda devolvida com pergunta é respondida em `POST /org-portal/demands/:id/triage-answer`; pergunta e resposta saem em `clarifications`, para a organização e para o docente | `Demand`, `EtapaSubmissao` |
+| **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
 | **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
-| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Cada demanda gera no máximo um projeto; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA devolve a demanda ao cardápio | `Project` |
+| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Uma demanda pode gerar vários projetos ao longo do tempo, mas só um em aberto por vez; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA ou encerrar o projeto devolve a demanda ao cardápio. A disciplina não tem limite de projetos | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |

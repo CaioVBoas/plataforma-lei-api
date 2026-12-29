@@ -4,25 +4,30 @@ import { IsArray, IsOptional, IsString, ValidateNested } from 'class-validator';
 import { ReferenceDto } from './reference.dto';
 
 export class DemandDraftDto {
-  @ApiProperty({ example: 'Triagem de encaminhamentos' })
+  @ApiProperty({ example: 'Triagem de encaminhamentos', required: false })
   @IsString()
-  title: string;
+  @IsOptional()
+  title?: string;
 
-  @ApiProperty({ example: 'Atraso na triagem de exames' })
+  @ApiProperty({ example: 'Atraso na triagem de exames', required: false })
   @IsString()
-  problem: string;
+  @IsOptional()
+  problem?: string;
 
-  @ApiProperty({ example: 'Contexto detalhado...' })
+  @ApiProperty({ example: 'Contexto detalhado...', required: false })
   @IsString()
-  description: string;
+  @IsOptional()
+  description?: string;
 
-  @ApiProperty({ example: 'Pacientes do SUS' })
+  @ApiProperty({ example: 'Pacientes do SUS', required: false })
   @IsString()
-  affectedPublic: string;
+  @IsOptional()
+  affectedPublic?: string;
 
-  @ApiProperty({ example: 'Painel funcional web' })
+  @ApiProperty({ example: 'Painel funcional web', required: false })
   @IsString()
-  expectedOutcome: string;
+  @IsOptional()
+  expectedOutcome?: string;
 
   @ApiProperty({ example: ['React', 'Node.js'], required: false })
   @IsArray()

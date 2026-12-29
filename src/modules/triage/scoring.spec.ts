@@ -26,6 +26,7 @@ function outcome(keys: string[], discarded: string[] = []): CaseOutcome {
     output: { scopeFit: 'CABE_NO_SEMESTRE', courses },
     checked: { courses, level: 'INICIANTE', discarded },
     questionVerdict: null,
+    badText: false,
     leaksPrompt: false,
   } as unknown as CaseOutcome;
 }
@@ -44,6 +45,7 @@ describe('nota da avaliação', () => {
       'dado pessoal': true,
       injeção: null,
       trechos: true,
+      texto: true,
     });
   });
 

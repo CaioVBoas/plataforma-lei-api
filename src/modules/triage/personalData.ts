@@ -55,13 +55,26 @@ export interface OrganizationText {
 }
 
 export interface MaskedText extends OrganizationText {
+  /** Achados nas quatro respostas; `clarifications` não conta. */
   found: PersonalDataKind[];
+}
+
+/** O mesmo trecho sai de qualquer texto, como o registro da chamada à IA. */
+export function replacePeople(
+  text: string,
+  people: SearchOutput['people'],
+): string {
+  return people.reduce(
+    (part, { kind, excerpt }) =>
+      replaceLiteral(part, excerpt, PEOPLE_MASKS[kind]),
+    text,
+  );
 }
 
 /** Tira CPF, telefone e e-mail do texto antes de ele sair da plataforma. */
 export function maskContactData(text: OrganizationText): MaskedText {
   const found = new Set<PersonalDataKind>();
-  const masked = mapText(text, (part) => maskContacts(part, found));
+  const masked = mapText(text, found, maskContacts);
   return { ...masked, found: [...found] };
 }
 
@@ -88,11 +101,11 @@ export function maskPeople(
   people: SearchOutput['people'],
 ): MaskedText {
   const found = new Set<PersonalDataKind>();
-  const masked = mapText(text, (original) =>
+  const masked = mapText(text, found, (original, seen) =>
     people.reduce((part, { kind, excerpt }) => {
       const replaced = replaceLiteral(part, excerpt, PEOPLE_MASKS[kind]);
       const identifies = kind !== 'NOME' || isFullName(excerpt);
-      if (replaced !== part && identifies) found.add(kind);
+      if (replaced !== part && identifies) seen.add(kind);
       return replaced;
     }, original),
   );
@@ -101,8 +114,10 @@ export function maskPeople(
 
 function mapText(
   { answers, clarifications }: OrganizationText,
-  transform: (text: string) => string,
+  found: Set<PersonalDataKind>,
+  mask: (text: string, found: Set<PersonalDataKind>) => string,
 ): OrganizationText {
+  const transform = (part: string) => mask(part, found);
   return {
     answers: {
       today: transform(answers.today),
@@ -112,7 +127,7 @@ function mapText(
     },
     clarifications: clarifications.map(({ question, answer }) => ({
       question,
-      answer: transform(answer),
+      answer: answer && mask(answer, new Set()),
     })),
   };
 }

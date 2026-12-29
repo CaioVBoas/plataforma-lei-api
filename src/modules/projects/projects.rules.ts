@@ -8,6 +8,49 @@ export const CLOSED_PROJECT = {
   },
 } satisfies Prisma.ProjectWhereInput;
 
+export const OPEN_PROJECT = {
+  NOT: CLOSED_PROJECT,
+} satisfies Prisma.ProjectWhereInput;
+
+interface ProjectProgress {
+  milestones: { step: EtapaProjeto; doneAt: Date | null }[];
+}
+
+/** Em aberto é o projeto sem o encerramento concluído. */
+export function isProjectOpen({ milestones }: ProjectProgress): boolean {
+  return !milestones.some(
+    (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt,
+  );
+}
+
+/**
+ * Diz se a demanda publicada está no cardápio e pode ser levada. Até o
+ * PLEI-74, um projeto em aberto basta para tirá-la de lá.
+ */
+export function isDemandAvailable(projects: ProjectProgress[]): boolean {
+  return !projects.some(isProjectOpen);
+}
+
+/** A mesma regra de `isDemandAvailable`, para o banco filtrar. */
+export const AVAILABLE_DEMAND = {
+  projects: { none: OPEN_PROJECT },
+} satisfies Prisma.DemandWhereInput;
+
+interface ProjectAge {
+  id: number;
+  createdAt: Date;
+  course: { semester: string };
+}
+
+/** Ordem do histórico: semestre mais recente primeiro, depois o projeto mais novo. */
+export function byMostRecent(a: ProjectAge, b: ProjectAge): number {
+  return (
+    b.course.semester.localeCompare(a.course.semester) ||
+    b.createdAt.getTime() - a.createdAt.getTime() ||
+    b.id - a.id
+  );
+}
+
 const LEVEL_RANK: Record<NivelCurso, number> = {
   [NivelCurso.INICIANTE]: 0,
   [NivelCurso.INTERMEDIARIO]: 1,

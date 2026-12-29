@@ -56,6 +56,8 @@ describe('TriageService', () => {
   let provider: FakeAiProvider;
   let service: TriageService;
   const create = jest.fn();
+  const update = jest.fn();
+  const findMany = jest.fn();
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -63,7 +65,11 @@ describe('TriageService', () => {
     let id = 0;
     create.mockReset().mockImplementation(() => Promise.resolve({ id: ++id }));
     provider = new FakeAiProvider();
-    const prisma = { aiRun: { create } } as unknown as PrismaService;
+    update.mockReset();
+    findMany.mockReset().mockResolvedValue([]);
+    const prisma = {
+      aiRun: { create, update, findMany },
+    } as unknown as PrismaService;
     service = new TriageService(
       new AiService(prisma, { provider, prices: null }),
       {
@@ -303,6 +309,59 @@ describe('TriageService', () => {
     });
   });
 
+  describe('texto para a organização', () => {
+    it('tenta de novo, uma vez só, texto sem acentos', async () => {
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision({ reason: 'A informatica nao ajuda voces.' });
+      enqueueDecision({ reason: 'A informatica nao ajuda voces.' });
+
+      expect(await triage()).toMatchObject({
+        decision: 'PUBLICAR',
+        runIds: [1, 3],
+      });
+    });
+
+    it.each([
+      ['Vocês perdem livros. É viável em um semestre.', 'Vocês perdem livros.'],
+      [
+        'O escopo cabe no semestre.',
+        'Entendemos o problema, e a demanda segue para os docentes.',
+      ],
+    ])('tira o que é nosso se a IA insiste: %s', async (reason, shown) => {
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision({ reason });
+      enqueueDecision({ reason });
+
+      expect(await triage()).toMatchObject({ reason: shown, runIds: [1, 3] });
+    });
+
+    it('aceita "semestre" quando a organização usou a palavra', async () => {
+      const reason = 'Vocês perdem as notas do semestre.';
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision({ reason });
+
+      expect(
+        await triage({
+          answers: { ...REQUEST.answers, today: 'As notas do semestre somem.' },
+        }),
+      ).toMatchObject({ reason, runIds: [1, 2] });
+    });
+  });
+
+  it('sem catálogo importado, não gasta chamada', async () => {
+    const empty = new TriageService(
+      new AiService({} as PrismaService, { provider, prices: null }),
+      { list: () => Promise.resolve([]) } as unknown as CourseCatalogService,
+    );
+    jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+
+    expect(await empty.triage(REQUEST)).toMatchObject({
+      ok: false,
+      reason: 'INDISPONIVEL',
+    });
+    expect(provider.requests).toEqual([]);
+  });
+
   describe('dado pessoal', () => {
     const answers = {
       ...REQUEST.answers,
@@ -337,6 +396,53 @@ describe('TriageService', () => {
       expect(search.input).not.toContain('90000-0001');
       expect(decision.input).not.toContain('90000-0001');
       expect(decision.input).not.toContain('Josefa');
+    });
+
+    it('tira o nome do que já estava gravado sobre a demanda', async () => {
+      findMany.mockResolvedValue([
+        {
+          id: 1,
+          input: { answers },
+          output: { people },
+          rawOutput: 'Sobre Josefa Exemplo da Silva',
+        },
+      ]);
+      enqueueSearch(['desenvolvimento-de-software'], people);
+      enqueueDecision({});
+
+      await run({ answers });
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { demandId: 7 } }),
+      );
+      expect(JSON.stringify(update.mock.calls)).toContain('[nome removido]');
+      expect(JSON.stringify(update.mock.calls)).not.toContain('Josefa');
+    });
+
+    it('na resposta a uma pergunta, esconde sem devolver a demanda', async () => {
+      enqueueSearch(['desenvolvimento-de-software'], people);
+      enqueueDecision({});
+
+      expect(
+        await triage({
+          round: 1,
+          clarifications: [
+            {
+              question: 'Quem cuida?',
+              answer: 'Josefa Exemplo da Silva, (81) 90000-0001',
+            },
+          ],
+        }),
+      ).toMatchObject({
+        decision: 'PUBLICAR',
+        personalData: [],
+        clarifications: [
+          {
+            question: 'Quem cuida?',
+            answer: '[nome removido], [telefone removido]',
+          },
+        ],
+      });
     });
 
     it('ignora pessoa que não está no texto', async () => {

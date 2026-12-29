@@ -16,7 +16,8 @@ export type TriageAnswers = {
 
 export type TriageClarification = {
   question: string;
-  answer: string;
+  /** `null`: em vez de responder, a organização mudou o texto. */
+  answer: string | null;
 };
 
 /** Nome da organização, contato e ponto focal não entram aqui: não vão à IA. */
@@ -64,8 +65,13 @@ interface TriageAnalysis {
   constraints: string[];
   /** O tema envolve dado sensível. Só sinaliza, nunca impede a publicação. */
   sensitive: boolean;
-  /** O texto identifica alguém. Vazio quando não há nada. */
+  /** O texto da demanda identifica alguém. Vazio quando não há nada. */
   personalData: PersonalDataKind[];
+  /**
+   * As perguntas recebidas, sem os dados pessoais. A organização não consegue
+   * editar uma resposta: guarde estas no lugar, em vez de devolver a demanda.
+   */
+  clarifications: TriageClarification[];
   promptVersion: string;
   /** Execuções gravadas em `AiRun`: a busca e a decisão. */
   runIds: number[];

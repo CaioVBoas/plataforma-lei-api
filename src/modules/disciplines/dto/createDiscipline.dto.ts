@@ -11,9 +11,7 @@ import {
 } from 'class-validator';
 import { COURSE_LEVELS } from '../../../common/mappers/courseLevel.mapper';
 import type { CourseLevel } from '../../../common/mappers/courseLevel.mapper';
-
-const trimText = (value: unknown): unknown =>
-  typeof value === 'string' ? value.trim() : value;
+import { trimText } from '../../../common/utils/trimText';
 
 /**
  * `semester` e `coTeachers` não entram: o semestre vem do calendário corrente
@@ -49,15 +47,6 @@ export class CreateDisciplineDto {
   @IsInt()
   @Min(1, { message: 'O tamanho da equipe precisa ser de ao menos 1.' })
   teamSize: number;
-
-  @ApiProperty({
-    minimum: 1,
-    example: 2,
-    description: 'Projetos simultâneos que a turma comporta.',
-  })
-  @IsInt()
-  @Min(1, { message: 'A disciplina precisa comportar ao menos um projeto.' })
-  projectSlots: number;
 
   @ApiProperty({
     type: [String],

@@ -1,0 +1,615 @@
+import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import {
+  EtapaSubmissao,
+  PapelUsuario,
+  TipoParceiro,
+  TipoRevisao,
+} from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import request from 'supertest';
+import { App } from 'supertest/types';
+import { AppModule } from './../src/app.module';
+import { Role } from './../src/common/enums/role.enum';
+import { PrismaService } from './../src/database/prisma.service';
+import {
+  AiGenerateRequest,
+  AiGeneration,
+  AiProvider,
+  AiProviderError,
+} from './../src/modules/ai/aiProvider';
+import { AiService } from './../src/modules/ai/ai.service';
+import { AI_RUNTIME } from './../src/modules/ai/aiRuntime';
+import {
+  CatalogEntry,
+  importCourseCatalog,
+} from './../src/modules/courseCatalog/courseCatalog.import';
+import {
+  DecisionOutput,
+  SearchOutput,
+} from './../src/modules/triage/triage.schemas';
+import {
+  listFlagged,
+  retryFlagged,
+} from './../src/modules/triage/flaggedTriage';
+import { TriageService } from './../src/modules/triage/triage.service';
+import { TriageQueue } from './../src/modules/triage/triageQueue.service';
+
+const COURSE = 'desenvolvimento-de-software';
+const MINUTE = 60_000;
+
+const answers = {
+  description: 'Os livros emprestados somem.',
+  affectedPublic: 'Leitores do bairro',
+  expectedOutcome: 'Saber quem está com cada livro',
+  offers: ['Um computador', 'Conversa com a equipe'],
+};
+
+const PUBLISH: DecisionOutput = {
+  request: 'Controlar empréstimos',
+  deciding: null,
+  gap: null,
+  scopeFit: 'CABE_NO_SEMESTRE',
+  blockKind: null,
+  decision: 'PUBLICAR',
+  reason: 'O problema está claro.',
+  question: null,
+  title: 'Controle de empréstimos',
+  headline: 'O caderno se perde.',
+  courses: [
+    {
+      key: COURSE,
+      passage: 1,
+      reason: 'A turma constrói o sistema.',
+      skills: ['Testes de software'],
+    },
+  ],
+  scopeCut: null,
+  risks: ['Pouco tempo das voluntárias'],
+  constraints: ['Só aos sábados'],
+  sensitive: true,
+};
+
+const ASK: DecisionOutput = {
+  ...PUBLISH,
+  decision: 'PERGUNTAR',
+  question: { text: 'Há internet aí?', exampleAnswer: 'Sim, na sede.' },
+};
+
+type Step = 'search' | 'decision';
+interface SentInput {
+  answers: { today: string };
+  clarifications: { question: string; answer: string | null }[];
+}
+
+/** Responde conforme a etapa. O teste troca `respond` para falhar ou parar. */
+class ScriptedProvider extends AiProvider {
+  readonly name = 'fake';
+  readonly model = 'fake';
+  decision: DecisionOutput = PUBLISH;
+  people: SearchOutput['people'] = [];
+  readonly sent: { step: Step; input: SentInput }[] = [];
+  before: (step: Step) => Promise<void> | void = () => {};
+
+  async generate({ system, input }: AiGenerateRequest): Promise<AiGeneration> {
+    const step = system.includes('<catalogo>') ? 'search' : 'decision';
+    this.sent.push({ step, input: JSON.parse(input) as SentInput });
+    await this.before(step);
+    const output =
+      step === 'search'
+        ? { people: this.people, need: 'Cadastro', candidates: [COURSE] }
+        : this.decision;
+    return {
+      text: JSON.stringify(output),
+      model: this.model,
+      inputTokens: 1,
+      outputTokens: 1,
+      stopReason: 'completed',
+    };
+  }
+}
+
+describe('Fila da triagem (Postgres real, provedor falso)', () => {
+  let app: INestApplication<App>;
+  let ai: ScriptedProvider;
+  let db: PrismaService;
+  let queue: TriageQueue;
+  /** Outro processo: fila própria, sobre o mesmo banco. */
+  let otherQueue: TriageQueue;
+  let token: string;
+  let partnerId: number;
+  let teacherToken: string;
+  const userIds: number[] = [];
+  const partnerIds: number[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(AI_RUNTIME)
+      .useFactory({
+        factory: () => ({
+          prices: null,
+          // O mesmo provedor em todos os processos, trocado a cada teste
+          provider: {
+            name: 'fake',
+            model: 'fake',
+            generate: (sent: AiGenerateRequest) => ai.generate(sent),
+          },
+        }),
+      })
+      .compile();
+    app = module.createNestApplication<INestApplication<App>>();
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    // Cada teste decide quando a fila anda
+    jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
+    await app.init();
+    db = app.get(PrismaService);
+    const catalog = JSON.parse(
+      readFileSync('prisma/data/courseCatalog.json', 'utf-8'),
+    ) as CatalogEntry[];
+    await importCourseCatalog(db, catalog);
+  }, 60_000);
+
+  beforeEach(async () => {
+    for (const level of ['warn', 'error', 'log'] as const) {
+      jest.spyOn(Logger.prototype, level).mockReturnValue();
+    }
+    await db.triageJob.deleteMany();
+    ai = new ScriptedProvider();
+    queue = newQueue();
+    otherQueue = newQueue();
+    ({ token, partnerId } = await createOrganization());
+  });
+
+  afterAll(async () => {
+    await db.demand.deleteMany({ where: { partnerId: { in: partnerIds } } });
+    await db.partner.deleteMany({ where: { id: { in: partnerIds } } });
+    await db.user.deleteMany({ where: { id: { in: userIds } } });
+    await app.close();
+  });
+
+  const newQueue = (
+    config = new ConfigService(),
+    service = app.get(AiService),
+  ) => new TriageQueue(db, app.get(TriageService), service, config);
+
+  async function createOrganization() {
+    const email = `${randomUUID()}@ong.org`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.PARCEIRO,
+        partner: {
+          create: {
+            name: 'ONG Segredo do Nome',
+            focalName: 'Contato Reservado',
+            type: TipoParceiro.EMPRESA,
+          },
+        },
+      },
+      include: { partner: true },
+    });
+    userIds.push(user.id);
+    partnerIds.push(user.partner!.id);
+    const sign = (role: Role) =>
+      app.get(JwtService).sign({ sub: String(user.id), email, role });
+    teacherToken = sign(Role.PROFESSOR);
+    return { token: sign(Role.ORGANIZATION), partnerId: user.partner!.id };
+  }
+
+  const call = async (
+    method: 'get' | 'post',
+    path: string,
+    body?: object,
+    as = token,
+  ) => {
+    const response = await request(app.getHttpServer())
+      [method](path)
+      .set('Authorization', `Bearer ${as}`)
+      .send(body);
+    return {
+      status: response.status,
+      body: response.body as Record<string, unknown>,
+    };
+  };
+
+  async function submit(change: object = {}, id?: number): Promise<number> {
+    const { status, body } = await call('post', '/org-portal/demands/submit', {
+      ...(id && { id: String(id) }),
+      draft: { ...answers, ...change },
+      consent: true,
+    });
+    expect(status).toBe(201);
+    expect(body.stage).toBe('in-review');
+    return Number(body.id);
+  }
+
+  const answer = (id: number, text: string) =>
+    call('post', `/org-portal/demands/${id}/triage-answer`, {
+      answer: text,
+      consent: true,
+    });
+  const load = (id: number) =>
+    db.demand.findUniqueOrThrow({
+      where: { id },
+      include: {
+        skills: { include: { skill: true } },
+        indicatedCourses: { include: { catalogCourse: true } },
+        triageAnswers: { orderBy: { id: 'asc' } },
+        triageJob: true,
+      },
+    });
+  const at = (ms: number) => () => new Date(Date.now() + ms);
+
+  /** Para na etapa pedida até o teste liberar. */
+  function pauseAt(step: Step) {
+    let release = () => {};
+    let arrived = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const reached = new Promise<void>((resolve) => (arrived = resolve));
+    ai.before = async (current) => {
+      if (current !== step) return;
+      ai.before = () => {};
+      arrived();
+      await released;
+    };
+    return { reached, release: () => release() };
+  }
+
+  it('responde na hora e publica depois, com tudo o que a triagem escreveu', async () => {
+    const id = await submit();
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.EM_TRIAGEM,
+      publishedAt: null,
+      triageJob: { failures: 0 },
+    });
+    expect(
+      (await call('get', `/demands/${id}`, undefined, teacherToken)).status,
+    ).toBe(404);
+
+    await queue.runPending();
+
+    const demand = await load(id);
+    expect(demand).toMatchObject({
+      stage: EtapaSubmissao.PUBLICADA,
+      title: PUBLISH.title,
+      problem: PUBLISH.headline,
+      level: 'INICIANTE',
+      scopeNote: null,
+      constraints: ['sensitive-data'],
+      triageJob: null,
+      skills: [{ skill: { name: 'Testes de software' } }],
+      indicatedCourses: [{ position: 0, catalogCourse: { key: COURSE } }],
+    });
+    const run = await db.aiRun.findUniqueOrThrow({
+      where: { id: demand.triageRunId! },
+    });
+    expect(run.promptVersion).toMatch(/\/decisao$/);
+
+    const seen = await call('get', `/demands/${id}`, undefined, teacherToken);
+    expect(seen.body.demand).toMatchObject({
+      skills: ['Testes de software'],
+      constraints: ['sensitive-data'],
+      risks: PUBLISH.risks,
+      limitations: PUBLISH.constraints,
+      expectedOutcome: answers.expectedOutcome,
+    });
+    expect(JSON.stringify(ai.sent)).not.toMatch(/Segredo|Reservado/);
+  });
+
+  it('pergunta no máximo duas vezes e depois publica com a lacuna', async () => {
+    ai.decision = ASK;
+    const id = await submit();
+    await queue.runPending();
+
+    const detail = await call('get', `/org-portal/demands/${id}`);
+    expect(detail.body).toMatchObject({
+      stage: 'needs-changes',
+      submission: {
+        clarifications: [],
+        review: {
+          kind: 'question',
+          note: 'Há internet aí? Exemplo de resposta: Sim, na sede.',
+        },
+      },
+    });
+
+    // Primeira resposta; na segunda pergunta, prefere mudar o texto
+    expect((await answer(id, 'Só no celular.')).status).toBe(201);
+    ai.decision = {
+      ...ASK,
+      question: { text: 'Quantos livros?', exampleAnswer: 'Uns cem.' },
+    };
+    await queue.runPending();
+    await submit({ description: 'Mudei o texto todo.' }, id);
+    ai.decision = { ...PUBLISH, gap: 'Não se sabe quantos livros são.' };
+    await queue.runPending();
+
+    expect(ai.sent.at(-1)!.input.clarifications).toEqual([
+      { question: 'Há internet aí?', answer: 'Só no celular.' },
+      { question: 'Quantos livros?', answer: null },
+    ]);
+    const demand = await load(id);
+    expect(demand.stage).toBe(EtapaSubmissao.PUBLICADA);
+    expect(demand.risks[0]).toBe(
+      'Ficou sem resposta: Não se sabe quantos livros são.',
+    );
+    const seen = await call('get', `/demands/${id}`, undefined, teacherToken);
+    expect(seen.body.demand).toMatchObject({
+      clarifications: [
+        { question: 'Há internet aí?', answer: 'Só no celular.' },
+      ],
+    });
+  });
+
+  it('com dado pessoal, devolve e não deixa o nome em ai_runs', async () => {
+    ai.people = [{ kind: 'NOME', excerpt: 'Josefa Exemplo da Silva' }];
+    const id = await submit({
+      description: 'Josefa Exemplo da Silva, (81) 90000-0001, perde livros.',
+    });
+
+    await queue.runPending();
+
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.AJUSTE_PEDIDO,
+      reviewKind: TipoRevisao.BARRADA,
+    });
+    const runs = await db.aiRun.findMany({ where: { demandId: id } });
+    expect(runs).toHaveLength(2);
+    expect(JSON.stringify(runs)).toContain('[nome removido]');
+    expect(JSON.stringify(runs)).not.toMatch(/Josefa|90000/);
+  });
+
+  it('cota esgotada: segue em análise, e as outras demandas também esperam', async () => {
+    ai.before = () => {
+      throw new AiProviderError('rate-limit', 'HTTP 429', 5 * MINUTE);
+    };
+    const first = await submit();
+    const second = await submit({ description: 'Outro problema.' });
+
+    await queue.runPending();
+
+    expect(ai.sent).toHaveLength(1);
+    expect((await load(first)).triageJob).toMatchObject({ failures: 1 });
+    ai.before = () => {};
+    await queue.runPending(at(4 * MINUTE));
+    expect(ai.sent).toHaveLength(1);
+    expect(await load(second)).toMatchObject({
+      stage: EtapaSubmissao.EM_TRIAGEM,
+    });
+
+    await queue.runPending(at(6 * MINUTE));
+    for (const id of [first, second]) {
+      expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+    }
+  });
+
+  it('provedor fora do ar: tenta sem limite, com espera que cresce até uma hora', async () => {
+    ai.before = () => {
+      throw new AiProviderError('rejected', 'HTTP 400');
+    };
+    const id = await submit();
+    const waits: number[] = [];
+    let now = Date.now();
+    for (let round = 0; round < 9; round++) {
+      await queue.runPending(() => new Date(now));
+      const next = (await load(id)).triageJob!.nextAttemptAt.getTime();
+      waits.push(Math.round((next - now) / MINUTE));
+      now = next;
+    }
+
+    expect(waits).toEqual([1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.EM_TRIAGEM,
+      reviewNote: null,
+      triageJob: { flaggedAt: null, failures: 9 },
+    });
+  });
+
+  it('três respostas sem uso: fica em análise, marcada para o L.E.I., sem barrar', async () => {
+    ai.decision = { ...PUBLISH, courses: [] };
+    const id = await submit();
+
+    await queue.runPending();
+    await queue.runPending(at(5 * MINUTE));
+    expect((await load(id)).triageJob).toMatchObject({ invalidOutputs: 1 });
+    await queue.runPending(at(15 * MINUTE));
+    await queue.runPending(at(60 * MINUTE));
+
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.EM_TRIAGEM,
+      reviewNote: null,
+      triageJob: { invalidOutputs: 3, flaggedAt: expect.any(Date) as Date },
+    });
+    const calls = ai.sent.length;
+    await queue.runPending(at(48 * 60 * MINUTE));
+    expect(ai.sent).toHaveLength(calls);
+
+    // A organização não destrava; o L.E.I. devolve à fila
+    expect(
+      (
+        await call('post', '/org-portal/demands/submit', {
+          id: String(id),
+          draft: answers,
+          consent: true,
+        })
+      ).status,
+    ).toBe(400);
+    expect(await listFlagged(db)).toMatchObject([{ demandId: id }]);
+    expect(await retryFlagged(db, id)).toBe(true);
+    expect(await retryFlagged(db, id)).toBe(false);
+    ai.decision = PUBLISH;
+    await queue.runPending();
+    expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+  }, 60_000);
+
+  describe('sem AI_PROVIDER', () => {
+    const queueIn = (env: string) =>
+      newQueue(
+        new ConfigService({ APP_ENV: env }),
+        new AiService(db, { provider: null, prices: null }),
+      );
+
+    it('em produção, espera em análise e avisa uma vez só no log', async () => {
+      const id = await submit();
+      const before = await load(id);
+      const error = jest.spyOn(Logger.prototype, 'error');
+      error.mockClear();
+      const waiting = queueIn('production');
+
+      for (let hour = 0; hour < 5; hour++) {
+        await waiting.runPending(at(hour * 60 * MINUTE));
+      }
+
+      expect(await load(id)).toEqual(before);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('AI_PROVIDER'),
+      );
+    });
+
+    it('fora dela, publica com o título tirado do texto', async () => {
+      const id = await submit();
+
+      await queueIn('development').runPending();
+
+      expect(await load(id)).toMatchObject({
+        stage: EtapaSubmissao.PUBLICADA,
+        title: answers.description,
+        skills: [],
+      });
+    });
+  });
+
+  it('dois processos na mesma fila não repetem nem esquecem demanda', async () => {
+    const ids: number[] = [];
+    for (let n = 0; n < 8; n++) {
+      ids.push(await submit({ description: `Problema número ${n}.` }));
+    }
+    // Obriga os dois a trabalharem ao mesmo tempo
+    let waiting = 0;
+    let bothArrived = () => {};
+    const both = new Promise<void>((resolve) => (bothArrived = resolve));
+    ai.before = () => {
+      if (++waiting === 2) bothArrived();
+      return both;
+    };
+
+    await Promise.all([queue.runPending(), otherQueue.runPending()]);
+
+    const searched = ai.sent
+      .filter(({ step }) => step === 'search')
+      .map(({ input }) => input.answers.today);
+    expect(searched).toHaveLength(ids.length);
+    expect(new Set(searched).size).toBe(ids.length);
+    for (const id of ids) {
+      expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+    }
+  });
+
+  it('a demanda de um processo que morreu volta quando a reserva vence', async () => {
+    const id = await submit();
+    const { reached, release } = pauseAt('search');
+    const dead = queue.runPending();
+    await reached;
+
+    await otherQueue.runPending();
+    expect(ai.sent).toHaveLength(1);
+    await otherQueue.runPending(at(3 * MINUTE));
+    expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+
+    // O primeiro não tinha morrido: o resultado atrasado não grava nada
+    const { publishedAt } = await load(id);
+    release();
+    await dead;
+    expect((await load(id)).publishedAt).toEqual(publishedAt);
+  });
+
+  it('retirada e reenviada durante a análise: só vale o envio novo', async () => {
+    const id = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+
+    await db.demand.update({
+      where: { id },
+      data: { stage: EtapaSubmissao.RASCUNHO },
+    });
+    await submit({ description: 'Texto novo.' }, id);
+    ai.decision = { ...PUBLISH, title: 'Do envio novo' };
+    await otherQueue.runPending();
+    const published = await load(id);
+    ai.decision = { ...PUBLISH, title: 'Do envio velho' };
+    release();
+    await analysis;
+
+    expect(published.title).toBe('Do envio novo');
+    expect(await load(id)).toEqual(published);
+    expect(ai.sent.at(-1)!.input.answers.today).toBe('Texto novo.');
+  });
+
+  it('o resultado do envio velho não encosta no novo que ainda espera', async () => {
+    const id = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+    await db.demand.update({
+      where: { id },
+      data: { stage: EtapaSubmissao.RASCUNHO },
+    });
+    await submit({ description: 'Texto novo.' }, id);
+    ai.before = () => {
+      throw new AiProviderError('rate-limit', 'HTTP 429', MINUTE);
+    };
+
+    release();
+    await analysis;
+
+    expect(await load(id)).toMatchObject({
+      stage: EtapaSubmissao.EM_TRIAGEM,
+      description: 'Texto novo.',
+      triageJob: { failures: 1 },
+    });
+  });
+
+  it('organização que sai no meio: a demanda não vai para o cardápio', async () => {
+    const kept = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+    // O que a exclusão da conta faz com o que está em análise
+    await db.demand.updateMany({
+      where: { partnerId },
+      data: { stage: EtapaSubmissao.RASCUNHO },
+    });
+    release();
+    await analysis;
+    expect(await load(kept)).toMatchObject({
+      stage: EtapaSubmissao.RASCUNHO,
+      publishedAt: null,
+      triageJob: null,
+    });
+  });
+
+  it('demanda apagada no meio não derruba a fila', async () => {
+    const gone = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+    await db.demand.delete({ where: { id: gone } });
+    const next = await submit({ description: 'Outro problema.' });
+    release();
+    await analysis;
+
+    expect((await load(next)).stage).toBe(EtapaSubmissao.PUBLICADA);
+  });
+});

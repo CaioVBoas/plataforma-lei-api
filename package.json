@@ -13,6 +13,7 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
     "ai:runs": "ts-node src/cli/aiRuns.ts",
+    "triage:queue": "ts-node src/cli/triageQueue.ts",
     "catalog:import": "ts-node prisma/importCourseCatalog.ts",
     "ai:review": "ts-node test/ai/renderReview.ts",
     "ai:eval": "ts-node test/ai/evaluate.ts",
@@ -23,7 +24,7 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json --runInBand"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

@@ -53,6 +53,11 @@ export interface DemandInvitationDto {
   sentAt: string;
 }
 
+export interface ClarificationDto {
+  question: string;
+  answer: string;
+}
+
 export type DemandStatusDto = 'open' | 'in-project';
 
 export interface ReferenceDto {
@@ -73,6 +78,7 @@ export interface DemandDto {
   constraints: DemandConstraintDto[];
   scopeFit: ScopeFitDto;
   scopeNote: string;
+  expectedOutcome: string;
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
@@ -80,6 +86,11 @@ export interface DemandDto {
   watching: boolean;
   references: ReferenceDto[];
   questions: DemandQuestionDto[];
+  clarifications: ClarificationDto[];
+  /** O que pode atrapalhar a turma, segundo a triagem. */
+  risks: string[];
+  /** Limites que a organização contou, como lugar, horário e equipamento. */
+  limitations: string[];
   invitation?: DemandInvitationDto;
 }
 

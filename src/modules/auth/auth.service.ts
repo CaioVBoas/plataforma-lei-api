@@ -52,6 +52,12 @@ interface PendingCode {
  */
 const INVALID_CREDENTIALS = 'Credenciais inválidas.';
 
+/** Uma mensagem só: não diz se a conta da organização existe ou foi excluída. */
+const PARTNER_NAME_TAKEN =
+  'Já existe um cadastro com o nome desta organização. Fale com o L.E.I.';
+
+const normalizePartnerName = (name: string) => name.trim().toLowerCase();
+
 /**
  * Seleção explícita em toda query de usuário. O `passwordHash` só entra onde é
  * indispensável (verificação de credenciais) e nunca sai deste service — o
@@ -117,18 +123,7 @@ export class AuthService {
         'Este e-mail já tem conta. Entre com ele ou use "Esqueci minha senha".',
       );
     }
-    const existingPartner = await this.prisma.partner.findFirst({
-      where: {
-        name: { equals: dto.name.trim(), mode: 'insensitive' },
-        userId: { not: null },
-      },
-      select: { id: true },
-    });
-    if (existingPartner) {
-      throw new ConflictException(
-        'Esta organização já tem cadastro. Peça a quem cadastrou para entrar, ou fale com o L.E.I.',
-      );
-    }
+    await this.ensurePartnerNameAvailable(this.prisma, dto.name);
     return this.sendCode('cadastro', 'organizacao', dto.email);
   }
 
@@ -170,36 +165,19 @@ export class AuthService {
       this.requireCode(dto.code),
     );
     return this.register(dto, Role.ORGANIZATION, async (tx, userId) => {
-      if (tx.partner.findFirst) {
-        const orphaned = await tx.partner.findFirst({
-          where: {
-            name: { equals: dto.name.trim(), mode: 'insensitive' },
-            userId: null,
-          },
-          select: { id: true },
-        });
-        if (orphaned) {
-          return tx.partner.update({
-            where: { id: orphaned.id },
-            data: {
-              userId,
-              type: dto.type,
-              location: dto.location,
-              focalName: dto.focalName,
-              focalRole: dto.focalRole,
-            },
-            select: { name: true },
-          });
-        }
-      }
+      // Cadastros com o mesmo nome esperam uns aos outros até o commit; sem
+      // isso, dois simultâneos passariam pela checagem.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${normalizePartnerName(dto.name)}))`;
+      await this.ensurePartnerNameAvailable(tx, dto.name);
       return tx.partner.create({
         data: {
           userId,
-          name: dto.name,
+          name: dto.name.trim(),
           type: dto.type,
           location: dto.location,
           focalName: dto.focalName,
           focalRole: dto.focalRole,
+          classLimit: dto.classLimit,
         },
         select: { name: true },
       });
@@ -252,6 +230,23 @@ export class AuthService {
       where: { id: user.id },
       data: { passwordHash },
     });
+  }
+
+  /**
+   * A comparação é feita aqui porque o filtro `insensitive` do Prisma vira
+   * ILIKE, que trata `%` e `_` do nome digitado como curingas.
+   */
+  private async ensurePartnerNameAvailable(
+    db: Prisma.TransactionClient,
+    name: string,
+  ): Promise<void> {
+    const partners = await db.partner.findMany({ select: { name: true } });
+    const wanted = normalizePartnerName(name);
+    if (
+      partners.some((partner) => normalizePartnerName(partner.name) === wanted)
+    ) {
+      throw new ConflictException(PARTNER_NAME_TAKEN);
+    }
   }
 
   private codeKey(
