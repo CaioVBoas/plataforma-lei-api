@@ -305,10 +305,12 @@ Antes de ligar a IA, rode `npm run catalog:import`: sem o catálogo de cadeiras,
 | Retirada, reenviada ou apagada durante a análise | Para de enviar ao provedor e descarta o resultado antigo                                               |
 
 ```bash
-npm run triage:queue                                         # demandas paradas
+npm run triage:queue                                         # paradas e esperando demais
 npm run triage:queue -- 12                                   # devolve a 12 à fila
 docker compose exec api node dist/src/cli/triageQueue.js 12  # no container
 ```
+
+A listagem tem duas seções. **Paradas** são as que a fila desistiu. **Esperando demais** são as que ainda estão na fila, em análise, com 5 falhas ou mais (`WAITING_TOO_LONG_FAILURES`) ou enviadas há mais de 6 horas (`WAITING_TOO_LONG_HOURS`, em `src/modules/triage/flaggedTriage.ts`). Cada linha traz o id, a data do envio no horário de Recife, o número de falhas e o status da última execução em `ai_runs`. Não aparece nenhum texto da demanda. Com `-- <id>`, a demanda volta à fila nas duas situações: zera as falhas e põe a próxima execução para agora.
 
 Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as demandas param na fila. Para desenvolver sem chave, deixe a variável vazia.
 

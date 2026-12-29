@@ -131,7 +131,9 @@ describe('TriageQueue (timers e falhas)', () => {
   });
   it('falha ao apagar textos na subida não impede a API e registra só o tipo', async () => {
     const { queue, prisma } = build();
-    prisma.$transaction.mockRejectedValueOnce(new TypeError('olga@ong.org'));
+    (prisma.$transaction as jest.Mock).mockRejectedValueOnce(
+      new TypeError('olga@ong.org'),
+    );
     const error = jest.spyOn(Logger.prototype, 'error');
 
     expect(() => queue.onModuleInit()).not.toThrow();

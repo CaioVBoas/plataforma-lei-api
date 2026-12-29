@@ -42,7 +42,8 @@ import {
 } from './../src/modules/triage/triage.schemas';
 import {
   listFlagged,
-  retryFlagged,
+  listWaitingTooLong,
+  retryTriage,
 } from './../src/modules/triage/flaggedTriage';
 import { TriageService } from './../src/modules/triage/triage.service';
 import { TriageQueue } from './../src/modules/triage/triageQueue.service';
@@ -504,13 +505,13 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       ).status,
     ).toBe(400);
     expect(await listFlagged(db)).toMatchObject([{ demandId: id }]);
-    expect(await retryFlagged(db, id)).toBe(true);
+    expect(await retryTriage(db, id)).toBe(true);
     expect((await load(id)).triageJob).toMatchObject({
       flaggedAt: null,
       failures: 0,
       invalidOutputs: 0,
     });
-    expect(await retryFlagged(db, id)).toBe(false);
+    expect(await retryTriage(db, id)).toBe(false);
     ai.decision = PUBLISH;
     await queue.runPending();
     expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
@@ -599,6 +600,88 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       const before = await xmin(gone.id);
       await queue.eraseDepartedPartnersRuns();
       expect(await xmin(gone.id)).toBe(before);
+    });
+  });
+
+  describe('esperando demais na triagem', () => {
+    const HOUR = 3_600_000;
+    const demandData = (partnerId: number) => ({
+      partnerId,
+      title: 'Fila',
+      problem: 'p',
+      description: 'd',
+      affectedAudience: 'a',
+    });
+
+    it('lista por falhas ou por envio antigo, sem texto, e tenta de novo', async () => {
+      const now = new Date();
+      const { id: old } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+        },
+      });
+      const { id: failing } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - HOUR),
+        },
+      });
+      const { id: fresh } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - HOUR),
+        },
+      });
+      await db.triageJob.create({ data: { demandId: old } });
+      await db.triageJob.create({
+        data: { demandId: failing, failures: 5 },
+      });
+      await db.triageJob.create({ data: { demandId: fresh, failures: 4 } });
+      await db.aiRun.create({
+        data: {
+          demandId: old,
+          kind: 'TRIAGEM',
+          status: 'ERRO_PROVEDOR',
+          provider: 'fake',
+          model: 'fake',
+          promptVersion: 'teste',
+          input: { today: 'texto secreto' },
+          latencyMs: 1,
+          attempt: 1,
+        },
+      });
+
+      expect(await listWaitingTooLong(db, now)).toEqual([
+        {
+          demandId: old,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+          failures: 0,
+          lastRunStatus: 'ERRO_PROVEDOR',
+        },
+        {
+          demandId: failing,
+          submittedAt: new Date(now.getTime() - HOUR),
+          failures: 5,
+          lastRunStatus: null,
+        },
+      ]);
+
+      expect(await retryTriage(db, fresh, now)).toBe(false);
+      expect(await retryTriage(db, failing, now)).toBe(true);
+      expect(
+        await db.triageJob.findUniqueOrThrow({
+          where: { demandId: failing },
+        }),
+      ).toMatchObject({
+        failures: 0,
+        flaggedAt: null,
+        nextAttemptAt: now,
+      });
+      expect(await listWaitingTooLong(db, now)).toHaveLength(1);
     });
   });
 
