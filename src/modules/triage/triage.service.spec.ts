@@ -200,6 +200,27 @@ describe('TriageService', () => {
     expect(await triage()).toMatchObject({ runIds: [2, 3] });
   });
 
+  it('não chama o provedor de novo na busca quando a demanda saiu da análise', async () => {
+    // A primeira busca não achou cadeira válida: a segunda seria a nova tentativa
+    enqueueSearch(['cadeira-que-nao-existe']);
+    const isStillWanted = jest
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+
+    const result = service.triage(REQUEST, isStillWanted);
+    await jest.runAllTimersAsync();
+
+    expect(await result).toEqual({
+      ok: false,
+      step: 'BUSCA',
+      reason: 'CANCELADA',
+      runIds: [],
+    });
+    expect(isStillWanted).toHaveBeenCalledTimes(2);
+    expect(provider.requests).toHaveLength(1);
+  });
+
   it('limpa o que a busca gravou com dado pessoal, mesmo sem cadeira válida', async () => {
     findMany.mockResolvedValue([
       {

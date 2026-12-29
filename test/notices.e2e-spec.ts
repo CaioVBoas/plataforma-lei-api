@@ -26,6 +26,7 @@ import {
   SendMailOptions,
 } from './../src/modules/notifications/emailSender';
 import { lockOrganizations } from './../src/modules/projects/projects.locks';
+import { raceAgainst } from './support/raceAgainst';
 
 const SEMESTER = `e2e-${randomUUID()}`;
 const DAY_MS = 86_400_000;
@@ -505,6 +506,25 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
       .id;
   }
 
+  it('não aceita pergunta de demanda que saiu da publicação enquanto a organização era travada', async () => {
+    const { professor, organization, demandId } = await scenario();
+
+    const [response] = await raceAgainst<{ status: number }>(
+      `UPDATE demands SET stage = $2 WHERE id = $3
+         AND EXISTS (SELECT 1 FROM partners WHERE id = $1 FOR UPDATE)`,
+      [organization.id, EtapaSubmissao.RASCUNHO, demandId],
+      [
+        async () =>
+          send('post', `/demands/${demandId}/questions`, professor, {
+            text: 'Formato?',
+          }),
+      ],
+    );
+
+    expect(response.status).toBe(404);
+    expect(await db.demandQuestion.count({ where: { demandId } })).toBe(0);
+  });
+
   const deleteAccount = (professor: Account) =>
     send('post', '/account/me/delete', professor, {
       typedEmail: professor.email,
@@ -687,7 +707,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     return (await response!).status;
   }
 
-  it('pergunta feita enquanto a organização sai não falha nem deixa aviso', async () => {
+  it('pergunta feita enquanto a organização sai é recusada, sem pergunta nem aviso', async () => {
     const { professor, organization, demandId } = await scenario();
 
     const status = await during(
@@ -705,7 +725,9 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
         }).then((response) => response),
     );
 
-    expect(status).toBe(201);
+    // Conferida depois da trava: a organização já saiu, então não há lugar
+    expect(status).toBe(400);
+    expect(await db.demandQuestion.count({ where: { demandId } })).toBe(0);
     expect(await queued(organization)).toEqual([]);
   });
 

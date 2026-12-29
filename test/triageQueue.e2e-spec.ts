@@ -7,6 +7,7 @@ import {
   EtapaProjeto,
   EtapaSubmissao,
   PapelUsuario,
+  TipoExecucaoIa,
   TipoParceiro,
   TipoRevisao,
 } from '@prisma/client';
@@ -32,6 +33,7 @@ import {
 } from './../src/modules/ai/aiProvider';
 import { AiQuota } from './../src/modules/ai/aiQuota';
 import { AiService } from './../src/modules/ai/ai.service';
+import { DepartedRunsCleanup } from './../src/modules/ai/departedRunsCleanup.service';
 import { AI_RUNTIME } from './../src/modules/ai/aiRuntime';
 import { MatchQueue } from './../src/modules/matchmaking/matchQueue.service';
 import {
@@ -44,7 +46,8 @@ import {
 } from './../src/modules/triage/triage.schemas';
 import {
   listFlagged,
-  retryFlagged,
+  listWaitingTooLong,
+  retryTriage,
 } from './../src/modules/triage/flaggedTriage';
 import { TriageService } from './../src/modules/triage/triage.service';
 import { TriageQueue } from './../src/modules/triage/triageQueue.service';
@@ -511,17 +514,266 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       ).status,
     ).toBe(400);
     expect(await listFlagged(db)).toMatchObject([{ demandId: id }]);
-    expect(await retryFlagged(db, id)).toBe(true);
+    expect(await retryTriage(db, id)).toBe(true);
     expect((await load(id)).triageJob).toMatchObject({
       flaggedAt: null,
       failures: 0,
       invalidOutputs: 0,
     });
-    expect(await retryFlagged(db, id)).toBe(false);
+    expect(await retryTriage(db, id)).toBe(false);
     ai.decision = PUBLISH;
     await queue.runPending();
     expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
   }, 60_000);
+
+  describe('textos de quem saiu, ao subir a API', () => {
+    const run = (
+      demandId: number,
+      text: string,
+      kind: TipoExecucaoIa = 'TRIAGEM',
+      professor?: number,
+    ) =>
+      db.aiRun.create({
+        data: {
+          demandId,
+          professorId: professor,
+          kind,
+          status: 'OK',
+          provider: 'fake',
+          model: 'fake',
+          promptVersion: 'teste',
+          input: { today: text },
+          output: { decision: 'PUBLICAR' },
+          rawOutput: text,
+          latencyMs: 1,
+          attempt: 1,
+        },
+        select: { id: true },
+      });
+    const runOf = (id: number) =>
+      db.aiRun.findUniqueOrThrow({
+        where: { id },
+        select: { input: true, output: true, rawOutput: true, error: true },
+      });
+    const restart = () => app.get(DepartedRunsCleanup).onModuleInit();
+    const xmin = async (id: number) =>
+      (
+        await db.$queryRaw<{ xmin: string }[]>`
+          SELECT xmin::text AS xmin FROM ai_runs WHERE id = ${id}`
+      )[0].xmin;
+
+    it('apaga só o texto de quem saiu, e não reescreve o que já está apagado', async () => {
+      const departed = await db.partner.create({
+        data: {
+          name: 'ONG que saiu',
+          type: TipoParceiro.EMPRESA,
+          accountDeletedAt: new Date(),
+        },
+      });
+      partnerIds.push(departed.id);
+      const { partnerId: live } = await createOrganization();
+      const preRegistered = await db.partner.create({
+        data: { name: 'Pré-cadastrada', type: TipoParceiro.EMPRESA },
+      });
+      partnerIds.push(preRegistered.id);
+      const demandOf = (partnerId: number) =>
+        db.demand.create({
+          data: {
+            partnerId,
+            title: 'Fila',
+            problem: 'p',
+            description: 'd',
+            affectedAudience: 'a',
+            stage: EtapaSubmissao.EM_TRIAGEM,
+          },
+          select: { id: true },
+        });
+      const gone = await run(
+        (await demandOf(departed.id)).id,
+        'texto que saiu',
+      );
+      const kept = await run((await demandOf(live)).id, 'texto de conta ativa');
+      const never = await run(
+        (await demandOf(preRegistered.id)).id,
+        'texto de pré-cadastrada',
+      );
+      const otherKinds = await Promise.all(
+        (['MATCH', 'TRADUCAO'] as const).map(async (kind) =>
+          run((await demandOf(departed.id)).id, 'texto que saiu', kind),
+        ),
+      );
+
+      await restart();
+
+      expect(await runOf(gone.id)).toEqual({
+        input: {},
+        output: null,
+        rawOutput: null,
+        error: null,
+      });
+      for (const { id } of otherKinds) {
+        expect(await runOf(id)).toMatchObject({ input: {}, rawOutput: null });
+      }
+      expect(await runOf(kept.id)).toMatchObject({
+        input: { today: 'texto de conta ativa' },
+      });
+      expect(await runOf(never.id)).toMatchObject({
+        input: { today: 'texto de pré-cadastrada' },
+      });
+
+      const before = await xmin(gone.id);
+      await restart();
+      expect(await xmin(gone.id)).toBe(before);
+    });
+
+    it('apaga o que é de docente que saiu, com o cadastro anonimizado ou apagado', async () => {
+      const teacher = async (email: string) => {
+        const user = await db.user.create({
+          data: {
+            email,
+            passwordHash: '',
+            role: PapelUsuario.DOCENTE,
+            professor: { create: { name: 'Docente' } },
+          },
+          select: { id: true, professor: { select: { id: true } } },
+        });
+        userIds.push(user.id);
+        return { userId: user.id, id: user.professor!.id };
+      };
+      const active = await teacher(`${randomUUID()}@plei.invalid`);
+      const anonymized = await teacher(`${randomUUID()}@deleted.local`);
+      const erased = await teacher(`${randomUUID()}@plei.invalid`);
+      await db.user.delete({ where: { id: erased.userId } });
+
+      const { partnerId: live } = await createOrganization();
+      const demandAskedBy = async (...teachers: number[]) => {
+        const demand = await db.demand.create({
+          data: {
+            partnerId: live,
+            title: 'Fila',
+            problem: 'p',
+            description: 'd',
+            affectedAudience: 'a',
+            questions: {
+              create: teachers.map((id) => ({ teacherId: id, text: 'Há rede?' })),
+            },
+          },
+          select: { id: true },
+        });
+        return demand.id;
+      };
+      const demandId = await demandAskedBy();
+      const match = (professor: number) =>
+        run(demandId, 'turmas enviadas', 'MATCH', professor);
+      const ofActive = await match(active.id);
+      const ofAnonymized = await match(anonymized.id);
+      const ofErased = await match(erased.id);
+      const translation = async (...teachers: number[]) =>
+        run(await demandAskedBy(...teachers), 'pergunta dele', 'TRADUCAO');
+      const onlyDeparted = await translation(anonymized.id);
+      const shared = await translation(anonymized.id, active.id);
+
+      await restart();
+
+      for (const { id } of [ofAnonymized, ofErased, onlyDeparted]) {
+        expect(await runOf(id)).toMatchObject({ input: {}, rawOutput: null });
+      }
+      expect((await runOf(ofActive.id)).rawOutput).toBe('turmas enviadas');
+      expect((await runOf(shared.id)).rawOutput).toBe('pergunta dele');
+    });
+  });
+
+  describe('esperando demais na triagem', () => {
+    const HOUR = 3_600_000;
+    const demandData = (partnerId: number) => ({
+      partnerId,
+      title: 'Fila',
+      problem: 'p',
+      description: 'd',
+      affectedAudience: 'a',
+    });
+
+    it('lista por falhas ou por envio antigo, sem texto, e tenta de novo', async () => {
+      const now = new Date();
+      const { id: old } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+        },
+      });
+      const { id: failing } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - HOUR),
+        },
+      });
+      const { id: fresh } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - HOUR),
+        },
+      });
+      const { id: stopped } = await db.demand.create({
+        data: {
+          ...demandData(partnerId),
+          stage: EtapaSubmissao.EM_TRIAGEM,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+        },
+      });
+      await db.triageJob.create({
+        data: { demandId: stopped, flaggedAt: now },
+      });
+      await db.triageJob.create({ data: { demandId: old } });
+      await db.triageJob.create({
+        data: { demandId: failing, failures: 5 },
+      });
+      await db.triageJob.create({ data: { demandId: fresh, failures: 4 } });
+      await db.aiRun.create({
+        data: {
+          demandId: old,
+          kind: 'TRIAGEM',
+          status: 'ERRO_PROVEDOR',
+          provider: 'fake',
+          model: 'fake',
+          promptVersion: 'teste',
+          input: { today: 'texto secreto' },
+          latencyMs: 1,
+          attempt: 1,
+        },
+      });
+
+      expect(await listWaitingTooLong(db, now)).toEqual([
+        {
+          demandId: old,
+          submittedAt: new Date(now.getTime() - 7 * HOUR),
+          failures: 0,
+          lastRunStatus: 'ERRO_PROVEDOR',
+        },
+        {
+          demandId: failing,
+          submittedAt: new Date(now.getTime() - HOUR),
+          failures: 5,
+          lastRunStatus: null,
+        },
+      ]);
+
+      expect(await retryTriage(db, fresh, now)).toBe(false);
+      expect(await retryTriage(db, failing, now)).toBe(true);
+      expect(
+        await db.triageJob.findUniqueOrThrow({
+          where: { demandId: failing },
+        }),
+      ).toMatchObject({
+        failures: 0,
+        flaggedAt: null,
+        nextAttemptAt: now,
+      });
+      expect(await listWaitingTooLong(db, now)).toHaveLength(1);
+    });
+  });
 
   describe('sem AI_PROVIDER', () => {
     const queueIn = (env: string) =>

@@ -13,12 +13,15 @@ import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
 
+/** Só nestes ambientes, sem IA, a demanda sai sem triagem. Ausente ou outro valor espera. */
+const APP_ENVS_WITHOUT_AI = ['development', 'test'];
+
 type Failure = Extract<TriageResult, { ok: false }>;
 
 /** Tria em segundo plano o que está em `triage_jobs`. */
 @Injectable()
 export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
-  private readonly isProduction: boolean;
+  private readonly publishesWithoutAi: boolean;
   private reportedMissingAi = false;
 
   constructor(
@@ -36,7 +39,9 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
       quota,
       Prisma.sql`"flaggedAt" IS NULL`,
     );
-    this.isProduction = config.get<string>('APP_ENV') === 'production';
+    const appEnv = config.get<string>('APP_ENV');
+    this.publishesWithoutAi =
+      appEnv !== undefined && APP_ENVS_WITHOUT_AI.includes(appEnv);
   }
 
   /** Na transação do envio, com a linha da demanda travada. */
@@ -46,15 +51,15 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
   }
 
   /**
-   * Em produção, sem provedor, as demandas esperam em análise. A fila nem as
-   * toca: configurada a IA, a API reinicia e todas andam na hora.
+   * Sem provedor, as demandas esperam em análise, salvo em development e test.
+   * A fila nem as toca: configurada a IA, a API reinicia e todas andam na hora.
    */
   protected isPaused(): boolean {
-    if (this.ai.isAvailable || !this.isProduction) return false;
+    if (this.ai.isAvailable || this.publishesWithoutAi) return false;
     if (!this.reportedMissingAi) {
       this.reportedMissingAi = true;
       this.logger.error(
-        'IA não configurada (AI_PROVIDER): nenhuma demanda enviada sai da análise até a API reiniciar com ela.',
+        'IA não configurada (AI_PROVIDER) e APP_ENV não é development nem test: nenhuma demanda enviada sai da análise até a API reiniciar com a IA.',
       );
     }
     return true;
@@ -111,7 +116,7 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
       return;
     }
 
-    if (!this.ai.isAvailable && !this.isProduction) {
+    if (!this.ai.isAvailable && this.publishesWithoutAi) {
       this.logger.warn(
         `Demanda ${demand.id} publicada sem triagem: AI_PROVIDER não configurado.`,
       );
