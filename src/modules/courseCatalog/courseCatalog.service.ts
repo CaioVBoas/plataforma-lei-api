@@ -6,6 +6,7 @@ import {
   ContentVariant,
   SyllabusVariant,
 } from './courseCatalog.import';
+import { CatalogOption, toCatalogOption } from './courseCatalog.options';
 
 @Injectable()
 export class CourseCatalogService {
@@ -32,5 +33,13 @@ export class CourseCatalogService {
       contentVariants: row.contentVariants as ContentVariant[] | null,
       programs: row.programs as unknown as CatalogProgram[],
     }));
+  }
+
+  async options(): Promise<CatalogOption[]> {
+    const rows = await this.prisma.catalogCourse.findMany({
+      select: { key: true, code: true, name: true, programs: true },
+      orderBy: [{ name: 'asc' }, { key: 'asc' }],
+    });
+    return rows.map(toCatalogOption);
   }
 }

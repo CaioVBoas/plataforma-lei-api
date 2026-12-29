@@ -7,6 +7,7 @@ import { AccountModule } from './modules/account/account.module';
 import { AiModule } from './modules/ai/ai.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CalendarModule } from './modules/calendar/calendar.module';
+import { CourseCatalogModule } from './modules/courseCatalog/courseCatalog.module';
 import { DemandsModule } from './modules/demands/demands.module';
 import { DisciplinesModule } from './modules/disciplines/disciplines.module';
 import { NoticesModule } from './modules/notices/notices.module';
@@ -31,6 +32,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     OrgPortalModule,
     AccountModule,
     CalendarModule,
+    CourseCatalogModule,
     OrgProfileModule,
     DisciplinesModule,
     SkillsModule,
