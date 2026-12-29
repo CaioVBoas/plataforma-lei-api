@@ -291,6 +291,7 @@ describe('Travas sob carga aleatória (Postgres real)', () => {
           where: { professorId: teacher.id },
           select: { id: true },
         });
+        if (courses.length === 0) return undefined;
         return send('patch', `/disciplines/${pick(courses).id}`, teacher, {
           skills: [pick(['React', 'SQL']), pick(['Node', 'Figma'])],
         });
