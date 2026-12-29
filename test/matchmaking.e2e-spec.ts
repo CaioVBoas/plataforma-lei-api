@@ -528,6 +528,26 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     expect(await matchesOf(demandId)).toEqual([]);
   });
 
+  it('demanda publicada de novo durante a chamada descarta o resultado', async () => {
+    const demandId = await publishDirect(1);
+    await createCourse();
+    const { reached, release } = pauseAtMatch();
+    const calculation = queue.runPending();
+    await reached;
+
+    await db.$transaction((tx) => queue.demandPublished(tx, demandId));
+    // Só o pedido novo mudou: a turma é a mesma
+    await db.matchJob.updateMany({
+      where: { demandId },
+      data: { nextAttemptAt: new Date(Date.now() + MINUTE) },
+    });
+    release();
+    await calculation;
+
+    expect(await matchesOf(demandId)).toEqual([]);
+    expect(await jobsOfTeacher()).toHaveLength(1);
+  });
+
   it('demanda que saiu do ar durante a chamada não ganha match', async () => {
     const demandId = await publishDirect(1);
     await createCourse();
@@ -634,6 +654,8 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     const courseId = await createCourse();
     await queue.runPending();
 
+    // A nova é a primeira a ser recalculada, com as indicadas ainda na fila
+    await publishDirect(5);
     await patchCourse(courseId, { name: 'Outro nome' });
     await queue.runPending();
 
