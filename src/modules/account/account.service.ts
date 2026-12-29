@@ -193,7 +193,7 @@ export class AccountService {
       ],
     } satisfies Prisma.CourseWhereInput;
 
-    await this.clearTexts(tx, abandonedCourse);
+    await this.clearTexts(tx, professorId, abandonedCourse);
     await endProjectsOnLeave(
       tx,
       { course: abandonedCourse },
@@ -223,7 +223,17 @@ export class AccountService {
         demands: {
           some: {
             OR: [
-              { projects: { some: { courseId: { in: courseIds } } } },
+              {
+                projects: {
+                  some: {
+                    OR: [
+                      { courseId: { in: courseIds } },
+                      { messageAuthorId: professorId },
+                      { endReasonAuthorId: professorId },
+                    ],
+                  },
+                },
+              },
               { questions: { some: { teacherId: professorId } } },
               { invitations: { some: { professorId } } },
               { watchers: { some: { professorId } } },
@@ -239,18 +249,33 @@ export class AccountService {
     );
   }
 
-  /** O que foi escrito na turma que ficou sem docente. */
+  /**
+   * Apaga o que o docente escreveu, em qualquer turma, e o que ficou sem leitor
+   * nas que perderam o último docente.
+   */
   private async clearTexts(
     tx: Prisma.TransactionClient,
+    professorId: number,
     abandonedCourse: Prisma.CourseWhereInput,
   ): Promise<void> {
     const inAbandonedCourse = { course: abandonedCourse };
     await tx.project.updateMany({
-      where: inAbandonedCourse,
+      where: {
+        OR: [
+          { messageAuthorId: professorId },
+          { messageAuthorId: null, ...inAbandonedCourse },
+        ],
+      },
       data: { message: null },
     });
     await tx.project.updateMany({
-      where: { ...inAbandonedCourse, endedBy: ParteProjeto.DOCENTE },
+      where: {
+        endedBy: ParteProjeto.DOCENTE,
+        OR: [
+          { endReasonAuthorId: professorId },
+          { endReasonAuthorId: null, ...inAbandonedCourse },
+        ],
+      },
       data: { endReason: null },
     });
     await tx.projectMilestone.updateMany({

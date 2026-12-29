@@ -132,6 +132,8 @@ model Professor {
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
+  messagesWritten Project[]          @relation("MessageAuthor")
+  reasonsWritten  Project[]          @relation("EndReasonAuthor")
 
   @@map("professors")
 }
@@ -385,11 +387,16 @@ model Project {
   endedAt           DateTime?
   endedBy           ParteProjeto?
   endReason         String?          @db.VarChar(500)
+  // Docente que escreveu cada texto, para a exclusão de conta apagar só os dele
+  messageAuthorId   Int?
+  endReasonAuthorId Int?
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
   demand           Demand             @relation(fields: [demandId], references: [id])
   course           Course             @relation(fields: [courseId], references: [id])
+  messageAuthor    Professor?         @relation("MessageAuthor", fields: [messageAuthorId], references: [id], onDelete: SetNull)
+  endReasonAuthor  Professor?         @relation("EndReasonAuthor", fields: [endReasonAuthorId], references: [id], onDelete: SetNull)
   milestones       ProjectMilestone[]
   proposalSections ProposalSection[]
   workloads        Workload[]

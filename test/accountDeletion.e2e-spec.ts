@@ -445,6 +445,58 @@ describe('Exclusão de conta (Postgres real)', () => {
       expect((await send('get', '/auth/me', leaving)).status).toBe(401);
     });
 
+    it('apaga só os textos de quem saiu na turma dividida com um colega', async () => {
+      const org = await createOrganization(9);
+      const leaving = await createProfessor();
+      const colleague = await createProfessor('Bento Quixaba');
+      const course = await createCourse(colleague.id, [leaving.id]);
+      const ids: Record<string, number> = {};
+      for (const [name, author] of Object.entries({ leaving, colleague })) {
+        for (const ending of ['open', 'ended']) {
+          const proposal = await send('post', '/projects/proposals', author, {
+            demandId: await createDemand(org.id),
+            courseId: course,
+            message: `mensagem de ${name}`,
+          });
+          const { id } = proposal.body as { id: number };
+          ids[`${name} ${ending}`] = id;
+          if (ending === 'ended') {
+            const path = `/projects/${id}/withdraw`;
+            const body = { reason: `motivo de ${name}` };
+            await send('delete', path, author, body);
+          }
+        }
+      }
+
+      expect((await deleteProfessor(leaving)).status).toBe(204);
+
+      const textsOf = async (name: string) =>
+        db.project.findUnique({
+          where: { id: ids[name] },
+          select: { stage: true, message: true, endReason: true },
+        });
+      const none = { message: null, endReason: null };
+      expect(await textsOf('leaving open')).toEqual({
+        stage: ENVIADA,
+        ...none,
+      });
+      expect(await textsOf('leaving ended')).toEqual({
+        stage: DESISTIDA,
+        ...none,
+      });
+      expect(await textsOf('colleague open')).toMatchObject({
+        message: 'mensagem de colleague',
+      });
+      expect(await textsOf('colleague ended')).toMatchObject({
+        message: 'mensagem de colleague',
+        endReason: 'motivo de colleague',
+      });
+      const body = JSON.stringify(
+        (await send('get', '/projects', colleague)).body,
+      );
+      expect(body).not.toContain('AuthorId');
+    });
+
     it('não toca na turma abandonada de quem não tem relação com ele', async () => {
       const org = await createOrganization();
       const gone = await createProfessor();

@@ -15,7 +15,7 @@ import { UpdatePlanDto } from './dto/updatePlan.dto';
 import { UpdateTeamsDto } from './dto/updateTeams.dto';
 import {
   ProjectDetail,
-  projectInclude,
+  projectView,
   toProjectResponse,
 } from './projects.mapper';
 import { holdCourse, lockOrganization } from './projects.locks';
@@ -111,9 +111,10 @@ export class ProjectsService {
         courseId: course.id,
         title: demand.title,
         message: dto.message?.trim() || null,
+        messageAuthorId: professorId,
         teams,
       },
-      include: projectInclude,
+      ...projectView,
     });
     await tx.demandWatcher.deleteMany({
       where: { demandId: demand.id, professorId },
@@ -152,7 +153,7 @@ export class ProjectsService {
     const professor = await this.getProfessor(userId);
     const projects = await this.prisma.project.findMany({
       where: { course: this.accessibleCourseWhere(professor.id) },
-      include: projectInclude,
+      ...projectView,
       orderBy: { createdAt: 'desc' },
     });
     return projects.map(toProjectResponse);
@@ -202,7 +203,7 @@ export class ProjectsService {
       }
       return tx.project.findUniqueOrThrow({
         where: { id },
-        include: projectInclude,
+        ...projectView,
       });
     });
   }
@@ -217,7 +218,7 @@ export class ProjectsService {
       return tx.project.update({
         where: { id },
         data: { teams: dto.teams },
-        include: projectInclude,
+        ...projectView,
       });
     });
   }
@@ -284,22 +285,25 @@ export class ProjectsService {
       return tx.project.update({
         where: { id },
         data: projectData,
-        include: projectInclude,
+        ...projectView,
       });
     });
   }
 
   async withdraw(userId: string, id: number, reason?: string): Promise<void> {
-    await this.changeProject(userId, id, async (tx, project) =>
+    await this.changeProject(userId, id, async (tx, project, professorId) =>
       tx.project.update({
         where: { id },
-        data: endingData(
-          project.stage,
-          'withdraw',
-          ParteProjeto.DOCENTE,
-          reason,
-        ),
-        include: projectInclude,
+        data: {
+          ...endingData(
+            project.stage,
+            'withdraw',
+            ParteProjeto.DOCENTE,
+            reason,
+          ),
+          endReasonAuthor: { connect: { id: professorId } },
+        },
+        ...projectView,
       }),
     );
   }
@@ -311,6 +315,7 @@ export class ProjectsService {
     change: (
       tx: Prisma.TransactionClient,
       project: ProjectDetail,
+      professorId: number,
     ) => Promise<ProjectDetail>,
   ) {
     const professor = await this.getProfessor(userId);
@@ -323,6 +328,7 @@ export class ProjectsService {
         const result = await change(
           tx,
           await this.getOwnedProject(tx, professor.id, id),
+          professor.id,
         );
         await hideDemandsOfDeletedPartners(tx, { id: demandId });
         return result;
@@ -359,7 +365,7 @@ export class ProjectsService {
   ): Promise<ProjectDetail> {
     const project = await db.project.findFirst({
       where: { id, course: this.accessibleCourseWhere(professorId) },
-      include: projectInclude,
+      ...projectView,
     });
     if (!project) {
       throw new NotFoundException('Projeto não encontrado.');

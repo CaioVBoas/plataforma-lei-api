@@ -162,6 +162,7 @@ describe('ProjectsService', () => {
             courseId: 3,
             title: 'Painel das Feiras',
             message: 'Temos turma cheia.',
+            messageAuthorId: 7,
             teams: 2,
           },
         }),
@@ -451,6 +452,7 @@ describe('ProjectsService', () => {
               endedAt: expect.any(Date) as Date,
               endedBy: 'DOCENTE',
               endReason: 'A turma fechou.',
+              endReasonAuthor: { connect: { id: 7 } },
             },
           }),
         );
