@@ -8,6 +8,7 @@ import {
 } from '@prisma/client';
 import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { recifeDay, toDay } from '../../common/utils/recifeDay';
+import { visibleAutomaticInvitations } from '../matchmaking/automaticInvitations';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
@@ -250,25 +251,32 @@ export class Notices {
     });
   }
 
-  /** Para a indicação de demanda (PLEI-90), que ainda não tem rota. */
+  /** A automática tem texto próprio: não foi o L.E.I. que indicou. */
   async invited(
     tx: Prisma.TransactionClient,
     invitationId: number,
   ): Promise<void> {
     if (!this.enabled) return;
-    const { demand, professor } = await tx.demandInvitation.findUniqueOrThrow({
-      where: { id: invitationId },
-      select: {
-        professor: { select: { userId: true } },
-        demand: { select: { id: true, title: true } },
-      },
-    });
+    const { demand, professor, professorId, automatic } =
+      await tx.demandInvitation.findUniqueOrThrow({
+        where: { id: invitationId },
+        select: {
+          automatic: true,
+          professorId: true,
+          professor: { select: { userId: true } },
+          demand: { select: { id: true, title: true } },
+        },
+      });
     await this.add(tx, [
       {
-        kind: 'invitation',
+        kind: automatic ? 'automatic_invitation' : 'invitation',
         userId: professor.userId,
         key: `invitation-${invitationId}`,
-        payload: { title: demand.title, path: teacherPath.demand(demand.id) },
+        payload: {
+          title: demand.title,
+          path: teacherPath.demand(demand.id),
+          ...(automatic && { invitationId, professorId }),
+        },
       },
     ]);
   }
@@ -359,6 +367,13 @@ export class Notices {
     payload: NoticePayload,
   ): Promise<boolean> {
     const { projectId, milestoneId, dueAt, demandId, answerId } = payload;
+    if (kind === 'automatic_invitation') {
+      const visible = await visibleAutomaticInvitations(
+        db,
+        payload.professorId!,
+      );
+      return !visible.has(payload.invitationId!);
+    }
     // O mesmo envio, de uma organização que continua na plataforma.
     const submission = {
       submittedAt: payload.submittedAt,

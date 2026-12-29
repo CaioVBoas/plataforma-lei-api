@@ -11,6 +11,8 @@ export interface NoticePayload {
   /** Envio da demanda a que o aviso se refere. */
   submittedAt?: string;
   answerId?: number;
+  invitationId?: number;
+  professorId?: number;
   milestoneId?: number;
   dueAt?: string;
   step?: string;
@@ -95,6 +97,12 @@ const COPY = {
     subject: 'O L.E.I. indicou uma demanda para você',
     body: ({ title }) =>
       `O L.E.I. indicou a demanda "${title}" para você. Veja se ela combina com alguma turma.`,
+    action: 'Ver a demanda',
+  },
+  automatic_invitation: {
+    subject: 'Uma demanda combina com a sua turma',
+    body: ({ title }) =>
+      `A demanda "${title}" combina com uma turma sua. É uma sugestão automática.`,
     action: 'Ver a demanda',
   },
   seat_opened: {
