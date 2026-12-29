@@ -102,6 +102,7 @@ describe('ProjectsService', () => {
   const prisma = {
     professor: { findUnique: jest.fn() },
     demand: { findUnique: jest.fn(), updateMany: jest.fn() },
+    triageAnswer: { deleteMany: jest.fn() },
     partner: { findMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     course: { findFirst: jest.fn() },

@@ -37,6 +37,7 @@ describe('AccountService', () => {
     course: { findMany: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
     courseProfessor: { deleteMany: jest.fn() },
     demand: { updateMany: jest.fn() },
+    triageAnswer: { deleteMany: jest.fn() },
     demandInvitation: { deleteMany: jest.fn() },
     demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },

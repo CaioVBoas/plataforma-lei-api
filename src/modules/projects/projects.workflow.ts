@@ -9,6 +9,7 @@ import { BusinessRuleException } from '../../common/exceptions/businessRule.exce
 import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import {
   COUNTING_PROJECT,
+  LINKED_PROJECT,
   hasSeat,
   nextStage,
   PARTNER_LOAD,
@@ -106,23 +107,32 @@ export async function endProjectsOnLeave(
 /**
  * Demanda de organização que excluiu a conta nunca volta ao cardápio: quando
  * nenhuma turma a ocupa mais, vira rascunho. Chame depois de qualquer mudança
- * que possa liberar o lugar, com a organização travada.
+ * que possa liberar o lugar, com a organização travada. Sem turma nenhuma, as
+ * perguntas e respostas da triagem também saem.
  */
 export async function hideDemandsOfDeletedPartners(
   tx: Prisma.TransactionClient,
   where: Prisma.DemandWhereInput,
 ): Promise<void> {
-  await tx.demand.updateMany({
+  const leaving = {
+    AND: [
+      where,
+      {
+        stage: { not: EtapaSubmissao.RASCUNHO },
+        partner: { accountDeletedAt: { not: null } },
+        projects: { none: COUNTING_PROJECT },
+      },
+    ],
+  } satisfies Prisma.DemandWhereInput;
+  // Antes da mudança de estágio, que o filtro usa. Turma que já encerrou o
+  // projeto leu as perguntas: ficam.
+  await tx.triageAnswer.deleteMany({
     where: {
-      AND: [
-        where,
-        {
-          stage: { not: EtapaSubmissao.RASCUNHO },
-          partner: { accountDeletedAt: { not: null } },
-          projects: { none: COUNTING_PROJECT },
-        },
-      ],
+      demand: { AND: [leaving, { projects: { none: LINKED_PROJECT } }] },
     },
+  });
+  await tx.demand.updateMany({
+    where: leaving,
     data: { stage: EtapaSubmissao.RASCUNHO },
   });
 }
