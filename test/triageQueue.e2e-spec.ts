@@ -156,6 +156,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       readFileSync('prisma/data/courseCatalog.json', 'utf-8'),
     ) as CatalogEntry[];
     await importCourseCatalog(db, catalog);
+    teacherToken = await createTeacher();
   }, 60_000);
 
   beforeEach(async () => {
@@ -200,10 +201,27 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     });
     userIds.push(user.id);
     partnerIds.push(user.partner!.id);
-    const sign = (role: Role) =>
-      app.get(JwtService).sign({ sub: String(user.id), email, role });
-    teacherToken = sign(Role.PROFESSOR);
-    return { token: sign(Role.ORGANIZATION), partnerId: user.partner!.id };
+    return {
+      token: sign(user.id, email, Role.ORGANIZATION),
+      partnerId: user.partner!.id,
+    };
+  }
+
+  const sign = (userId: number, email: string, role: Role) =>
+    app.get(JwtService).sign({ sub: String(userId), email, role });
+
+  async function createTeacher(): Promise<string> {
+    const email = `${randomUUID()}@ufpe.br`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.DOCENTE,
+        professor: { create: { name: 'Aurora' } },
+      },
+    });
+    userIds.push(user.id);
+    return sign(user.id, email, Role.PROFESSOR);
   }
 
   const call = async (

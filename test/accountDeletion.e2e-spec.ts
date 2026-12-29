@@ -1257,7 +1257,11 @@ describe('Exclusão de conta (Postgres real)', () => {
         ['SELECT 1 FROM partners WHERE id = $1 FOR UPDATE', [org.id]],
         [
           () => deleteOrganization(org),
-          () => send('post', '/org-portal/demands/submit', org, { draft }),
+          () =>
+            send('post', '/org-portal/demands/submit', org, {
+              draft,
+              consent: true,
+            }),
         ],
       );
 
