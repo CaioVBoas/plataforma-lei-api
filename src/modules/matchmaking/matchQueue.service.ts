@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { EtapaSubmissao, MatchJob, Prisma } from '@prisma/client';
+import { hasTeacherLeft } from '../../common/utils/activeAccount';
 import { hideNames, ORGANIZATION_MARK } from '../../common/utils/hideNames';
 import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
+import { eraseRunTexts } from '../ai/runErasure';
 import { Notices } from '../notices/notices.service';
 import {
+  lockInvitations,
   lockMatchRequests,
   lockOrganization,
 } from '../projects/projects.locks';
@@ -16,6 +19,7 @@ import { MatchService } from './match.service';
 import { MATCH_PROMPT_VERSION } from './match.prompt';
 import { CourseMatch, MatchCourse, MatchDemand } from './match.types';
 import {
+  ACTIVE_TEACHER,
   CURRENT_COURSE,
   currentCoursesOf,
   matchableDemand,
@@ -155,6 +159,62 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 
   /**
+   * Na exclusão da conta do docente, depois de ele sair das turmas dos outros.
+   * O match é da turma: a que continua com um colega mantém o dele.
+   */
+  async eraseTeacher(
+    tx: Prisma.TransactionClient,
+    professorId: number,
+    abandonedCourse: Prisma.CourseWhereInput,
+  ): Promise<void> {
+    await lockMatchRequests(tx);
+    await lockInvitations(tx);
+    await tx.matchJob.deleteMany({ where: { professorId } });
+    await tx.demandMatch.deleteMany({ where: { course: abandonedCourse } });
+    await eraseRunTexts(tx, { professorId }, ['MATCH']);
+    // A pergunta dele vai junto com a resposta para a versão técnica
+    await eraseRunTexts(
+      tx,
+      { demand: { questions: { some: { teacherId: professorId } } } },
+      ['TRADUCAO'],
+    );
+  }
+
+  /**
+   * Na exclusão da conta da organização, depois de encerradas as propostas. A
+   * versão técnica segue a regra das perguntas da triagem: com turma aceita, o
+   * docente já leu e ela fica.
+   */
+  async erasePartner(
+    tx: Prisma.TransactionClient,
+    partnerId: number,
+  ): Promise<void> {
+    await lockMatchRequests(tx);
+    await lockInvitations(tx);
+    const demand = { partnerId };
+    const automatic = { demand, automatic: true };
+    const invited = await tx.demandInvitation.findMany({
+      where: automatic,
+      distinct: ['professorId'],
+      select: { professorId: true },
+    });
+    await tx.technicalTextJob.deleteMany({ where: { question: { demand } } });
+    await tx.matchJob.deleteMany({ where: { demand } });
+    await tx.demandMatch.deleteMany({ where: { demand } });
+    // A frase da indicação é a do match, escrita sobre a demanda
+    await tx.demandInvitation.deleteMany({ where: automatic });
+    await tx.demand.updateMany({
+      where: demand,
+      data: { anonymousDescription: null },
+    });
+    await eraseRunTexts(tx, { demand }, ['MATCH', 'TRADUCAO']);
+    await this.refill(
+      tx,
+      invited.map(({ professorId }) => professorId),
+    );
+  }
+
+  /**
    * Põe na fila o cardápio inteiro para quem tem turma no semestre. Serve para o
    * que já existia antes de ligar a IA ou antes de um prompt novo. Devolve
    * quantas chamadas entraram, ou `null` sem IA configurada.
@@ -224,8 +284,21 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     );
   }
 
-  protected settle(): Promise<void> {
-    return Promise.resolve();
+  /**
+   * A conta de um dos lados pode ser excluída durante a chamada, depois de
+   * apagados os textos: o que a chamada gravou sai aqui.
+   */
+  protected async settle(job: MatchJob): Promise<void> {
+    const { demandId, professorId } = job;
+    await this.prisma.$transaction(async (tx) => {
+      const teacherLeft = await hasTeacherLeft(tx, professorId);
+      await lockOrganization(tx, demandId);
+      const partnerLeft = await tx.demand.count({
+        where: { id: demandId, partner: { accountDeletedAt: { not: null } } },
+      });
+      if (teacherLeft) await eraseRunTexts(tx, { professorId }, ['MATCH']);
+      if (partnerLeft) await eraseRunTexts(tx, { demandId }, ['MATCH']);
+    });
   }
 
   protected async handle(job: MatchJob): Promise<JobFailure | undefined> {
@@ -246,6 +319,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     const { matches, failure } = await this.matchService.match(
       toMatchDemand(demand),
       courses,
+      { professorId: job.professorId },
     );
     if (failure) return failure;
     await this.write(job, courses, matches);
@@ -308,6 +382,7 @@ async function teachersThisSemester(
 ): Promise<number[]> {
   const professors = await tx.professor.findMany({
     where: {
+      ...ACTIVE_TEACHER,
       OR: [
         { courses: { some: CURRENT_COURSE } },
         { coTaughtCourses: { some: { course: CURRENT_COURSE } } },
@@ -326,6 +401,7 @@ async function teachersOf(
 ): Promise<number[]> {
   const professors = await tx.professor.findMany({
     where: {
+      ...ACTIVE_TEACHER,
       OR: [
         { courses: { some: { id: courseId } } },
         { coTaughtCourses: { some: { courseId } } },

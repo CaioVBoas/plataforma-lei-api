@@ -25,6 +25,7 @@ export class MatchService {
   async match(
     demand: MatchDemand,
     courses: MatchCourse[],
+    caller: { professorId?: number } = {},
   ): Promise<MatchResult> {
     const catalog = await this.courseCatalog.list();
     const maskedDemand = maskDemand(demand);
@@ -48,6 +49,7 @@ export class MatchService {
     const result = await this.ai.run({
       kind: 'MATCH',
       demandId: demand.id,
+      ...caller,
       prompt: { version: MATCH_PROMPT_VERSION, system: MATCH_PROMPT },
       input: toInput(maskedDemand, candidates),
       schema: matchSchema.superRefine((output, issues) => {

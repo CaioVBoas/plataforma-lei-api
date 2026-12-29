@@ -1,4 +1,5 @@
 import { EtapaSubmissao, Prisma } from '@prisma/client';
+import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { taughtBy } from '../projects/projects.rules';
 import { findDemandIdsWithSeat } from '../projects/projects.workflow';
 
@@ -12,6 +13,11 @@ export function currentCoursesOf(professorId: number) {
     ...CURRENT_COURSE,
   } satisfies Prisma.CourseWhereInput;
 }
+
+/** Quem excluiu a conta segue dono das turmas antigas, mas não recebe match. */
+export const ACTIVE_TEACHER = {
+  NOT: { user: { email: { endsWith: DELETED_EMAIL_DOMAIN } } },
+} satisfies Prisma.ProfessorWhereInput;
 
 /**
  * Demandas do cardápio que vale a pena comparar. Sem competência, a demanda não

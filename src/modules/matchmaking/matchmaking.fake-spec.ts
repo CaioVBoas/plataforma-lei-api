@@ -8,5 +8,7 @@ export const fakeMatchQueue = () => ({
   teacherJoined: jest.fn(),
   teachersLeft: jest.fn(),
   refillCourse: jest.fn(),
+  eraseTeacher: jest.fn(),
+  erasePartner: jest.fn(),
   wake: jest.fn(),
 });

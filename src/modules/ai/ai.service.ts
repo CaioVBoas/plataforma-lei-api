@@ -26,6 +26,8 @@ const LONE_SURROGATE = /\p{Surrogate}/gu;
 export interface AiRunRequest<S extends z.ZodObject> {
   kind: TipoExecucaoIa;
   demandId: number | null;
+  /** Docente sobre cujas turmas é a chamada, para apagar o texto se ele sair. */
+  professorId?: number;
   prompt: { version: string; system: string };
   /**
    * Gravado inteiro no banco e enviado ao provedor. Nunca inclua nome, e-mail
@@ -290,6 +292,7 @@ export class AiService {
       const run = await this.prisma.aiRun.create({
         data: {
           demandId: request.demandId,
+          professorId: request.professorId,
           kind: request.kind,
           status: outcome.ok ? 'OK' : outcome.status,
           provider: call.provider.name,

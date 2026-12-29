@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, TechnicalTextJob } from '@prisma/client';
+import { hasTeacherLeft } from '../../common/utils/activeAccount';
 import { FoundPerson } from '../../common/utils/maskText';
 import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
+import { eraseRunTexts } from '../ai/runErasure';
 import { lockOrganization } from '../projects/projects.locks';
 import { TechnicalTextService } from './technicalText.service';
 
@@ -74,8 +76,27 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
     );
   }
 
-  protected settle(): Promise<void> {
-    return Promise.resolve();
+  /**
+   * A conta de um dos lados pode ser excluída durante a chamada, depois de
+   * apagados os textos: o que a chamada gravou sai aqui.
+   */
+  protected async settle(job: TechnicalTextJob): Promise<void> {
+    const question = await this.prisma.demandQuestion.findUnique({
+      where: { id: job.questionId },
+      select: { demandId: true, teacherId: true },
+    });
+    if (!question) return;
+    const { demandId, teacherId } = question;
+    await this.prisma.$transaction(async (tx) => {
+      const teacherLeft = await hasTeacherLeft(tx, teacherId);
+      await lockOrganization(tx, demandId);
+      const partnerLeft = await tx.demand.count({
+        where: { id: demandId, partner: { accountDeletedAt: { not: null } } },
+      });
+      if (teacherLeft || partnerLeft) {
+        await eraseRunTexts(tx, { demandId }, ['TRADUCAO']);
+      }
+    });
   }
 
   protected async handle(job: TechnicalTextJob): Promise<Failure | undefined> {

@@ -675,6 +675,9 @@ model Workload {
 model AiRun {
   id            Int              @id @default(autoincrement())
   demandId      Int?
+  /// De quem são as turmas enviadas. Sem relação: o registro e o custo ficam
+  /// quando o cadastro do docente some.
+  professorId   Int?
   kind          TipoExecucaoIa
   status        StatusExecucaoIa
   provider      String

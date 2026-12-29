@@ -5,10 +5,10 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
+import { eraseRunTexts } from '../ai/runErasure';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { Notices } from '../notices/notices.service';
 import { lockOrganization } from '../projects/projects.locks';
-import { eraseTriageRunTexts } from './triageErasure';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
@@ -97,7 +97,7 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
       const departed = await tx.demand.count({
         where: { id: demandId, partner: { accountDeletedAt: { not: null } } },
       });
-      if (departed) await eraseTriageRunTexts(tx, { demandId });
+      if (departed) await eraseRunTexts(tx, { demandId }, ['TRIAGEM']);
     });
   }
 

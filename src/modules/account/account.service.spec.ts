@@ -1,5 +1,9 @@
-import { fakeSeats } from '../matchmaking/matchmaking.fake-spec';
+import {
+  fakeSeats,
+  fakeMatchQueue,
+} from '../matchmaking/matchmaking.fake-spec';
 import { SeatTracker } from '../matchmaking/seatTracker.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
 import {
@@ -81,6 +85,7 @@ describe('AccountService', () => {
         AccountService,
         { provide: Notices, useValue: notices },
         { provide: SeatTracker, useValue: fakeSeats() },
+        { provide: MatchQueue, useValue: fakeMatchQueue() },
         { provide: PrismaService, useValue: prisma },
         { provide: AuthService, useValue: authService },
       ],

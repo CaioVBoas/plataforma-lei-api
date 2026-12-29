@@ -12,6 +12,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
@@ -68,6 +69,7 @@ export class OrgProfileService {
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
     private readonly seats: SeatTracker,
+    private readonly matchQueue: MatchQueue,
     private readonly authService: AuthService,
   ) {}
 
@@ -252,6 +254,7 @@ export class OrgProfileService {
       });
       await hideDemandsOfDeletedPartners(tx, { partnerId: partner.id });
       await eraseTriageOfPartner(tx, partner.id);
+      await this.matchQueue.erasePartner(tx, partner.id);
       await announce(`account-${partner.id}`);
       await tx.user.delete({ where: { id } });
     });

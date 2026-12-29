@@ -133,7 +133,7 @@ export async function endProjectsOnLeave(
  * Demanda de organização que excluiu a conta nunca volta ao cardápio: quando
  * nenhuma turma a ocupa mais, vira rascunho. Chame depois de qualquer mudança
  * que possa liberar o lugar, com a organização travada. Sem turma nenhuma, as
- * perguntas e respostas da triagem também saem.
+ * perguntas e respostas da triagem e as versões técnicas também saem.
  */
 export async function hideDemandsOfDeletedPartners(
   tx: Prisma.TransactionClient,
@@ -155,6 +155,12 @@ export async function hideDemandsOfDeletedPartners(
     where: {
       demand: { AND: [leaving, { projects: { none: LINKED_PROJECT } }] },
     },
+  });
+  await tx.demandQuestion.updateMany({
+    where: {
+      demand: { AND: [leaving, { projects: { none: LINKED_PROJECT } }] },
+    },
+    data: { technicalText: null },
   });
   await tx.demand.updateMany({
     where: leaving,

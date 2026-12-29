@@ -15,6 +15,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
@@ -54,6 +55,7 @@ export class AccountService {
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
     private readonly seats: SeatTracker,
+    private readonly matchQueue: MatchQueue,
     private readonly authService: AuthService,
   ) {}
 
@@ -204,6 +206,7 @@ export class AccountService {
       ],
     } satisfies Prisma.CourseWhereInput;
 
+    await this.matchQueue.eraseTeacher(tx, professorId, abandonedCourse);
     // Encerrar a proposta em negociação libera o lugar dela.
     const announce = await this.seats.track(tx, {
       demands: { some: { projects: { some: { course: abandonedCourse } } } },

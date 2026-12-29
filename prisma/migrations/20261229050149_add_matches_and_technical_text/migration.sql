@@ -2,6 +2,9 @@
 CREATE TYPE "ForcaMatch" AS ENUM ('FORTE', 'BOA', 'FRACA');
 
 -- AlterTable
+ALTER TABLE "ai_runs" ADD COLUMN     "professorId" INTEGER;
+
+-- AlterTable
 ALTER TABLE "demand_invitations" ADD COLUMN     "automatic" BOOLEAN NOT NULL DEFAULT false;
 
 -- AlterTable

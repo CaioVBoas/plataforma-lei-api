@@ -22,3 +22,18 @@ export function withActiveAccount<T>(
     return write(tx);
   });
 }
+
+/**
+ * Depois de uma chamada demorada: o docente excluiu a conta? Trava a linha da
+ * conta, para esperar uma exclusão que ainda não confirmou.
+ */
+export async function hasTeacherLeft(
+  tx: Prisma.TransactionClient,
+  professorId: number,
+): Promise<boolean> {
+  const [user] = await tx.$queryRaw<{ email: string }[]>`
+    SELECT u."email" FROM "users" u
+    JOIN "professors" p ON p."userId" = u."id"
+    WHERE p."id" = ${professorId} FOR SHARE OF u`;
+  return !user || isDeletedEmail(user.email);
+}

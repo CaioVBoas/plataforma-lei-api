@@ -3,6 +3,7 @@ import type { Notices } from '../notices/notices.service';
 import { lockInvitations } from '../projects/projects.locks';
 import { taughtBy } from '../projects/projects.rules';
 import {
+  ACTIVE_TEACHER,
   currentCoursesOf,
   matchableDemand,
   MOST_RECENT_FIRST,
@@ -66,8 +67,15 @@ export async function inviteStrongMatches(
 ): Promise<void> {
   if (!professorIds.length) return;
   await lockInvitations(tx);
+  // Lidos depois da trava: quem saiu enquanto ela era esperada fica de fora
+  const teachers = await tx.professor.findMany({
+    where: { id: { in: professorIds }, ...ACTIVE_TEACHER },
+    orderBy: { id: 'asc' },
+    select: { id: true },
+  });
+  if (!teachers.length) return;
   const matchable = await matchableDemand(tx);
-  for (const id of [...professorIds].sort((a, b) => a - b)) {
+  for (const { id } of teachers) {
     await inviteTeacher(tx, id, matchable, notices);
   }
 }
