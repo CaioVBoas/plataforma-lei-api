@@ -39,7 +39,10 @@ function demandFixture() {
 function build() {
   const prisma = {
     $queryRaw: jest.fn(),
-    demand: { findUnique: jest.fn() },
+    $transaction: jest.fn((write: (tx: unknown) => unknown): unknown =>
+      write(prisma),
+    ),
+    demand: { findUnique: jest.fn(), count: jest.fn() },
     triageJob: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn(),

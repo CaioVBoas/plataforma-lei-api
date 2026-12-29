@@ -9,6 +9,7 @@ import { EtapaSubmissao, Prisma, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { lockOrganization } from '../projects/projects.locks';
 import { AiService } from '../ai/ai.service';
+import { eraseTriageRunTexts } from './triageErasure';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
@@ -131,7 +132,23 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
       await this.postpone(job, null, clock());
     } finally {
       clearInterval(renewal);
+      await this.eraseIfPartnerLeft(job.demandId);
     }
+  }
+
+  /**
+   * A conta pode ser excluída durante a análise, depois de apagados os textos:
+   * o que a chamada em andamento gravou sai aqui.
+   */
+  private async eraseIfPartnerLeft(demandId: number): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      // Espera uma exclusão que ainda não confirmou
+      await lockOrganization(tx, demandId);
+      const departed = await tx.demand.count({
+        where: { id: demandId, partner: { accountDeletedAt: { not: null } } },
+      });
+      if (departed) await eraseTriageRunTexts(tx, { demandId });
+    });
   }
 
   private async renew(job: TriageJob, now: Date): Promise<void> {

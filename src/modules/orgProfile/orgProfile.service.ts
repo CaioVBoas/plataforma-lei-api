@@ -22,6 +22,7 @@ import {
   endProjectsOnLeave,
   hideDemandsOfDeletedPartners,
 } from '../projects/projects.workflow';
+import { eraseTriageOfPartner } from '../triage/triageErasure';
 import { OrgAccountDto } from './dto/orgAccount.dto';
 import { OrgProfileDto } from './dto/orgProfile.dto';
 import { SetClassLimitDto } from './dto/setClassLimit.dto';
@@ -232,6 +233,7 @@ export class OrgProfileService {
         },
       });
       await hideDemandsOfDeletedPartners(tx, { partnerId: partner.id });
+      await eraseTriageOfPartner(tx, partner.id);
       await tx.user.delete({ where: { id } });
     });
 
