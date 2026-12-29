@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, EstagioProjeto } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
@@ -164,11 +164,19 @@ export class AccountService {
         },
       });
       for (const project of unregistered) {
+        // Para a organização, a turma que estava negociando desistiu.
+        if (project.stage === EstagioProjeto.EM_NEGOCIACAO) {
+          await this.notices.project(tx, project.id, 'withdrawn_by_teacher');
+        }
         await tx.project.delete({ where: { id: project.id } });
       }
       await announce(`account-${professor.id}`);
 
       if (hasRegistered) {
+        // A conta fica, sem dono: os avisos dela não têm mais para onde ir.
+        await tx.emailNotice.deleteMany({
+          where: { userId: professor.userId },
+        });
         await tx.user.update({
           where: { id: professor.userId },
           data: {
