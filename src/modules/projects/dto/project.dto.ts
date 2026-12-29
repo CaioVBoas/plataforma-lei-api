@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { NivelCurso } from '@prisma/client';
-import type { EndedBy } from '../projects.stages';
+import type { ProjectSide } from '../projects.stages';
 import { ProjectStage } from '../projects.stages';
 import { Adoption, MilestoneStep } from '../projects.steps';
 
@@ -66,6 +66,8 @@ export class ProjectDto {
   @ApiPropertyOptional() message?: string;
   @ApiProperty({ type: String, nullable: true })
   agreedDeliverable: string | null;
+  @ApiProperty({ type: String, nullable: true }) scope: string | null;
+  @ApiProperty() panelVersion: number;
   @ApiProperty() teams: number;
   @ApiProperty({ type: String, nullable: true }) sigaaCode: string | null;
   @ApiProperty({ type: String, nullable: true }) outcomeSummary: string | null;
@@ -74,7 +76,8 @@ export class ProjectDto {
   @ApiProperty({ type: Date, nullable: true }) startDate: Date | null;
   @ApiProperty({ type: Date, nullable: true }) endDate: Date | null;
   @ApiPropertyOptional({ format: 'date-time' }) endedAt?: string;
-  @ApiPropertyOptional({ enum: ['teacher', 'organization'] }) endedBy?: EndedBy;
+  @ApiPropertyOptional({ enum: ['teacher', 'organization'] })
+  endedBy?: ProjectSide;
   @ApiPropertyOptional() endReason?: string;
   @ApiPropertyOptional({
     enum: [true],
