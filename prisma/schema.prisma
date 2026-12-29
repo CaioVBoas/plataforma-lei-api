@@ -42,6 +42,12 @@ enum EtapaSubmissao {
   PUBLICADA
 }
 
+/// Por que a triagem devolveu a demanda para a organização.
+enum TipoRevisao {
+  PERGUNTA
+  BARRADA
+}
+
 enum AdocaoResultado {
   EM_USO
   PARCIAL
@@ -169,6 +175,8 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -192,7 +200,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -282,24 +289,29 @@ model Demand {
   offers           String[]
 
   // Triagem e ciclo de vida
-  stage       EtapaSubmissao @default(PUBLICADA)
-  submittedAt DateTime?
-  reviewNote  String?        @db.Text
-  reviewedBy  String?
-  reviewedAt  DateTime?
-  publishedAt DateTime?
+  stage                 EtapaSubmissao    @default(PUBLICADA)
+  submittedAt           DateTime?
+  reviewNote            String?           @db.Text
+  reviewKind            TipoRevisao?
+  /// Quando e a que texto a organização consentiu no último envio.
+  consentAt             DateTime?
+  consentVersion        String?
+  reviewedBy            String?
+  reviewedAt            DateTime?
+  publishedAt           DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  partner     Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  skills      DemandSkill[]
-  references  Reference[]
-  questions   DemandQuestion[]
-  watchers    DemandWatcher[]
-  invitations DemandInvitation[]
-  project     Project?
-  aiRuns      AiRun[]
+  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  skills              DemandSkill[]
+  references          Reference[]
+  questions           DemandQuestion[]
+  watchers            DemandWatcher[]
+  invitations         DemandInvitation[]
+  projects            Project[]
+  triageAnswers       TriageAnswer[]
+  aiRuns AiRun[]
 
   @@map("demands")
 }
@@ -348,6 +360,20 @@ model DemandQuestion {
   @@map("demand_questions")
 }
 
+/// Perguntas da triagem já respondidas pela organização, na ordem.
+model TriageAnswer {
+  id         Int      @id @default(autoincrement())
+  demandId   Int
+  question   String   @db.Text
+  answer     String   @db.Text
+  answeredAt DateTime @default(now())
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@index([demandId])
+  @@map("triage_answers")
+}
+
 model Reference {
   id          Int      @id @default(autoincrement())
   demandId    Int
@@ -368,7 +394,7 @@ model Reference {
 
 model Project {
   id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
+  demandId          Int
   courseId          Int
   title             String
   agreedDeliverable String?          @db.Text
@@ -387,6 +413,7 @@ model Project {
   proposalSections ProposalSection[]
   workloads        Workload[]
 
+  @@index([demandId])
   @@map("projects")
 }
 

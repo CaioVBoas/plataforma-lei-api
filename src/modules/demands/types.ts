@@ -53,6 +53,11 @@ export interface DemandInvitationDto {
   sentAt: string;
 }
 
+export interface ClarificationDto {
+  question: string;
+  answer: string;
+}
+
 export type DemandStatusDto = 'open' | 'in-project';
 
 export interface ReferenceDto {
@@ -73,6 +78,7 @@ export interface DemandDto {
   constraints: DemandConstraintDto[];
   scopeFit: ScopeFitDto;
   scopeNote: string;
+  expectedOutcome: string;
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
@@ -80,6 +86,7 @@ export interface DemandDto {
   watching: boolean;
   references: ReferenceDto[];
   questions: DemandQuestionDto[];
+  clarifications: ClarificationDto[];
   invitation?: DemandInvitationDto;
 }
 

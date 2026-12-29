@@ -2,18 +2,20 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { EtapaSubmissao, Prisma } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
-import { CLOSED_PROJECT } from '../projects/projects.rules';
+import {
+  byMostRecent,
+  isDemandAvailable,
+  isProjectOpen,
+} from '../projects/projects.rules';
 import {
   OrganizationDetailDto,
   OrganizationDto,
   OrganizationSummaryDto,
 } from './dto/organization.dto';
 
-/** Demanda no cardápio que ainda não virou projeto. */
-const OPEN_DEMAND = {
-  stage: EtapaSubmissao.PUBLICADA,
-  project: null,
-} satisfies Prisma.DemandWhereInput;
+const PROGRESS_SELECT = {
+  select: { step: true, doneAt: true },
+} satisfies Prisma.Project$milestonesArgs;
 
 /**
  * Seleção do perfil público. `focalName`, `focalRole`, `phone`, `channel` e o
@@ -33,10 +35,13 @@ const PUBLIC_SELECT = {
   meetingCadence: true,
   onSiteVisit: true,
   demands: {
-    where: { project: CLOSED_PROJECT },
     select: {
-      project: {
+      stage: true,
+      projects: {
         select: {
+          id: true,
+          createdAt: true,
+          milestones: PROGRESS_SELECT,
           title: true,
           outcomeSummary: true,
           course: {
@@ -60,15 +65,16 @@ export class OrganizationsService {
 
   async list(): Promise<OrganizationSummaryDto[]> {
     const partners = await this.prisma.partner.findMany({
-      select: {
-        ...PUBLIC_SELECT,
-        _count: { select: { demands: { where: OPEN_DEMAND } } },
-      },
+      select: PUBLIC_SELECT,
       orderBy: { name: 'asc' },
     });
     return partners.map((partner) => ({
       ...this.toDto(partner),
-      openDemands: partner._count.demands,
+      openDemands: partner.demands.filter(
+        (demand) =>
+          demand.stage === EtapaSubmissao.PUBLICADA &&
+          isDemandAvailable(demand.projects),
+      ).length,
     }));
   }
 
@@ -83,10 +89,14 @@ export class OrganizationsService {
       throw new NotFoundException('Organização não encontrada.');
     }
 
-    const [openDemands, projects] = await Promise.all([
+    const [published, projects] = await Promise.all([
       this.prisma.demand.findMany({
-        where: { partnerId: id, ...OPEN_DEMAND },
-        select: { id: true, title: true },
+        where: { partnerId: id, stage: EtapaSubmissao.PUBLICADA },
+        select: {
+          id: true,
+          title: true,
+          projects: { select: { milestones: PROGRESS_SELECT } },
+        },
         orderBy: { id: 'asc' },
       }),
       // Principal ou co-docente da disciplina do projeto.
@@ -108,10 +118,9 @@ export class OrganizationsService {
 
     const detail: OrganizationDetailDto = {
       organization: this.toDto(partner),
-      openDemands: openDemands.map((demand) => ({
-        id: String(demand.id),
-        title: demand.title,
-      })),
+      openDemands: published
+        .filter((demand) => isDemandAvailable(demand.projects))
+        .map((demand) => ({ id: String(demand.id), title: demand.title })),
       myProjects: projects.map((project) => ({
         id: String(project.id),
         title: project.title,
@@ -170,19 +179,17 @@ export class OrganizationsService {
       site: partner.site ?? '',
       meetingCadence: partner.meetingCadence ?? '',
       onSiteVisit: partner.onSiteVisit ?? '',
-      history: partner.demands.flatMap(({ project }) =>
-        project
-          ? [
-              {
-                title: project.title,
-                semester: project.course.semester,
-                disciplineName: project.course.name,
-                teacherName: project.course.professor.name,
-                result: project.outcomeSummary ?? '',
-              },
-            ]
-          : [],
-      ),
+      history: partner.demands
+        .flatMap((demand) => demand.projects)
+        .filter((project) => !isProjectOpen(project))
+        .sort(byMostRecent)
+        .map((project) => ({
+          title: project.title,
+          semester: project.course.semester,
+          disciplineName: project.course.name,
+          teacherName: project.course.professor.name,
+          result: project.outcomeSummary ?? '',
+        })),
     };
   }
 }

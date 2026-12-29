@@ -11,8 +11,10 @@ import {
   NivelCurso,
   ViabilidadeEscopo,
   TipoParceiro,
+  TipoRevisao,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CONSENT_VERSION } from './consent';
 import { OrgDemandsService } from './orgDemands.service';
 
 describe('OrgDemandsService', () => {
@@ -35,6 +37,7 @@ describe('OrgDemandsService', () => {
       findMany: jest.fn(),
       findFirst: jest.fn(),
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
@@ -54,10 +57,18 @@ describe('OrgDemandsService', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    triageAnswer: {
+      create: jest.fn(),
+    },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
 
   beforeEach(async () => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    prismaMock.$transaction.mockImplementation(
+      (run: (tx: typeof prismaMock) => unknown) => run(prismaMock),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -108,7 +119,7 @@ describe('OrgDemandsService', () => {
           questions: [],
           skills: [],
           references: [],
-          project: null,
+          projects: [],
         },
         {
           id: 2,
@@ -121,7 +132,7 @@ describe('OrgDemandsService', () => {
           questions: [],
           skills: [],
           references: [],
-          project: null,
+          projects: [],
         },
         {
           id: 3,
@@ -136,7 +147,7 @@ describe('OrgDemandsService', () => {
           questions: [],
           skills: [],
           references: [],
-          project: null,
+          projects: [],
         },
         {
           id: 4,
@@ -149,7 +160,7 @@ describe('OrgDemandsService', () => {
           questions: [{ id: 101, answerText: null }],
           skills: [],
           references: [],
-          project: null,
+          projects: [],
         },
         {
           id: 5,
@@ -162,15 +173,19 @@ describe('OrgDemandsService', () => {
           questions: [],
           skills: [],
           references: [],
-          project: {
-            id: 201,
-            milestones: [
-              {
-                step: EtapaProjeto.ENCERRAMENTO,
-                doneAt: new Date('2026-12-01'),
-              },
-            ],
-          },
+          projects: [
+            {
+              id: 201,
+              demandId: 5,
+              milestones: [
+                {
+                  step: EtapaProjeto.ENCERRAMENTO,
+                  dueAt: new Date('2026-12-01'),
+                  doneAt: new Date('2026-12-01'),
+                },
+              ],
+            },
+          ],
         },
       ];
 
@@ -179,10 +194,11 @@ describe('OrgDemandsService', () => {
       const result = await service.listDemands('10');
 
       expect(result).toHaveLength(5);
-      // Demanda 5 (concluída) tem date 2026-09-06, sendo a mais recente
+      // Demanda 5 voltou ao cardápio: o projeto dela encerrou
       expect(result[0].id).toBe('5');
-      expect(result[0].stage).toBe('done');
-      expect(result[0].projectId).toBe('201');
+      expect(result[0].stage).toBe('open');
+      expect(result[0].projectIds).toEqual(['201']);
+      expect(result[0].projects.map((p) => p.id)).toEqual(['201']);
 
       // Demanda 4 tem pergunta não respondida
       const d4 = result.find((d) => d.id === '4');
@@ -204,6 +220,44 @@ describe('OrgDemandsService', () => {
     });
   });
 
+  it('pede as etapas dos projetos na ordem em que foram criadas', async () => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    prismaMock.demand.findMany.mockResolvedValue([]);
+
+    await service.listDemands('10');
+
+    expect(prismaMock.demand.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          projects: expect.objectContaining({
+            include: expect.objectContaining({
+              milestones: { orderBy: { id: 'asc' } },
+            }) as Record<string, unknown>,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }) as Record<string, unknown>,
+        }) as Record<string, unknown>,
+      }),
+    );
+  });
+
+  it('pede os projetos do detalhe do mais recente ao mais antigo', async () => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    prismaMock.demand.findFirst.mockResolvedValue(null);
+
+    await expect(service.getDemand('10', '1')).rejects.toThrow(
+      NotFoundException,
+    );
+
+    type FindArgs = { include: { projects: { orderBy: unknown } } };
+    const [[{ include }]] = prismaMock.demand.findFirst.mock.calls as [
+      [FindArgs],
+    ];
+    expect(include.projects.orderBy).toEqual([
+      { createdAt: 'desc' },
+      { id: 'desc' },
+    ]);
+  });
+
   describe('listQuestionDemands', () => {
     it('deve listar demandas com perguntas ordenando as não respondidas primeiro', async () => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
@@ -212,6 +266,7 @@ describe('OrgDemandsService', () => {
         id: 1,
         partnerId: 1,
         partner: mockPartner,
+        projects: [],
         title: 'Demanda Respondida',
         problem: 'Problema',
         description: 'Desc',
@@ -240,6 +295,7 @@ describe('OrgDemandsService', () => {
         id: 2,
         partnerId: 1,
         partner: mockPartner,
+        projects: [],
         title: 'Demanda Esperando',
         problem: 'Problema',
         description: 'Desc',
@@ -323,32 +379,35 @@ describe('OrgDemandsService', () => {
         skills: [],
         references: [],
         questions: [],
-        project: {
-          id: 5,
-          demandId: 20,
-          title: 'Projeto A',
-          teams: 2,
-          course: {
-            name: 'Engenharia de Software',
-            semester: '2026.2',
-            professor: { name: 'Prof. Carlos' },
-          },
-          milestones: [
-            {
-              step: EtapaProjeto.KICKOFF,
-              dueAt: new Date('2026-09-10'),
-              doneAt: new Date('2026-09-09'),
+        projects: [
+          {
+            id: 5,
+            demandId: 20,
+            title: 'Projeto A',
+            teams: 2,
+            course: {
+              name: 'Engenharia de Software',
+              semester: '2026.2',
+              professor: { name: 'Prof. Carlos' },
             },
-          ],
-        },
+            milestones: [
+              {
+                step: EtapaProjeto.KICKOFF,
+                dueAt: new Date('2026-09-10'),
+                doneAt: new Date('2026-09-09'),
+              },
+            ],
+          },
+        ],
       });
 
       const result = await service.getDemand('10', '20');
       expect(result.kind).toBe('published');
       expect(result.stage).toBe('in-project');
       if (result.kind === 'published') {
-        expect(result.project?.title).toBe('Projeto A');
-        expect(result.project?.teacherName).toBe('Prof. Carlos');
+        expect(result.projects).toHaveLength(1);
+        expect(result.projects[0].title).toBe('Projeto A');
+        expect(result.projects[0].teacherName).toBe('Prof. Carlos');
       }
     });
 
@@ -362,210 +421,373 @@ describe('OrgDemandsService', () => {
     });
   });
 
+  const answers = {
+    description: 'Os pacientes esperam meses. Ninguém avisa.',
+    affectedPublic: 'Pacientes do interior',
+    expectedOutcome: 'Um aviso na véspera',
+    offers: ['Conversa com a equipe'],
+  };
+
+  const stored = (overrides: Record<string, unknown> = {}) => ({
+    id: 100,
+    partnerId: 1,
+    title: '',
+    problem: '',
+    description: answers.description,
+    affectedAudience: answers.affectedPublic,
+    expectedOutcome: answers.expectedOutcome,
+    offers: answers.offers,
+    constraints: [],
+    meetingCadence: null,
+    stage: EtapaSubmissao.RASCUNHO,
+    reviewNote: null,
+    reviewKind: null,
+    updatedAt: new Date('2026-09-01'),
+    skills: [],
+    references: [],
+    ...overrides,
+  });
+
+  type Write = { data: Record<string, unknown> };
+  const writes = () =>
+    (prismaMock.demand.update.mock.calls as [Write][]).map(
+      ([call]) => call.data,
+    );
+
+  const givenDemand = (overrides: Record<string, unknown> = {}) => {
+    const demand = stored(overrides);
+    prismaMock.demand.findFirst.mockResolvedValue(demand);
+    prismaMock.demand.findUniqueOrThrow.mockResolvedValue(demand);
+    prismaMock.demand.update.mockResolvedValue(demand);
+    return demand;
+  };
+
   describe('saveDraft', () => {
-    it('deve criar novo rascunho quando id não for informado', async () => {
+    beforeEach(() => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    });
+
+    it('cria rascunho só com o que acontece hoje, sem título', async () => {
       prismaMock.demand.create.mockResolvedValue({ id: 100 });
-      prismaMock.skill.upsert.mockResolvedValue({ id: 1 });
-      prismaMock.demandSkill.deleteMany.mockResolvedValue({});
-      prismaMock.demandSkill.createMany.mockResolvedValue({});
-      prismaMock.reference.deleteMany.mockResolvedValue({});
-
-      const savedRecord = {
-        id: 100,
-        partnerId: 1,
-        title: 'Novo Rascunho',
-        problem: 'Problema',
-        description: 'Descrição',
-        affectedAudience: 'Público',
-        expectedOutcome: 'Resultado',
-        stage: EtapaSubmissao.RASCUNHO,
-        updatedAt: new Date('2026-09-01'),
-        skills: [{ skill: { name: 'React' } }],
-        references: [],
-      };
-      prismaMock.demand.findUnique.mockResolvedValue(savedRecord);
+      prismaMock.demand.findUniqueOrThrow.mockResolvedValue(stored());
 
       const result = await service.saveDraft('10', {
-        draft: {
-          title: 'Novo Rascunho',
-          problem: 'Problema',
-          description: 'Descrição',
-          affectedPublic: 'Público',
-          expectedOutcome: 'Resultado',
-          skills: ['React'],
-          offers: ['Apoio técnico'],
-        },
+        draft: { description: '  Falta controle  ' },
       });
 
-      expect(result.id).toBe('100');
-      expect(result.stage).toBe('draft');
-      expect(prismaMock.demand.create).toHaveBeenCalled();
+      expect(result.title).toBe('');
+      const [[{ data }]] = prismaMock.demand.create.mock.calls as [[Write]];
+      expect(data).toMatchObject({
+        title: '',
+        problem: '',
+        description: 'Falta controle',
+        affectedAudience: '',
+        stage: EtapaSubmissao.RASCUNHO,
+      });
     });
 
-    it('deve atualizar rascunho existente quando id for informado', async () => {
+    it('não apaga o que o formulário não mandou', async () => {
+      givenDemand({ title: 'Antiga', meetingCadence: 'Semanal' });
+
+      await service.saveDraft('10', { id: '100', draft: answers });
+
+      const [data] = writes();
+      for (const field of [
+        'title',
+        'problem',
+        'constraints',
+        'meetingCadence',
+      ]) {
+        expect(data[field]).toBeUndefined();
+      }
+      expect(prismaMock.demandSkill.deleteMany).not.toHaveBeenCalled();
+      expect(prismaMock.reference.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('exige o que acontece hoje', async () => {
+      await expect(
+        service.saveDraft('10', { draft: { affectedPublic: 'Alguém' } }),
+      ).rejects.toThrow('Escreva o que acontece hoje antes de guardar.');
+      expect(prismaMock.demand.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['texto', { description: 'a'.repeat(2001) }],
+      ['item oferecido', { ...answers, offers: ['a'.repeat(201)] }],
+      ['lista de ofertas', { ...answers, offers: Array(7).fill('a') }],
+    ])('recusa %s acima do limite', async (_, draft) => {
+      await expect(service.saveDraft('10', { draft })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it.each([EtapaSubmissao.EM_TRIAGEM, EtapaSubmissao.PUBLICADA])(
+      'não muda demanda %s',
+      async (stage) => {
+        givenDemand({ stage });
+
+        await expect(
+          service.saveDraft('10', { id: '100', draft: answers }),
+        ).rejects.toThrow(BadRequestException);
+        expect(prismaMock.demand.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('trata demanda de outra organização como inexistente', async () => {
+      prismaMock.demand.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.saveDraft('10', { id: '100', draft: answers }),
+      ).rejects.toThrow(NotFoundException);
+      expect(prismaMock.demand.findFirst).toHaveBeenCalledWith({
+        where: { id: 100, partnerId: 1 },
+      });
+    });
+  });
+
+  describe('consentimento', () => {
+    beforeEach(() => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
-      prismaMock.demand.findFirst.mockResolvedValue({
-        id: 100,
-        stage: EtapaSubmissao.RASCUNHO,
-      });
-      prismaMock.demand.update.mockResolvedValue({ id: 100 });
-      prismaMock.demandSkill.deleteMany.mockResolvedValue({});
-      prismaMock.reference.deleteMany.mockResolvedValue({});
+    });
 
-      prismaMock.demand.findUnique.mockResolvedValue({
-        id: 100,
-        partnerId: 1,
-        title: 'Rascunho Atualizado',
-        problem: 'Problema',
-        description: 'Descrição',
-        affectedAudience: 'Público',
-        expectedOutcome: 'Resultado',
-        stage: EtapaSubmissao.RASCUNHO,
-        updatedAt: new Date('2026-09-02'),
-        skills: [],
-        references: [],
-      });
+    const consent = {
+      submittedAt: expect.any(Date) as Date,
+      consentAt: expect.any(Date) as Date,
+      consentVersion: CONSENT_VERSION,
+    };
 
-      const result = await service.saveDraft('10', {
+    it('fica gravado no envio', async () => {
+      givenDemand();
+
+      await service.submitForReview('10', {
         id: '100',
-        draft: {
-          title: 'Rascunho Atualizado',
-          problem: 'Problema',
-          description: 'Descrição',
-          affectedPublic: 'Público',
-          expectedOutcome: 'Resultado',
-        },
+        draft: answers,
+        consent: true,
       });
 
-      expect(result.title).toBe('Rascunho Atualizado');
-      expect(prismaMock.demand.update).toHaveBeenCalled();
+      expect(writes()).toContainEqual(consent);
     });
 
-    it('deve rejeitar edição se demanda estiver EM_TRIAGEM', async () => {
-      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
-      prismaMock.demand.findFirst.mockResolvedValue({
-        id: 100,
-        stage: EtapaSubmissao.EM_TRIAGEM,
+    it('fica gravado na resposta à triagem', async () => {
+      givenDemand({
+        stage: EtapaSubmissao.AJUSTE_PEDIDO,
+        reviewNote: 'Quantas?',
       });
 
-      await expect(
-        service.saveDraft('10', {
-          id: '100',
-          draft: {
-            title: 'Tentativa',
-            problem: 'Problema',
-            description: 'Descrição',
-            affectedPublic: 'Público',
-            expectedOutcome: 'Resultado',
-          },
-        }),
-      ).rejects.toThrow(BadRequestException);
+      await service.answerTriage('10', '100', 'Trinta.');
+
+      expect(writes()).toContainEqual(consent);
     });
 
-    it('deve validar título vazio', async () => {
-      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    it('não é gravado ao guardar rascunho', async () => {
+      givenDemand();
 
-      await expect(
-        service.saveDraft('10', {
-          draft: {
-            title: '   ',
-            problem: 'Problema',
-            description: 'Descrição',
-            affectedPublic: 'Público',
-            expectedOutcome: 'Resultado',
-          },
-        }),
-      ).rejects.toThrow(BadRequestException);
-    });
+      await service.saveDraft('10', { id: '100', draft: answers });
 
-    it('deve validar limites de texto', async () => {
-      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
-
-      await expect(
-        service.saveDraft('10', {
-          draft: {
-            title: 'A'.repeat(81),
-            problem: 'Problema',
-            description: 'Descrição',
-            affectedPublic: 'Público',
-            expectedOutcome: 'Resultado',
-          },
-        }),
-      ).rejects.toThrow(BadRequestException);
+      expect(writes()[0]).not.toHaveProperty('consentAt');
     });
   });
 
   describe('submitForReview', () => {
-    it('deve validar campos obrigatórios ausentes', async () => {
+    beforeEach(() => {
+      prismaMock.partner.findUnique.mockResolvedValue({
+        ...mockPartner,
+        meetingCadence: 'Quinzenal',
+      });
+    });
+
+    it('refaz o que o formulário não mostra, mesmo em demanda antiga', async () => {
+      givenDemand({
+        title: 'Antiga',
+        problem: 'Frase antiga',
+        constraints: ['confidential'],
+        meetingCadence: 'Semanal',
+      });
+
+      await service.submitForReview('10', {
+        id: '100',
+        draft: answers,
+        consent: true,
+      });
+
+      expect(writes().at(-1)).toMatchObject({
+        title: 'Os pacientes esperam meses. Ninguém avisa.',
+        problem: 'Os pacientes esperam meses.',
+        constraints: [],
+        meetingCadence: 'Quinzenal',
+        stage: EtapaSubmissao.PUBLICADA,
+        reviewNote: null,
+        reviewKind: null,
+      });
+      expect(prismaMock.demandSkill.deleteMany).toHaveBeenCalledWith({
+        where: { demandId: 100 },
+      });
+      expect(prismaMock.reference.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('mantém a cadência da demanda quando o perfil não tem', async () => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+      givenDemand({ meetingCadence: 'Semanal, terças' });
+
+      await service.submitForReview('10', {
+        id: '100',
+        draft: answers,
+        consent: true,
+      });
+
+      expect(writes().at(-1)).toMatchObject({
+        meetingCadence: 'Semanal, terças',
+      });
+    });
+
+    it('diz quais perguntas faltam', async () => {
+      givenDemand({ affectedAudience: '', offers: [] });
 
       await expect(
         service.submitForReview('10', {
-          draft: {
-            title: 'Demanda',
-            problem: 'Problema',
-            description: '',
-            affectedPublic: 'Público',
-            expectedOutcome: '',
-          },
+          id: '100',
+          draft: {},
+          consent: true,
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(
+        'Falta preencher: Quem sofre com isso?, O que vocês podem oferecer à turma?.',
+      );
     });
 
-    it('deve publicar a demanda com submittedAt/publishedAt definidos e reviewNote limpo', async () => {
-      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
-      prismaMock.demand.findFirst.mockResolvedValue({
-        id: 100,
-        stage: EtapaSubmissao.AJUSTE_PEDIDO,
-      });
-      prismaMock.demand.update.mockResolvedValue({ id: 100 });
-      prismaMock.demandSkill.deleteMany.mockResolvedValue({});
-      prismaMock.reference.deleteMany.mockResolvedValue({});
-
-      prismaMock.demand.findUnique.mockResolvedValue({
-        id: 100,
-        partnerId: 1,
-        title: 'Demanda Completa',
-        problem: 'Problema detalhado',
-        description: 'Contexto completo',
-        affectedAudience: 'Público',
-        expectedOutcome: 'Resultado esperado',
-        scopeNote: 'Resultado esperado',
-        meetingCadence: 'Semanal',
-        offers: ['Acesso ao sistema'],
-        stage: EtapaSubmissao.PUBLICADA,
-        submittedAt: new Date(),
-        publishedAt: new Date(),
-        reviewNote: null,
-        updatedAt: new Date(),
-        skills: [],
-        references: [],
-      });
+    it('no envio repetido de uma demanda nova, devolve a que já existe', async () => {
+      prismaMock.demand.findFirst.mockResolvedValue({ id: 100 });
+      prismaMock.demand.findUniqueOrThrow.mockResolvedValue(
+        stored({ stage: EtapaSubmissao.PUBLICADA }),
+      );
 
       const result = await service.submitForReview('10', {
-        id: '100',
-        draft: {
-          title: 'Demanda Completa',
-          problem: 'Problema detalhado',
-          description: 'Contexto completo',
-          affectedPublic: 'Público',
-          expectedOutcome: 'Resultado esperado',
-          meetingCadence: 'Semanal',
-          offers: ['Acesso ao sistema'],
-        },
+        draft: answers,
+        consent: true,
       });
 
-      expect(result.stage).toBe('in-review');
-      expect(result.review).toBeUndefined();
-      expect(prismaMock.demand.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            stage: EtapaSubmissao.PUBLICADA,
-            scopeNote: 'Resultado esperado',
-            reviewNote: null,
-          }) as Record<string, unknown>,
-        }),
+      expect(result.id).toBe('100');
+      expect(prismaMock.demand.create).not.toHaveBeenCalled();
+    });
+  });
+
+  it('mostra à organização as perguntas da triagem já respondidas', async () => {
+    const clarifications = [{ question: 'Quantas?', answer: 'Trinta.' }];
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    givenDemand({ triageAnswers: clarifications });
+
+    const detail = await service.getDemand('10', '100');
+
+    expect(detail).toMatchObject({ submission: { clarifications } });
+    expect(prismaMock.demand.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          triageAnswers: {
+            select: { question: true, answer: true },
+            orderBy: { id: 'asc' },
+          },
+        }) as Record<string, unknown>,
+      }),
+    );
+  });
+
+  it('mostra as respostas e o que ajudaria na demanda publicada', async () => {
+    const clarifications = [{ question: 'Quantas?', answer: 'Trinta.' }];
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    givenDemand({
+      stage: EtapaSubmissao.PUBLICADA,
+      partner: mockPartner,
+      createdAt: new Date('2026-09-01'),
+      projects: [],
+      scopeNote: 'Só o aviso por mensagem',
+      triageAnswers: clarifications,
+    });
+
+    const detail = await service.getDemand('10', '100');
+
+    expect(detail).toMatchObject({
+      kind: 'published',
+      demand: {
+        clarifications,
+        scopeNote: 'Só o aviso por mensagem',
+        expectedOutcome: answers.expectedOutcome,
+      },
+    });
+  });
+
+  it.each([
+    [TipoRevisao.BARRADA, 'blocked'],
+    [TipoRevisao.PERGUNTA, 'question'],
+    [null, 'question'],
+  ])('diz por que a demanda voltou (%s)', async (reviewKind, kind) => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    givenDemand({
+      stage: EtapaSubmissao.AJUSTE_PEDIDO,
+      reviewNote: 'Motivo',
+      reviewKind,
+    });
+
+    const detail = await service.getDemand('10', '100');
+
+    expect(detail).toMatchObject({ submission: { review: { kind } } });
+  });
+
+  describe('answerTriage', () => {
+    const returned = {
+      stage: EtapaSubmissao.AJUSTE_PEDIDO,
+      reviewNote: 'Quantas pessoas são?',
+    };
+
+    beforeEach(() => {
+      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    });
+
+    it.each([TipoRevisao.PERGUNTA, null])(
+      'guarda pergunta e resposta (tipo %s) sem mexer no texto, e reenvia',
+      async (reviewKind) => {
+        givenDemand({ ...returned, reviewKind });
+
+        await service.answerTriage('10', '100', '  Umas trinta.  ');
+
+        expect(prismaMock.triageAnswer.create).toHaveBeenCalledWith({
+          data: {
+            demandId: 100,
+            question: 'Quantas pessoas são?',
+            answer: 'Umas trinta.',
+          },
+        });
+        for (const data of writes()) {
+          expect(data).not.toHaveProperty('description');
+        }
+        expect(writes().at(-1)).toMatchObject({
+          stage: EtapaSubmissao.PUBLICADA,
+        });
+      },
+    );
+
+    it.each([
+      ['barrada', { ...returned, reviewKind: TipoRevisao.BARRADA }],
+      ['já respondida', { stage: EtapaSubmissao.PUBLICADA }],
+      ['em rascunho', {}],
+    ])('recusa demanda %s', async (_, demand) => {
+      givenDemand(demand);
+
+      await expect(service.answerTriage('10', '100', 'x')).rejects.toThrow(
+        'Não há pergunta esperando resposta.',
+      );
+      expect(prismaMock.triageAnswer.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa resposta em branco', async () => {
+      await expect(service.answerTriage('10', '100', '   ')).rejects.toThrow(
+        'Escreva a resposta.',
+      );
+    });
+
+    it('trata demanda de outra organização como inexistente', async () => {
+      prismaMock.demand.findFirst.mockResolvedValue(null);
+
+      await expect(service.answerTriage('10', '100', 'x')).rejects.toThrow(
+        NotFoundException,
       );
     });
   });
@@ -608,13 +830,47 @@ describe('OrgDemandsService', () => {
     });
   });
 
+  describe('demanda publicada com projeto encerrado', () => {
+    beforeEach(() => {
+      prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+      prismaMock.demand.findFirst.mockResolvedValue({
+        id: 1,
+        partnerId: 1,
+        stage: EtapaSubmissao.PUBLICADA,
+        projects: [
+          {
+            id: 100,
+            milestones: [
+              { step: EtapaProjeto.ENCERRAMENTO, doneAt: new Date() },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('não pode ser excluída, porque o histórico depende dela', async () => {
+      await expect(service.deleteDraft('10', '1')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(prismaMock.demand.delete).not.toHaveBeenCalled();
+    });
+
+    it('volta a receber resposta às perguntas', async () => {
+      prismaMock.demandQuestion.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.answerQuestion('10', '1', '10', 'Resposta'),
+      ).rejects.toThrow(new NotFoundException('Pergunta não encontrada.'));
+    });
+  });
+
   describe('answerQuestion', () => {
     it('deve responder pergunta e retornar a demanda atualizada', async () => {
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
       prismaMock.demand.findFirst.mockResolvedValue({
         id: 1,
         partnerId: 1,
-        project: null,
+        projects: [],
       });
       prismaMock.demandQuestion.findFirst.mockResolvedValue({
         id: 10,
@@ -626,6 +882,7 @@ describe('OrgDemandsService', () => {
         id: 1,
         partnerId: 1,
         partner: mockPartner,
+        projects: [],
         title: 'Demanda com Pergunta Respondida',
         problem: 'Problema',
         description: 'Descrição',
@@ -686,7 +943,7 @@ describe('OrgDemandsService', () => {
       prismaMock.demand.findFirst.mockResolvedValue({
         id: 1,
         partnerId: 1,
-        project: { id: 100 },
+        projects: [{ id: 100, milestones: [] }],
       });
 
       await expect(
@@ -699,7 +956,7 @@ describe('OrgDemandsService', () => {
       prismaMock.demand.findFirst.mockResolvedValue({
         id: 1,
         partnerId: 1,
-        project: null,
+        projects: [],
       });
       prismaMock.demandQuestion.findFirst.mockResolvedValue(null);
 

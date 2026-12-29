@@ -13,6 +13,8 @@ import {
   AdocaoResultado,
   Demand,
   Partner,
+  TipoRevisao,
+  Prisma,
   Professor,
   Project,
   ProjectMilestone,
@@ -23,16 +25,23 @@ import {
 } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
+import { CLARIFICATIONS } from './clarifications';
+import { CONSENT_VERSION } from './consent';
+import { problemFromText, titleFromText } from './demandText';
 import { SaveDraftDto } from './dto/saveDraft.dto';
+import { SubmitDemandDto } from './dto/submitDemand.dto';
+import { ClarificationDto } from './types';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
 export type SubmissionStage = 'draft' | 'in-review' | 'needs-changes';
-export type OrgDemandStage = SubmissionStage | 'open' | 'in-project' | 'done';
+export type OrgDemandStage = SubmissionStage | 'open' | 'in-project';
 
 export interface SubmissionReview {
   note: string;
   by: string;
   at: string;
+  kind: 'question' | 'blocked';
 }
 
 export interface OrganizationRef {
@@ -65,16 +74,19 @@ export interface DemandSubmission {
   meetingCadence: string;
   offers: string[];
   references: ReferenceData[];
+  clarifications: ClarificationDto[];
 }
 
 export interface OrgDemandSummary {
   id: string;
   title: string;
   problem: string;
+  description: string;
   stage: OrgDemandStage;
   date: string;
   unanswered: number;
-  projectId?: string;
+  projectIds: string[];
+  projects: OrgProjectSummary[];
   review?: SubmissionReview;
   archived?: boolean;
 }
@@ -109,6 +121,7 @@ export interface DemandView {
   constraints: string[];
   scopeFit: 'fits' | 'needs-cut';
   scopeNote: string;
+  expectedOutcome: string;
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
@@ -116,6 +129,7 @@ export interface DemandView {
   watching: boolean;
   references: ReferenceData[];
   questions: QuestionView[];
+  clarifications: ClarificationDto[];
 }
 
 export interface MilestoneView {
@@ -147,8 +161,17 @@ export type OrgDemandDetail =
       kind: 'published';
       stage: OrgDemandStage;
       demand: DemandView;
-      project?: OrgProjectSummary;
+      projects: OrgProjectSummary[];
     };
+
+/** Projetos da demanda como a organização os vê, do mais recente ao mais antigo. */
+const ORG_PROJECTS = {
+  include: {
+    milestones: { orderBy: { id: 'asc' as const } },
+    course: { include: { professor: true } },
+  },
+  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+} satisfies Prisma.Demand$projectsArgs;
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -162,6 +185,35 @@ const SUBMISSION_LIMITS = {
   maxReferences: 3,
   answer: 1000,
 } as const;
+
+/** Dentro deste prazo, um envio igual é o mesmo envio. */
+const RESEND_WINDOW_MS = 10 * 60 * 1000;
+
+/** O que sai de `cleanDraft`: só o que veio no pedido, já aparado. */
+interface CleanDraft {
+  title?: string;
+  problem?: string;
+  description?: string;
+  affectedPublic?: string;
+  expectedOutcome?: string;
+  skills?: string[];
+  constraints?: string[];
+  meetingCadence?: string;
+  offers?: string[];
+  references?: ReferenceData[];
+}
+
+function toReview(demand: Demand): SubmissionReview | undefined {
+  if (demand.stage !== EtapaSubmissao.AJUSTE_PEDIDO || !demand.reviewNote) {
+    return undefined;
+  }
+  return {
+    note: demand.reviewNote,
+    by: demand.reviewedBy ?? 'L.E.I.',
+    at: (demand.reviewedAt ?? demand.updatedAt).toISOString().split('T')[0],
+    kind: demand.reviewKind === TipoRevisao.BARRADA ? 'blocked' : 'question',
+  };
+}
 
 @Injectable()
 export class OrgDemandsService {
@@ -196,12 +248,7 @@ export class OrgDemandsService {
         skills: { include: { skill: true } },
         references: true,
         questions: true,
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        projects: ORG_PROJECTS,
       },
       orderBy: { updatedAt: 'desc' },
     });
@@ -228,7 +275,8 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: true,
+        triageAnswers: CLARIFICATIONS,
+        projects: { include: { milestones: true } },
       },
     });
 
@@ -269,12 +317,8 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        triageAnswers: CLARIFICATIONS,
+        projects: ORG_PROJECTS,
       },
     });
 
@@ -312,9 +356,7 @@ export class OrgDemandsService {
       kind: 'published',
       stage: summary.stage,
       demand: this.toPublishedDemand(demand),
-      project: demand.project
-        ? this.toOrgProjectSummary(demand.project)
-        : undefined,
+      projects: summary.projects,
     };
   }
 
@@ -323,196 +365,68 @@ export class OrgDemandsService {
     dto: SaveDraftDto,
   ): Promise<DemandSubmission> {
     const partner = await this.getPartner(userId);
-    const clean = this.cleanDraft(dto.draft);
+    const draft = this.cleanDraft(dto.draft);
 
-    let demandId: number | undefined;
-    if (dto.id) {
-      demandId = parseInt(dto.id, 10);
-      if (isNaN(demandId)) {
-        throw new BadRequestException('ID inválido.');
-      }
-
-      const existing = await this.prisma.demand.findFirst({
-        where: { id: demandId, partnerId: partner.id },
-      });
-
-      if (!existing) {
-        throw new NotFoundException('Demanda não encontrada.');
-      }
-
-      if (existing.stage === EtapaSubmissao.EM_TRIAGEM) {
-        throw new BadRequestException(
-          'Esta demanda está na triagem do L.E.I. e não pode ser editada agora.',
-        );
-      }
-
-      if (existing.stage === EtapaSubmissao.PUBLICADA) {
-        throw new BadRequestException(
-          'Demanda já publicada não pode ser editada como rascunho.',
-        );
-      }
-
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-        },
-      });
-    } else {
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.RASCUNHO,
-        },
-      });
-      demandId = created.id;
-    }
-
-    await this.syncSkillsAndReferences(
-      demandId,
-      clean.skills,
-      clean.references,
-    );
-
-    const saved = await this.prisma.demand.findUnique({
-      where: { id: demandId },
-      include: {
-        skills: { include: { skill: true } },
-        references: true,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const demandId = await this.writeDraft(tx, partner, dto.id, draft);
+      return this.loadSubmission(tx, demandId, partner);
     });
-
-    return this.toDemandSubmission(saved!, partner);
   }
 
   async submitForReview(
     userId: string,
-    dto: SaveDraftDto,
+    dto: SubmitDemandDto,
   ): Promise<DemandSubmission> {
     const partner = await this.getPartner(userId);
-    const clean = this.cleanDraft(dto.draft);
+    const draft = this.cleanDraft(dto.draft);
 
-    const missing: string[] = [];
-    if (!clean.title) missing.push('Nome da demanda');
-    if (!clean.problem) missing.push('O problema em uma frase');
-    if (!clean.description) missing.push('Contexto');
-    if (!clean.affectedPublic) missing.push('Quem sente o problema');
-    if (!clean.expectedOutcome)
-      missing.push('O que ajudaria ao fim do semestre');
-    if (!clean.meetingCadence) missing.push('Reuniões com a turma');
-    if (!clean.offers || !clean.offers.some((offer) => offer.trim())) {
-      missing.push('O que vocês oferecem à turma');
-    }
-
-    if (missing.length > 0) {
-      throw new BadRequestException(`Falta preencher: ${missing.join(', ')}.`);
-    }
-
-    let demandId: number;
-    if (dto.id) {
-      demandId = parseInt(dto.id, 10);
-      if (isNaN(demandId)) {
-        throw new BadRequestException('ID inválido.');
+    return this.prisma.$transaction(async (tx) => {
+      if (!dto.id) {
+        const sentBefore = await this.findSameSubmission(tx, partner, draft);
+        if (sentBefore) {
+          return this.loadSubmission(tx, sentBefore, partner);
+        }
       }
-
-      const existing = await this.prisma.demand.findFirst({
-        where: { id: demandId, partnerId: partner.id },
-      });
-
-      if (!existing) {
-        throw new NotFoundException('Demanda não encontrada.');
-      }
-
-      if (existing.stage === EtapaSubmissao.EM_TRIAGEM) {
-        throw new BadRequestException(
-          'Esta demanda já está na triagem do L.E.I.',
-        );
-      }
-
-      if (existing.stage === EtapaSubmissao.PUBLICADA) {
-        throw new BadRequestException(
-          'Demanda já publicada não pode ser reenviada para triagem.',
-        );
-      }
-
-      const now = new Date();
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
-    } else {
-      const now = new Date();
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
-      demandId = created.id;
-    }
-
-    await this.syncSkillsAndReferences(
-      demandId,
-      clean.skills,
-      clean.references,
-    );
-
-    const saved = await this.prisma.demand.findUnique({
-      where: { id: demandId },
-      include: {
-        skills: { include: { skill: true } },
-        references: true,
-      },
+      const demandId = await this.writeDraft(tx, partner, dto.id, draft);
+      await this.recordSubmission(tx, demandId);
+      await this.publishWithoutTriage(tx, demandId, partner);
+      return this.loadSubmission(tx, demandId, partner);
     });
+  }
 
-    return this.toDemandSubmission(saved!, partner);
+  async answerTriage(
+    userId: string,
+    id: string,
+    text: string,
+  ): Promise<DemandSubmission> {
+    const partner = await this.getPartner(userId);
+    const demandId = parseInt(id, 10);
+    if (isNaN(demandId)) {
+      throw new NotFoundException('Demanda não encontrada.');
+    }
+    const answer = text.trim();
+    if (!answer) {
+      throw new BadRequestException('Escreva a resposta.');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const demand = await this.lockOwnDemand(tx, partner, demandId);
+      // Demanda devolvida antes de existir o tipo conta como pergunta.
+      if (
+        demand.stage !== EtapaSubmissao.AJUSTE_PEDIDO ||
+        demand.reviewKind === TipoRevisao.BARRADA ||
+        !demand.reviewNote
+      ) {
+        throw new BadRequestException('Não há pergunta esperando resposta.');
+      }
+
+      await tx.triageAnswer.create({
+        data: { demandId, question: demand.reviewNote, answer },
+      });
+      await this.recordSubmission(tx, demandId);
+      await this.publishWithoutTriage(tx, demandId, partner);
+      return this.loadSubmission(tx, demandId, partner);
+    });
   }
 
   async deleteDraft(userId: string, id: string): Promise<{ id: string }> {
@@ -522,20 +436,12 @@ export class OrgDemandsService {
       throw new BadRequestException('ID inválido.');
     }
 
-    const demand = await this.prisma.demand.findFirst({
-      where: { id: demandId, partnerId: partner.id },
-    });
-
-    if (!demand) {
-      throw new NotFoundException('Demanda não encontrada.');
-    }
-
-    if (demand.stage !== EtapaSubmissao.RASCUNHO) {
-      throw new BadRequestException('Só rascunho pode ser excluído.');
-    }
-
-    await this.prisma.demand.delete({
-      where: { id: demandId },
+    await this.prisma.$transaction(async (tx) => {
+      const demand = await this.lockOwnDemand(tx, partner, demandId);
+      if (demand.stage !== EtapaSubmissao.RASCUNHO) {
+        throw new BadRequestException('Só rascunho pode ser excluído.');
+      }
+      await tx.demand.delete({ where: { id: demandId } });
     });
 
     return { id: String(demandId) };
@@ -568,14 +474,14 @@ export class OrgDemandsService {
 
     const demand = await this.prisma.demand.findFirst({
       where: { id: demandId, partnerId: partner.id },
-      include: { project: true },
+      include: { projects: { include: { milestones: true } } },
     });
 
     if (!demand) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (demand.project) {
+    if (!isDemandAvailable(demand.projects)) {
       throw new BadRequestException(
         'A demanda virou projeto. Agora a conversa é direto com o docente.',
       );
@@ -612,7 +518,8 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        project: true,
+        triageAnswers: CLARIFICATIONS,
+        projects: { include: { milestones: true } },
       },
     });
 
@@ -623,25 +530,228 @@ export class OrgDemandsService {
   // Helpers e Mapeamentos
   // ---------------------------------------------------------------------------
 
-  private cleanDraft(draft: DemandDraftDto) {
+  /** A trava faz um segundo clique esperar e enxergar o que o primeiro gravou. */
+  private async lockOwnDemand(
+    tx: Prisma.TransactionClient,
+    partner: Partner,
+    demandId: number,
+  ): Promise<Demand> {
+    await tx.$queryRaw`SELECT id FROM demands WHERE id = ${demandId} AND "partnerId" = ${partner.id} FOR UPDATE`;
+    const demand = await tx.demand.findFirst({
+      where: { id: demandId, partnerId: partner.id },
+    });
+    if (!demand) {
+      throw new NotFoundException('Demanda não encontrada.');
+    }
+    return demand;
+  }
+
+  /**
+   * Cria ou atualiza o texto. Campo que não veio no pedido fica como está:
+   * o formulário não mostra tudo o que uma demanda antiga tem.
+   */
+  private async writeDraft(
+    tx: Prisma.TransactionClient,
+    partner: Partner,
+    id: string | undefined,
+    draft: CleanDraft,
+  ): Promise<number> {
+    let existing: Demand | undefined;
+    if (id) {
+      const demandId = parseInt(id, 10);
+      if (isNaN(demandId)) {
+        throw new BadRequestException('ID inválido.');
+      }
+      existing = await this.lockOwnDemand(tx, partner, demandId);
+      if (existing.stage === EtapaSubmissao.EM_TRIAGEM) {
+        throw new BadRequestException(
+          'Esta demanda está em análise. Aguarde para mudar o texto.',
+        );
+      }
+      if (existing.stage === EtapaSubmissao.PUBLICADA) {
+        throw new BadRequestException(
+          'Esta demanda já foi publicada e não pode ser mudada.',
+        );
+      }
+    }
+
+    if (!(draft.description ?? existing?.description)) {
+      throw new BadRequestException(
+        'Escreva o que acontece hoje antes de guardar.',
+      );
+    }
+
+    // `undefined` é ignorado pelo Prisma na atualização.
+    const data = {
+      title: draft.title,
+      problem: draft.problem,
+      description: draft.description,
+      affectedAudience: draft.affectedPublic,
+      expectedOutcome: draft.expectedOutcome,
+      scopeNote: draft.expectedOutcome,
+      meetingCadence: draft.meetingCadence,
+      constraints: draft.constraints,
+      offers: draft.offers,
+    };
+
+    const { id: demandId } = existing
+      ? await tx.demand.update({ where: { id: existing.id }, data })
+      : await tx.demand.create({
+          data: {
+            ...data,
+            partnerId: partner.id,
+            title: draft.title ?? '',
+            problem: draft.problem ?? '',
+            description: draft.description ?? '',
+            affectedAudience: draft.affectedPublic ?? '',
+            stage: EtapaSubmissao.RASCUNHO,
+          },
+        });
+
+    await this.syncSkillsAndReferences(
+      tx,
+      demandId,
+      draft.skills,
+      draft.references,
+    );
+    return demandId;
+  }
+
+  /** Envio repetido de uma demanda nova, por clique duplo ou nova tentativa. */
+  private async findSameSubmission(
+    tx: Prisma.TransactionClient,
+    partner: Partner,
+    draft: CleanDraft,
+  ): Promise<number | undefined> {
+    const { description, affectedPublic, expectedOutcome, offers } = draft;
+    if (
+      !description ||
+      !affectedPublic ||
+      !expectedOutcome ||
+      !offers?.length
+    ) {
+      return undefined;
+    }
+    // Sem linha de demanda para travar, a trava é na organização.
+    await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partner.id} FOR NO KEY UPDATE`;
+    const same = await tx.demand.findFirst({
+      where: {
+        partnerId: partner.id,
+        stage: {
+          in: [
+            EtapaSubmissao.PUBLICADA,
+            EtapaSubmissao.EM_TRIAGEM,
+            EtapaSubmissao.AJUSTE_PEDIDO,
+          ],
+        },
+        description,
+        affectedAudience: affectedPublic,
+        expectedOutcome,
+        offers: { equals: offers },
+        submittedAt: { gte: new Date(Date.now() - RESEND_WINDOW_MS) },
+      },
+      select: { id: true },
+    });
+    return same?.id;
+  }
+
+  /** Vale para todo envio, com ou sem triagem. O consentimento chega validado pelo DTO. */
+  private async recordSubmission(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+  ): Promise<void> {
+    const now = new Date();
+    const demand = await tx.demand.update({
+      where: { id: demandId },
+      data: {
+        submittedAt: now,
+        consentAt: now,
+        consentVersion: CONSENT_VERSION,
+      },
+    });
+    this.assertComplete(demand);
+  }
+
+  private assertComplete(demand: Demand): void {
+    const missing: string[] = [];
+    if (!demand.description) missing.push('O que acontece hoje?');
+    if (!demand.affectedAudience) missing.push('Quem sofre com isso?');
+    if (!demand.expectedOutcome) missing.push('O que ajudaria?');
+    if (demand.offers.length === 0) {
+      missing.push('O que vocês podem oferecer à turma?');
+    }
+    if (missing.length > 0) {
+      throw new BadRequestException(`Falta preencher: ${missing.join(', ')}.`);
+    }
+  }
+
+  /**
+   * Enquanto não há triagem, quem envia publica direto. Título, frase,
+   * competências e restrições são refeitos a cada envio, para não republicar o
+   * que a organização já não vê no formulário. É o ponto que o PLEI-88
+   * substitui.
+   */
+  private async publishWithoutTriage(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+    partner: Partner,
+  ): Promise<void> {
+    const demand = await tx.demand.findUniqueOrThrow({
+      where: { id: demandId },
+    });
+
+    await tx.demandSkill.deleteMany({ where: { demandId } });
+    await tx.demand.update({
+      where: { id: demandId },
+      data: {
+        title: titleFromText(demand.description),
+        problem: problemFromText(demand.description),
+        constraints: [],
+        meetingCadence: partner.meetingCadence || demand.meetingCadence,
+        stage: EtapaSubmissao.PUBLICADA,
+        publishedAt: new Date(),
+        reviewNote: null,
+        reviewKind: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      },
+    });
+  }
+
+  private async loadSubmission(
+    tx: Prisma.TransactionClient,
+    demandId: number,
+    partner: Partner,
+  ): Promise<DemandSubmission> {
+    const demand = await tx.demand.findUniqueOrThrow({
+      where: { id: demandId },
+      include: {
+        skills: { include: { skill: true } },
+        references: true,
+        triageAnswers: CLARIFICATIONS,
+      },
+    });
+    return this.toDemandSubmission(demand, partner);
+  }
+
+  /** Apara os textos e confere os limites. Campo ausente continua ausente. */
+  private cleanDraft(draft: DemandDraftDto): CleanDraft {
+    const unique = (list?: string[]) =>
+      list
+        ? [...new Set(list.map((item) => item.trim()).filter(Boolean))]
+        : undefined;
     const clean = {
-      title: (draft.title || '').trim(),
-      problem: (draft.problem || '').trim(),
-      description: (draft.description || '').trim(),
-      affectedPublic: (draft.affectedPublic || '').trim(),
-      expectedOutcome: (draft.expectedOutcome || '').trim(),
-      skills: [
-        ...new Set((draft.skills || []).map((s) => s.trim()).filter(Boolean)),
-      ],
-      constraints: [
-        ...new Set(
-          (draft.constraints || []).map((c) => c.trim()).filter(Boolean),
-        ),
-      ],
-      meetingCadence: (draft.meetingCadence || '').trim(),
-      offers: (draft.offers || []).map((o) => o.trim()).filter(Boolean),
-      references: (draft.references || [])
-        .map((r) => ({
+      title: draft.title?.trim(),
+      problem: draft.problem?.trim(),
+      description: draft.description?.trim(),
+      affectedPublic: draft.affectedPublic?.trim(),
+      expectedOutcome: draft.expectedOutcome?.trim(),
+      skills: unique(draft.skills),
+      constraints: unique(draft.constraints),
+      meetingCadence: draft.meetingCadence?.trim(),
+      offers: draft.offers?.map((o) => o.trim()).filter(Boolean),
+      references: draft.references
+        ?.map((r) => ({
           name: (r.name || '').trim(),
           url: (r.url || '').trim(),
           description: (r.description || '').trim(),
@@ -649,42 +759,43 @@ export class OrgDemandsService {
         .filter((r) => r.name || r.url),
     };
 
-    if (!clean.title) {
-      throw new BadRequestException('Dê um nome à demanda antes de salvar.');
-    }
-
-    const textFields: (keyof typeof SUBMISSION_LIMITS)[] = [
+    const textFields = [
       'title',
       'problem',
       'description',
       'affectedPublic',
       'expectedOutcome',
       'meetingCadence',
-    ];
+    ] as const;
 
     for (const field of textFields) {
-      const val = clean[field as keyof typeof clean] as string;
-      if (val && val.length > SUBMISSION_LIMITS[field]) {
+      if ((clean[field]?.length ?? 0) > SUBMISSION_LIMITS[field]) {
         throw new BadRequestException(
           'Um dos textos passou do tamanho máximo. Encurte e tente de novo.',
         );
       }
     }
 
-    if (clean.offers.length > SUBMISSION_LIMITS.maxOffers) {
+    if ((clean.offers?.length ?? 0) > SUBMISSION_LIMITS.maxOffers) {
       throw new BadRequestException(
         `Liste até ${SUBMISSION_LIMITS.maxOffers} coisas que vocês oferecem.`,
       );
     }
 
-    if (clean.references.length > SUBMISSION_LIMITS.maxReferences) {
+    if (clean.offers?.some((o) => o.length > SUBMISSION_LIMITS.offer)) {
+      throw new BadRequestException(
+        `Cada coisa que vocês oferecem pode ter até ${SUBMISSION_LIMITS.offer} caracteres.`,
+      );
+    }
+
+    if ((clean.references?.length ?? 0) > SUBMISSION_LIMITS.maxReferences) {
       throw new BadRequestException(
         `Indique até ${SUBMISSION_LIMITS.maxReferences} referências.`,
       );
     }
 
     if (
-      clean.references.some(
+      clean.references?.some(
         (ref) => !ref.name || !/^https?:\/\/\S+\.\S+/.test(ref.url),
       )
     ) {
@@ -697,45 +808,42 @@ export class OrgDemandsService {
   }
 
   private async syncSkillsAndReferences(
+    tx: Prisma.TransactionClient,
     demandId: number,
-    skills: string[],
-    references: ReferenceData[],
+    skills: string[] | undefined,
+    references: ReferenceData[] | undefined,
   ) {
-    // 1. Sync Skills
-    const skillIds: number[] = [];
-    for (const skillName of skills) {
-      const skill = await this.prisma.skill.upsert({
-        where: { name: skillName },
-        update: {},
-        create: { name: skillName },
-      });
-      skillIds.push(skill.id);
+    if (skills) {
+      const skillIds: number[] = [];
+      for (const skillName of skills) {
+        const skill = await tx.skill.upsert({
+          where: { name: skillName },
+          update: {},
+          create: { name: skillName },
+        });
+        skillIds.push(skill.id);
+      }
+
+      await tx.demandSkill.deleteMany({ where: { demandId } });
+      if (skillIds.length > 0) {
+        await tx.demandSkill.createMany({
+          data: skillIds.map((skillId) => ({ demandId, skillId })),
+        });
+      }
     }
 
-    await this.prisma.demandSkill.deleteMany({
-      where: { demandId },
-    });
-
-    if (skillIds.length > 0) {
-      await this.prisma.demandSkill.createMany({
-        data: skillIds.map((skillId) => ({ demandId, skillId })),
-      });
-    }
-
-    // 2. Sync References
-    await this.prisma.reference.deleteMany({
-      where: { demandId },
-    });
-
-    if (references.length > 0) {
-      await this.prisma.reference.createMany({
-        data: references.map((r) => ({
-          demandId,
-          name: r.name,
-          url: r.url,
-          description: r.description || null,
-        })),
-      });
+    if (references) {
+      await tx.reference.deleteMany({ where: { demandId } });
+      if (references.length > 0) {
+        await tx.reference.createMany({
+          data: references.map((r) => ({
+            demandId,
+            name: r.name,
+            url: r.url,
+            description: r.description || null,
+          })),
+        });
+      }
     }
   }
 
@@ -743,7 +851,10 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       questions?: DemandQuestion[];
-      project?: (Project & { milestones?: ProjectMilestone[] }) | null;
+      projects: (Project & {
+        milestones: ProjectMilestone[];
+        course?: (Course & { professor?: Professor | null }) | null;
+      })[];
     },
   ): OrgDemandSummary {
     let stage: OrgDemandStage;
@@ -765,16 +876,12 @@ export class OrgDemandsService {
         .split('T')[0];
     } else {
       // PUBLICADA
-      const project = demand.project;
-      if (project) {
-        const isDone = project.milestones?.some(
-          (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt != null,
-        );
-        stage = isDone ? 'done' : 'in-project';
-        date = (project.createdAt ?? demand.publishedAt ?? demand.updatedAt)
+      const openProject = demand.projects.find(isProjectOpen);
+      if (openProject) {
+        stage = 'in-project';
+        date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
-        unanswered = 0;
       } else {
         stage = 'open';
         date = (demand.publishedAt ?? demand.updatedAt)
@@ -786,26 +893,19 @@ export class OrgDemandsService {
       }
     }
 
-    const review =
-      demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
-        ? {
-            note: demand.reviewNote,
-            by: demand.reviewedBy ?? 'L.E.I.',
-            at: (demand.reviewedAt ?? demand.updatedAt)
-              .toISOString()
-              .split('T')[0],
-          }
-        : undefined;
-
     return {
       id: String(demand.id),
-      title: demand.title || 'Demanda sem nome',
+      title: demand.title,
       problem: demand.problem,
+      description: demand.description,
       stage,
       date,
       unanswered,
-      projectId: demand.project ? String(demand.project.id) : undefined,
-      review,
+      projectIds: demand.projects.map((project) => String(project.id)),
+      projects: demand.projects.map((project) =>
+        this.toOrgProjectSummary(project),
+      ),
+      review: toReview(demand),
     };
   }
 
@@ -813,6 +913,7 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       references?: Reference[];
+      triageAnswers?: ClarificationDto[];
     },
     partner: Partner,
   ): DemandSubmission {
@@ -838,16 +939,7 @@ export class OrgDemandsService {
       submittedAt: demand.submittedAt
         ? demand.submittedAt.toISOString().split('T')[0]
         : undefined,
-      review:
-        demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
-          ? {
-              note: demand.reviewNote,
-              by: demand.reviewedBy ?? 'L.E.I.',
-              at: (demand.reviewedAt ?? demand.updatedAt)
-                .toISOString()
-                .split('T')[0],
-            }
-          : undefined,
+      review: toReview(demand),
       title: demand.title,
       problem: demand.problem,
       description: demand.description,
@@ -863,6 +955,7 @@ export class OrgDemandsService {
           url: r.url,
           description: r.description ?? '',
         })) ?? [],
+      clarifications: demand.triageAnswers ?? [],
     };
   }
 
@@ -871,8 +964,9 @@ export class OrgDemandsService {
       partner: Partner;
       skills?: { skill: Skill }[];
       references?: Reference[];
+      triageAnswers?: ClarificationDto[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
-      project?: Project | null;
+      projects: { milestones: ProjectMilestone[] }[];
     },
   ): DemandView {
     const levelMap: Record<NivelCurso, 'intro' | 'intermediate' | 'advanced'> =
@@ -904,12 +998,13 @@ export class OrgDemandsService {
       constraints: demand.constraints ?? [],
       scopeFit: scopeFitMap[demand.scopeFit] ?? 'fits',
       scopeNote: demand.scopeNote ?? demand.expectedOutcome ?? '',
+      expectedOutcome: demand.expectedOutcome ?? '',
       meetingCadence: demand.meetingCadence ?? '',
       offers: demand.offers ?? [],
       publishedAt: (demand.publishedAt ?? demand.createdAt)
         .toISOString()
         .split('T')[0],
-      status: demand.project ? 'in-project' : 'open',
+      status: isDemandAvailable(demand.projects) ? 'open' : 'in-project',
       watching: false,
       references:
         demand.references?.map((r) => ({
@@ -947,6 +1042,7 @@ export class OrgDemandsService {
             replies,
           };
         }) ?? [],
+      clarifications: demand.triageAnswers ?? [],
     };
   }
 

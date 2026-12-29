@@ -25,6 +25,7 @@ import { JwtAuthGuard } from '../auth/guards/jwtAuth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { OrgAccountDto } from './dto/orgAccount.dto';
 import { OrgProfileDto } from './dto/orgProfile.dto';
+import { SetClassLimitDto } from './dto/setClassLimit.dto';
 import { UpdateOrgAccountDto } from './dto/updateOrgAccount.dto';
 import { UpdateOrgImagesDto } from './dto/updateOrgImages.dto';
 import { UpdateOrgProfileDto } from './dto/updateOrgProfile.dto';
@@ -63,6 +64,26 @@ export class OrgProfileController {
     @Body() dto: UpdateOrgAccountDto,
   ): Promise<OrgAccountDto> {
     return this.orgProfileService.updateAccount(user.userId, dto);
+  }
+
+  @Post('account/class-limit')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Definir o limite de turmas, uma única vez',
+    description:
+      'Para organizações cadastradas antes do limite existir. Depois de definido, não muda.',
+  })
+  @ApiResponse({ status: 204, description: 'Limite gravado' })
+  @ApiResponse({ status: 400, description: 'Dados inválidos' })
+  @ApiResponse({
+    status: 422,
+    description: 'O limite de turmas já foi definido',
+  })
+  setClassLimit(
+    @CurrentUser() user: { userId: string },
+    @Body() dto: SetClassLimitDto,
+  ): Promise<void> {
+    return this.orgProfileService.setClassLimit(user.userId, dto);
   }
 
   @Get('profile')
