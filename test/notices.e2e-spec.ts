@@ -514,27 +514,117 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     expect(await queued(professor)).toHaveLength(3);
   });
 
-  it('avisa a organização quando quem exclui a conta estava negociando', async () => {
+  it('docente sai: a proposta fica como desistência e a organização é avisada', async () => {
     const negotiating = await scenario();
-    await accept(
-      negotiating.organization,
-      await propose(negotiating.professor, negotiating.demandId),
-    ).expect(200);
+    const acceptedId = await propose(
+      negotiating.professor,
+      negotiating.demandId,
+    );
+    await accept(negotiating.organization, acceptedId).expect(200);
     const waiting = await scenario();
-    await propose(waiting.professor, waiting.demandId);
+    const sentId = await propose(waiting.professor, waiting.demandId);
 
     await deleteAccount(negotiating.professor);
     await deleteAccount(waiting.professor);
 
-    expect(await queued(negotiating.organization)).toContain(
-      'withdrawn_by_teacher',
-    );
+    for (const id of [acceptedId, sentId]) {
+      expect(
+        await db.project.findUniqueOrThrow({ where: { id } }),
+      ).toMatchObject({ stage: 'DESISTIDA', endedBy: 'DOCENTE' });
+    }
     await dispatcher().sendPending();
-    expect(mailsTo(negotiating.organization).map((m) => m.subject)).toEqual([
-      'Um docente desistiu da proposta',
+    for (const { organization } of [negotiating, waiting]) {
+      expect(mailsTo(organization).map((m) => m.subject)).toEqual([
+        'Um docente desistiu da proposta',
+      ]);
+    }
+    expect(mailsTo(negotiating.professor)).toEqual([]);
+    expect(await queued(negotiating.professor)).toEqual([]);
+    expect(await queued(waiting.professor)).toEqual([]);
+  });
+
+  const deleteOrganization = (organization: Account) =>
+    send('post', '/org-portal/account/delete', organization, {
+      typedEmail: organization.email,
+    });
+
+  it('organização sai: só quem esperava resposta é avisado', async () => {
+    const { professor, organization, demandId } = await scenario(3);
+    const [coTeacher, second, negotiating, registered] = await Promise.all(
+      Array.from({ length: 4 }, createProfessor),
+    );
+    const sentId = await propose(professor, demandId);
+    const { courseId } = await db.project.findUniqueOrThrow({
+      where: { id: sentId },
+    });
+    await db.courseProfessor.create({
+      data: { courseId, professorId: coTeacher.id },
+    });
+    await propose(second, demandId);
+    await accept(organization, await propose(negotiating, demandId)).expect(
+      200,
+    );
+    const doneId = await propose(registered, demandId);
+    await accept(organization, doneId).expect(200);
+    await db.project.update({
+      where: { id: doneId },
+      data: { stage: 'REGISTRADA' },
+    });
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+
+    await deleteOrganization(organization).expect(204);
+
+    expect(await queued(organization)).toEqual([]);
+    expect(await queued(negotiating)).toEqual([]);
+    expect(await queued(registered)).toEqual([]);
+    await dispatcher().sendPending();
+    for (const teacher of [professor, coTeacher, second]) {
+      expect(mailsTo(teacher).map((m) => m.subject)).toEqual([
+        'A organização saiu da plataforma',
+      ]);
+    }
+    expect(mailsTo(professor)[0].text).toContain(
+      `http://plei.invalid/projetos/${sentId}`,
+    );
+    expect(sent).toHaveLength(3);
+  });
+
+  it('exclusão desfeita não deixa aviso nem encerra proposta', async () => {
+    const leaving = await scenario();
+    const teacherId = await propose(leaving.professor, leaving.demandId);
+    const closing = await scenario();
+    const organizationId = await propose(closing.professor, closing.demandId);
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+
+    // Quebra depois de o aviso já ter entrado na transação.
+    const seats = jest.spyOn(notices, 'trackSeats').mockResolvedValue(() => {
+      throw new Error('falha provocada');
+    });
+    const original = notices.project.bind(notices);
+    const project = jest
+      .spyOn(notices, 'project')
+      .mockImplementation(async (...args) => {
+        await original(...args);
+        if (args[2] === 'organization_left') throw new Error('falha provocada');
+      });
+    await send('post', '/account/me/delete', leaving.professor, {
+      typedEmail: leaving.professor.email,
+    }).expect(500);
+    await deleteOrganization(closing.organization).expect(500);
+    expect(project.mock.calls.map((call) => call[2])).toEqual([
+      'withdrawn_by_teacher',
+      'organization_left',
     ]);
-    // Só enviada: não há desistência, e a proposta não existe mais.
-    expect(mailsTo(waiting.organization)).toEqual([]);
+    seats.mockRestore();
+    project.mockRestore();
+
+    expect(await queued(leaving.organization)).toEqual([]);
+    expect(await queued(closing.professor)).toEqual([]);
+    for (const id of [teacherId, organizationId]) {
+      expect(
+        await db.project.findUniqueOrThrow({ where: { id } }),
+      ).toMatchObject({ stage: 'ENVIADA' });
+    }
   });
 
   it('tira os avisos da conta anonimizada', async () => {

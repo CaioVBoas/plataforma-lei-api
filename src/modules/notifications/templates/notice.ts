@@ -51,6 +51,12 @@ const COPY = {
       `O docente desistiu da proposta para a demanda "${title}".`,
     action: 'Ver a demanda',
   },
+  organization_left: {
+    subject: 'A organização saiu da plataforma',
+    body: ({ title }) =>
+      `A organização saiu da plataforma e a sua proposta para a demanda "${title}" foi encerrada.`,
+    action: 'Abrir a proposta',
+  },
   question_asked: {
     subject: 'Um docente fez uma pergunta sobre uma demanda de vocês',
     body: ({ title }) =>

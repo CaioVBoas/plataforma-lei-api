@@ -58,6 +58,7 @@ export type ProjectEvent = Extract<
   | 'proposal_refused'
   | 'withdrawn_by_organization'
   | 'withdrawn_by_teacher'
+  | 'organization_left'
 >;
 
 const FOR_ORGANIZATION: ProjectEvent[] = [

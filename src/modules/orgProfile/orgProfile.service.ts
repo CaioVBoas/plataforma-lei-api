@@ -202,7 +202,14 @@ export class OrgProfileService {
         where: { project: ownProjects },
       });
       // Ninguém mais responderia. Turma já aceita segue com o docente.
-      await endProjectsOnLeave(tx, ownProjects, ParteProjeto.ORGANIZACAO);
+      const ended = await endProjectsOnLeave(
+        tx,
+        ownProjects,
+        ParteProjeto.ORGANIZACAO,
+      );
+      for (const projectId of ended) {
+        await this.notices.project(tx, projectId, 'organization_left');
+      }
       await tx.demandQuestion.updateMany({
         where: {
           demand: { partnerId: partner.id },
