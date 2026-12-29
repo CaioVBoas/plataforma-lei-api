@@ -73,6 +73,11 @@ export class ProjectDto {
   @ApiProperty({ type: String, nullable: true }) outcomeSummary: string | null;
   @ApiProperty({ enum: Adoption, nullable: true })
   outcomeAdoption: Adoption | null;
+  @ApiPropertyOptional({ format: 'date-time' }) deliveryConfirmedAt?: string;
+  @ApiPropertyOptional({
+    description: 'Comentário da organização ao confirmar a entrega',
+  })
+  deliveryComment?: string;
   @ApiProperty({ type: Date, nullable: true }) startDate: Date | null;
   @ApiProperty({ type: Date, nullable: true }) endDate: Date | null;
   @ApiPropertyOptional({ format: 'date-time' }) endedAt?: string;
