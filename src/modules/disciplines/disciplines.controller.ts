@@ -103,13 +103,16 @@ export class DisciplinesController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Excluir disciplina sem projetos' })
+  @ApiOperation({ summary: 'Excluir disciplina sem propostas nem projetos' })
   @ApiResponse({ status: 204, description: 'Excluída' })
   @ApiResponse({
     status: 404,
     description: 'Disciplina não encontrada ou sem acesso',
   })
-  @ApiResponse({ status: 409, description: 'Disciplina tem projetos' })
+  @ApiResponse({
+    status: 409,
+    description: 'Disciplina tem propostas ou projetos',
+  })
   remove(
     @CurrentUser() user: AuthUser,
     @Param('id', ParseIntPipe) id: number,

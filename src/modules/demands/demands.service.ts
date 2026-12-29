@@ -5,21 +5,29 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  EstagioProjeto,
   EtapaSubmissao,
   NivelCurso,
   Prisma,
   TipoParceiro,
   ViabilidadeEscopo,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { recifeDay, recifeTime } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import {
-  AVAILABLE_DEMAND,
-  CLOSED_PROJECT,
-  isDemandAvailable,
-  isProjectOpen,
   byMostRecent,
+  CLOSED_PROJECT,
+  countsTowardLimit,
+  isLinked,
 } from '../projects/projects.rules';
 import { CLARIFICATIONS, toClarifications } from './clarifications';
+import { toHistoryOutcome } from '../projects/projects.mapper';
+import { toProjectStage } from '../projects/projects.stages';
+import {
+  demandHasSeat,
+  findDemandIdsWithSeat,
+} from '../projects/projects.workflow';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -55,16 +63,17 @@ const SCOPE_FIT_MAP: Record<ViabilidadeEscopo, ScopeFitDto> = {
   [ViabilidadeEscopo.APERTADO_EXIGE_RECORTE]: 'needs-cut',
 };
 
+/** Só para instantes: data pura passa por `toDay`. */
 function toIsoDate(date: Date | string | null | undefined): string {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
-  return d.toISOString().slice(0, 10);
+  return recifeDay(d);
 }
 
 function toClockTime(date: Date | string | null | undefined): string {
   if (!date) return '00:00';
   const d = typeof date === 'string' ? new Date(date) : date;
-  return d.toISOString().slice(11, 16);
+  return recifeTime(d);
 }
 
 export const DEMAND_INCLUDE = {
@@ -164,16 +173,19 @@ export class DemandsService {
       ? await this.getProfessorByUserId(userId)
       : null;
 
+    const withSeat = await findDemandIdsWithSeat(this.prisma);
     const demands = await this.prisma.demand.findMany({
       where: {
         stage: EtapaSubmissao.PUBLICADA,
-        ...AVAILABLE_DEMAND,
+        id: { in: [...withSeat] },
       },
       include: DEMAND_INCLUDE,
       orderBy: { id: 'asc' },
     });
 
-    return demands.map((demand) => this.mapDemand(demand, currentProfessor));
+    return demands.map((demand) =>
+      this.mapDemand(demand, currentProfessor, true),
+    );
   }
 
   async getDemand(id: number, userId?: string): Promise<DemandDetailDto> {
@@ -190,15 +202,11 @@ export class DemandsService {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    // Vêm do mais recente para o mais antigo.
-    const myProject = demand.projects.find(
-      (project) =>
-        currentProfessor && this.teaches(project.course, currentProfessor.id),
-    );
+    const mapped = await this.mapWithSeat(demand, currentProfessor);
     return {
-      demand: this.mapDemand(demand, currentProfessor),
+      demand: mapped,
       organization: this.mapOrganization(demand.partner),
-      ...(myProject ? { projectId: String(myProject.id) } : {}),
+      ...(mapped.projectId ? { projectId: mapped.projectId } : {}),
     };
   }
 
@@ -208,6 +216,7 @@ export class DemandsService {
     const demand = await this.prisma.demand.findUnique({
       where: { id },
       include: {
+        partner: { select: { accountDeletedAt: true } },
         projects: {
           include: {
             course: { include: { coTeachers: true } },
@@ -236,20 +245,28 @@ export class DemandsService {
       await this.prisma.demandWatcher.deleteMany({
         where: { demandId: demand.id, professorId: professor.id },
       });
+    } else if (demand.partner.accountDeletedAt) {
+      throw new BadRequestException(
+        'A organização saiu da plataforma, então esta demanda não volta ao cardápio.',
+      );
     } else if (
-      demand.projects.some(
+      !demand.projects.some(
         (project) =>
-          isProjectOpen(project) && !this.teaches(project.course, professor.id),
-      )
+          countsTowardLimit(project) &&
+          this.teaches(project.course, professor.id),
+      ) &&
+      !(await demandHasSeat(this.prisma, demand.id))
     ) {
       // Num clique duplo, a segunda marcação não pode virar erro.
-      await this.prisma.demandWatcher.createMany({
-        data: [{ demandId: demand.id, professorId: professor.id }],
-        skipDuplicates: true,
-      });
+      await withActiveAccount(this.prisma, professor.userId, (tx) =>
+        tx.demandWatcher.createMany({
+          data: [{ demandId: demand.id, professorId: professor.id }],
+          skipDuplicates: true,
+        }),
+      );
     } else {
       throw new BadRequestException(
-        'O aviso vale só para demandas que estão em projeto de outra disciplina.',
+        'O aviso vale só para demandas sem lugar para mais turmas e em que você ainda não tem projeto.',
       );
     }
 
@@ -258,7 +275,7 @@ export class DemandsService {
       include: DEMAND_INCLUDE,
     });
 
-    return this.mapDemand(updated as DemandWithRelations, professor);
+    return this.mapWithSeat(updated as DemandWithRelations, professor);
   }
 
   async askQuestion(
@@ -281,35 +298,36 @@ export class DemandsService {
 
     const demand = await this.prisma.demand.findUnique({
       where: { id },
-      include: { projects: { include: { milestones: true } } },
     });
 
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (!isDemandAvailable(demand.projects)) {
+    if (!(await demandHasSeat(this.prisma, demand.id))) {
       throw new BadRequestException(
-        'Esta demanda já virou projeto. Fale com a organização pelo contato do projeto.',
+        'A organização já está com todas as turmas que pode receber. Se você tem projeto com ela, fale pelo contato do projeto.',
       );
     }
 
-    await this.prisma.demandQuestion.create({
-      data: {
-        demandId: demand.id,
-        teacherId: professor.id,
-        authorId: professor.userId,
-        text: trimmed,
-        askedAt: new Date(),
-      },
-    });
+    await withActiveAccount(this.prisma, professor.userId, (tx) =>
+      tx.demandQuestion.create({
+        data: {
+          demandId: demand.id,
+          teacherId: professor.id,
+          authorId: professor.userId,
+          text: trimmed,
+          askedAt: new Date(),
+        },
+      }),
+    );
 
     const updated = await this.prisma.demand.findUnique({
       where: { id: demand.id },
       include: DEMAND_INCLUDE,
     });
 
-    return this.mapDemand(updated as DemandWithRelations, professor);
+    return this.mapWithSeat(updated as DemandWithRelations, professor);
   }
 
   private teaches(
@@ -322,13 +340,20 @@ export class DemandsService {
     );
   }
 
+  private async mapWithSeat(
+    demand: DemandWithRelations,
+    currentProfessor: ProfessorWithUser | null,
+  ): Promise<DemandDto> {
+    const hasSeat = await demandHasSeat(this.prisma, demand.id);
+    return this.mapDemand(demand, currentProfessor, hasSeat);
+  }
+
   mapDemand(
     demand: DemandWithRelations,
     currentProfessor: ProfessorWithUser | null,
+    hasSeat: boolean,
   ): DemandDto {
-    const status: DemandStatusDto = isDemandAvailable(demand.projects)
-      ? 'open'
-      : 'in-project';
+    const status: DemandStatusDto = hasSeat ? 'open' : 'full';
 
     const watching = Boolean(
       currentProfessor &&
@@ -336,11 +361,21 @@ export class DemandsService {
     );
 
     let invitation: DemandInvitationDto | undefined = undefined;
-    const alreadyTaken = Boolean(
-      currentProfessor &&
-      demand.projects.some((p) => this.teaches(p.course, currentProfessor.id)),
-    );
-    if (currentProfessor && demand.invitations && !alreadyTaken) {
+    // Vêm do mais recente para o mais antigo. O docente nunca sabe das propostas
+    // dos outros.
+    const mine = currentProfessor
+      ? demand.projects.filter((p) =>
+          this.teaches(p.course, currentProfessor.id),
+        )
+      : [];
+    const myProject = mine.find(isLinked);
+    // Com mais de uma turma: a aceita, depois a enviada, depois as encerradas.
+    const myProposal =
+      mine.find(countsTowardLimit) ??
+      mine.find((p) => p.stage === EstagioProjeto.ENVIADA) ??
+      mine.at(0);
+
+    if (currentProfessor && demand.invitations && mine.length === 0) {
       const inv = demand.invitations.find(
         (i) => i.professorId === currentProfessor.id,
       );
@@ -428,6 +463,13 @@ export class DemandsService {
       clarifications: toClarifications(demand.triageAnswers),
       risks: demand.risks ?? [],
       limitations: demand.limitations ?? [],
+      ...(myProject && { projectId: String(myProject.id) }),
+      ...(myProposal && {
+        myProposal: {
+          id: String(myProposal.id),
+          stage: toProjectStage(myProposal.stage),
+        },
+      }),
     };
 
     if (invitation) {
@@ -448,7 +490,8 @@ export class DemandsService {
         semester: project.course.semester,
         disciplineName: project.course.name,
         teacherName: project.course.professor?.name || '',
-        result: project.outcomeSummary || project.agreedDeliverable || '',
+        result: project.outcomeSummary ?? '',
+        ...toHistoryOutcome(project),
       });
     }
 

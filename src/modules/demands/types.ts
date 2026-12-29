@@ -1,3 +1,6 @@
+import { ProjectStage } from '../projects/projects.stages';
+import { Adoption } from '../projects/projects.steps';
+
 export interface OrganizationRefDto {
   id: string;
   name: string;
@@ -11,6 +14,8 @@ export interface OrganizationHistoryEntryDto {
   disciplineName: string;
   teacherName: string;
   result: string;
+  outcomeAdoption: Adoption | null;
+  deliveryConfirmed: boolean;
 }
 
 export interface OrganizationDto extends OrganizationRefDto {
@@ -58,7 +63,13 @@ export interface ClarificationDto {
   answer: string;
 }
 
-export type DemandStatusDto = 'open' | 'in-project';
+/** `full`: a organização já está com todas as turmas que pode receber. */
+export type DemandStatusDto = 'open' | 'full';
+
+export interface MyProposalDto {
+  id: string;
+  stage: ProjectStage;
+}
 
 export interface ReferenceDto {
   name: string;
@@ -92,6 +103,10 @@ export interface DemandDto {
   /** Limites que a organização contou, como lugar, horário e equipamento. */
   limitations: string[];
   invitation?: DemandInvitationDto;
+  /** Projeto do próprio docente nesta demanda, já aceito pela organização. */
+  projectId?: string;
+  /** A do próprio docente: a aceita, senão a enviada, senão a última encerrada. */
+  myProposal?: MyProposalDto;
 }
 
 export interface DemandDetailDto {

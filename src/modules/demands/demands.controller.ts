@@ -28,7 +28,8 @@ export class DemandsController {
   @Get('menu')
   @ApiOperation({
     summary: 'Listar demandas publicadas no cardápio',
-    description: 'Ficam de fora as que têm projeto em aberto.',
+    description:
+      'Só as que ainda recebem turma. Atingido o limite da organização, todas as demandas dela saem; voltam quando um lugar abre. `myProposal` traz a proposta do próprio docente.',
   })
   async getMenu(@CurrentUser() user: { userId: string }): Promise<DemandDto[]> {
     return this.demandsService.getMenu(user.userId);
@@ -38,7 +39,7 @@ export class DemandsController {
   @ApiOperation({
     summary: 'Obter detalhes de uma demanda do cardápio',
     description:
-      '`projectId` é o projeto mais recente do próprio docente nesta demanda.',
+      '`status` é `open` ou `full` (organização sem lugar). `projectId` é o projeto aceito mais recente do próprio docente nesta demanda, e `demand.myProposal`, a proposta dele com o `stage`.',
   })
   async getDemand(
     @Param('id', ParseIntPipe) id: number,
@@ -50,6 +51,7 @@ export class DemandsController {
   @Post(':id/watch')
   @ApiOperation({
     summary: 'Alternar aviso de liberação (avise-me se liberar)',
+    description: 'Marcar vale só para demanda `full`; desmarcar, sempre.',
   })
   async watch(
     @Param('id', ParseIntPipe) id: number,

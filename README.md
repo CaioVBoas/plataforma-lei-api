@@ -62,13 +62,13 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, uma demanda publicada e três contas, todas com a senha `Senha123!`:
+O seed cria um semestre, uma disciplina, quatro demandas publicadas (uma livre, uma com proposta esperando resposta, uma em negociação e uma com projeto registrado) e três contas, todas com a senha `Senha123!`:
 
-| Papel | E-mail |
-| --- | --- |
-| Docente | `paola.accioly@ufpe.br` |
-| Organização | `renata.vasconcelos@exemplo.org.br` |
-| Organização sem limite de turmas | `marcos.lima@exemplo.org.br` |
+| Papel                            | E-mail                              |
+| -------------------------------- | ----------------------------------- |
+| Docente                          | `paola.accioly@ufpe.br`             |
+| Organização                      | `renata.vasconcelos@exemplo.org.br` |
+| Organização sem limite de turmas | `marcos.lima@exemplo.org.br`        |
 
 Para entrar, use o Swagger ou:
 
@@ -78,13 +78,13 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{
 
 A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: adotar uma demanda (`POST /projects/adopt`) responde `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
 >
 > ```bash
 > docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
 > ```
 >
-> Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
+> Depois, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
 
 ### Catálogo de cadeiras
 
@@ -105,45 +105,45 @@ O catálogo dá contexto à [triagem](#triagem). Ainda não se liga às discipli
 
 O `.env.example` já traz valores que funcionam localmente. Nunca faça commit do `.env`.
 
-| Variável | Para que serve | Obrigatória? | Padrão |
-| --- | --- | --- | --- |
-| `DATABASE_URL` | Conexão com o PostgreSQL (API, migrations e seed) | Sim. No Docker local, o compose a monta com as variáveis `POSTGRES_*` | nenhum |
-| `JWT_SECRET` | Assina os tokens de login | Sim: vazia ou ausente, a API não sobe | nenhum no código; o compose local usa um valor de desenvolvimento |
-| `FRONTEND_URL` | Origens aceitas no CORS, separadas por vírgula | Não | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
-| `PORT` | Porta da API (no Docker local, a porta publicada no host) | Não | `3000` |
-| `APP_ENV` | `production` bloqueia o seed e o `EXPOSE_DEMO_CODE` | Não | sem valor no código; `development` no compose local; `production` fixo no de produção |
-| `RUN_SEED` | `true` roda o seed ao iniciar o container (só no Docker) | Não | `false` |
-| `MAIL_ENABLED` | `true` envia e-mails por SMTP; senão, eles só aparecem no log | Em produção, sim: o código de cadastro e de senha só chega por e-mail | `false` |
-| `SMTP_HOST` | Servidor SMTP | Com `MAIL_ENABLED=true` | nenhum |
-| `SMTP_PORT` | Porta SMTP (`465` usa conexão segura) | Não | `587` |
-| `SMTP_USER` / `SMTP_PASS` | Login no SMTP (`SMTP_PASS` é obrigatória se houver `SMTP_USER`) | Não | sem login |
-| `MAIL_FROM` | Remetente dos e-mails | Com `MAIL_ENABLED=true` | `no-reply@localhost` no modo log |
-| `EXPOSE_DEMO_CODE` | `true` devolve o código de verificação na resposta, para testar sem e-mail | Não. Ignorada com `APP_ENV=production` | `true` no `.env.example`; `false` no compose local |
-| `AI_PROVIDER` | Provedor de IA: `gemini` ou `fake` (simulado, sem rede) | Não: vazia, a API sobe e a IA fica indisponível. `fake` é recusado com `APP_ENV=production` | vazia |
-| `GEMINI_API_KEY` | Chave do Google AI Studio | Com `AI_PROVIDER=gemini` | nenhum |
-| `AI_MODEL` | Modelo do provedor | Não. Prefira uma versão fixa: um apelido `-latest` troca de modelo sozinho | `gemini-3.5-flash-lite` |
-| `AI_BASE_URL` | Endereço da API do provedor | Não | o oficial do Gemini (`.../v1beta`) |
-| `AI_TIMEOUT_MS` | Prazo de cada tentativa, em milissegundos | Não | `30000` |
-| `AI_PRICE_INPUT_PER_MTOK` / `AI_PRICE_OUTPUT_PER_MTOK` | Preço em dólares por milhão de tokens, para calcular o custo registrado | Não. Sem as duas, o custo fica nulo | sem valor |
-| `POSTGRES_USER` | Usuário do container do banco | Não | `postgres` |
-| `POSTGRES_PASSWORD` | Senha do container do banco | Só em produção | `postgres` no compose local |
-| `POSTGRES_DB` | Nome do banco | Não | `plataforma_lei_db` |
-| `POSTGRES_PORT` | Porta do banco no host (compose local) | Não | `5432` |
+| Variável                                               | Para que serve                                                             | Obrigatória?                                                                                | Padrão                                                                                                        |
+| ------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                         | Conexão com o PostgreSQL (API, migrations e seed)                          | Sim. No Docker local, o compose a monta com as variáveis `POSTGRES_*`                       | nenhum                                                                                                        |
+| `JWT_SECRET`                                           | Assina os tokens de login                                                  | Sim: vazia ou ausente, a API não sobe                                                       | nenhum no código; o compose local usa um valor de desenvolvimento                                             |
+| `FRONTEND_URL`                                         | Origens aceitas no CORS, separadas por vírgula                             | Não                                                                                         | `http://localhost:5173`; no compose local, também `http://localhost:8080`; no de produção, `http://localhost` |
+| `PORT`                                                 | Porta da API (no Docker local, a porta publicada no host)                  | Não                                                                                         | `3000`                                                                                                        |
+| `APP_ENV`                                              | `production` bloqueia o seed e o `EXPOSE_DEMO_CODE`                        | Não                                                                                         | sem valor no código; `development` no compose local; `production` fixo no de produção                         |
+| `RUN_SEED`                                             | `true` roda o seed ao iniciar o container (só no Docker)                   | Não                                                                                         | `false`                                                                                                       |
+| `MAIL_ENABLED`                                         | `true` envia e-mails por SMTP; senão, eles só aparecem no log              | Em produção, sim: o código de cadastro e de senha só chega por e-mail                       | `false`                                                                                                       |
+| `SMTP_HOST`                                            | Servidor SMTP                                                              | Com `MAIL_ENABLED=true`                                                                     | nenhum                                                                                                        |
+| `SMTP_PORT`                                            | Porta SMTP (`465` usa conexão segura)                                      | Não                                                                                         | `587`                                                                                                         |
+| `SMTP_USER` / `SMTP_PASS`                              | Login no SMTP (`SMTP_PASS` é obrigatória se houver `SMTP_USER`)            | Não                                                                                         | sem login                                                                                                     |
+| `MAIL_FROM`                                            | Remetente dos e-mails                                                      | Com `MAIL_ENABLED=true`                                                                     | `no-reply@localhost` no modo log                                                                              |
+| `EXPOSE_DEMO_CODE`                                     | `true` devolve o código de verificação na resposta, para testar sem e-mail | Não. Ignorada com `APP_ENV=production`                                                      | `true` no `.env.example`; `false` no compose local                                                            |
+| `AI_PROVIDER`                                          | Provedor de IA: `gemini` ou `fake` (simulado, sem rede)                    | Não: vazia, a API sobe e a IA fica indisponível. `fake` é recusado com `APP_ENV=production` | vazia                                                                                                         |
+| `GEMINI_API_KEY`                                       | Chave do Google AI Studio                                                  | Com `AI_PROVIDER=gemini`                                                                    | nenhum                                                                                                        |
+| `AI_MODEL`                                             | Modelo do provedor                                                         | Não. Prefira uma versão fixa: um apelido `-latest` troca de modelo sozinho                  | `gemini-3.5-flash-lite`                                                                                       |
+| `AI_BASE_URL`                                          | Endereço da API do provedor                                                | Não                                                                                         | o oficial do Gemini (`.../v1beta`)                                                                            |
+| `AI_TIMEOUT_MS`                                        | Prazo de cada tentativa, em milissegundos                                  | Não                                                                                         | `30000`                                                                                                       |
+| `AI_PRICE_INPUT_PER_MTOK` / `AI_PRICE_OUTPUT_PER_MTOK` | Preço em dólares por milhão de tokens, para calcular o custo registrado    | Não. Sem as duas, o custo fica nulo                                                         | sem valor                                                                                                     |
+| `POSTGRES_USER`                                        | Usuário do container do banco                                              | Não                                                                                         | `postgres`                                                                                                    |
+| `POSTGRES_PASSWORD`                                    | Senha do container do banco                                                | Só em produção                                                                              | `postgres` no compose local                                                                                   |
+| `POSTGRES_DB`                                          | Nome do banco                                                              | Não                                                                                         | `plataforma_lei_db`                                                                                           |
+| `POSTGRES_PORT`                                        | Porta do banco no host (compose local)                                     | Não                                                                                         | `5432`                                                                                                        |
 
 `API_IMAGE` e `API_PORT` só existem na VM: veja [docs/deploy.md](docs/deploy.md).
 
 ## Testes e qualidade
 
-| Comando | O que faz |
-| --- | --- |
-| `npm test` | Testes unitários (Jest); não precisam de banco |
-| `npm run test:watch` | Testes unitários em modo watch |
-| `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
-| `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
-| `npm run lint` | O mesmo, corrigindo o que for possível |
-| `npm run build` | Compila para `dist/` |
-| `npm run start:prod` | Executa o que foi compilado |
+| Comando              | O que faz                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `npm test`           | Testes unitários (Jest); não precisam de banco                                                                                                   |
+| `npm run test:watch` | Testes unitários em modo watch                                                                                                                   |
+| `npm run test:cov`   | Testes com relatório em `coverage/`                                                                                                              |
+| `npm run test:e2e`   | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
+| `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI)                                                                                            |
+| `npm run lint`       | O mesmo, corrigindo o que for possível                                                                                                           |
+| `npm run build`      | Compila para `dist/`                                                                                                                             |
+| `npm run start:prod` | Executa o que foi compilado                                                                                                                      |
 
 O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
@@ -196,25 +196,69 @@ test/            teste e2e
 
 Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (estudante).
 
-| Módulo | Prefixo | Responsabilidade | Acesso |
-| --- | --- | --- | --- |
-| `auth` | `/auth` | Cadastro, login e recuperação de senha por código | Público; `/auth/me` exige login |
-| `account` | `/account` | Dados, senha e exclusão da conta do docente | `PROFESSOR` |
-| `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
-| `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
-| `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
-| `demands` | `/demands` | Cardápio, aviso de liberação e perguntas | `PROFESSOR` |
-| `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
-| `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
-| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
-| `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
-| `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
-| `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
-| `triage` | nenhum | Avalia com IA as demandas enviadas, em segundo plano | Só outros módulos |
+| Módulo          | Prefixo                                         | Responsabilidade                                                                                  | Acesso                          |
+| --------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `auth`          | `/auth`                                         | Cadastro, login e recuperação de senha por código                                                 | Público; `/auth/me` exige login |
+| `account`       | `/account`                                      | Dados, senha e exclusão da conta do docente                                                       | `PROFESSOR`                     |
+| `calendar`      | `/calendar`                                     | Semestre atual e seus prazos                                                                      | Qualquer papel, com login       |
+| `skills`        | `/skills`                                       | Catálogo de competências                                                                          | Qualquer papel, com login       |
+| `disciplines`   | `/disciplines`                                  | Turmas do docente e co-docentes                                                                   | `PROFESSOR`                     |
+| `demands`       | `/demands`                                      | Cardápio, aviso de liberação e perguntas                                                          | `PROFESSOR`                     |
+| `demands`       | `/org-portal/demands`                           | Rascunho, envio e respostas da organização                                                        | `ORGANIZATION`                  |
+| `projects`      | `/projects`                                     | Proposta e desistência do docente, plano SIGAA, equipes e etapas                                  | `PROFESSOR`                     |
+| `organizations` | `/organizations`                                | Catálogo de parceiros; o contato só aparece para o docente que teve uma turma aceita              | `PROFESSOR`                     |
+| `orgProfile`    | `/org-portal`                                   | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização                         | `ORGANIZATION`                  |
+| `panel`         | `/projects/:id/panel`                           | Painel da proposta: escopo, entregáveis, datas, histórico e pedidos de ajuste resolvidos          | `PROFESSOR`                     |
+| `panel`         | `/org-portal/projects/:id/panel`                | O mesmo painel, e a criação de pedidos de ajuste                                                  | `ORGANIZATION`                  |
+| `org-portal`    | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos e confirmação da entrega | `ORGANIZATION`                  |
+| `ai`            | nenhum                                          | Chamada ao provedor de IA e registro de cada tentativa                                            | Só outros módulos               |
+| `triage`        | nenhum                                          | Avalia com IA as demandas enviadas, em segundo plano                                              | Só outros módulos               |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
-O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+Fora de produção, o código de verificação pode voltar na resposta, no campo `demoCode`.
+
+### Exclusão de conta
+
+Tudo roda em uma transação, e o token antigo deixa de valer na hora.
+
+- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Turmas com co-docente, propostas, projetos e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Na turma que fica sem ninguém, a proposta enviada ou em negociação vira `withdrawn` sem motivo, e somem as anotações e o plano que não chegou ao SIGAA. As mensagens e os motivos que o docente escreveu somem em qualquer turma, também nas que têm co-docente: `messageAuthorId` e `endReasonAuthorId` dizem de quem é cada texto. O projeto registrado continua. No registro anonimizado continuam o departamento (`department`), a pausa (`paused`) e o número de projetos por semestre (`projectsPerSemester`). Se não sobra nada disso, o cadastro inteiro é apagado.
+- **Organização:** o login, os dados do representante, a logo, a capa e os motivos que ela escreveu ao recusar ou desistir são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As propostas sem resposta viram `withdrawn`, com `endedBy: "organization"` e sem motivo, e o docente continua podendo abri-las. Em qualquer estágio, o projeto vai para o docente com `organizationDeparted: true`. Nenhuma demanda dela volta ao cardápio, mesmo com lugar no limite: as que não têm turma viram rascunho na hora; as que têm viram rascunho quando a última turma desiste ou encerra. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
+
+Os outros textos livres (demanda, pergunta, resposta, plano registrado) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
+
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda e a resposta a pergunta. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+
+### Da proposta ao projeto
+
+| De                      | Ação                                     | Quem                   | Para          |
+| ----------------------- | ---------------------------------------- | ---------------------- | ------------- |
+| `sent`                  | aceitar                                  | organização            | `negotiating` |
+| `sent`                  | recusar                                  | organização            | `refused`     |
+| `sent`                  | desistir                                 | docente                | `withdrawn`   |
+| `negotiating`           | desistir                                 | docente ou organização | `withdrawn`   |
+| `sent`                  | excluir a conta                          | organização            | `withdrawn`   |
+| `sent` ou `negotiating` | excluir a conta, sem co-docente na turma | docente                | `withdrawn`   |
+| `negotiating`           | concluir a etapa `sigaa`                 | docente                | `registered`  |
+
+Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O encerramento é a etapa `closing` dentro de `registered`. A tabela está em `nextStage`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts).
+
+Toda ação que mexe num projeto trava antes a linha da organização e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. A ordem das travas é uma só em toda a API (conta, turmas, organizações, resto) e está escrita em [`projects.locks.ts`](src/modules/projects/projects.locks.ts); código novo que mude `stage` precisa segui-la.
+
+### Painel da proposta
+
+Existe a partir do aceite e é o mesmo para os dois lados. Os dois editam em `negotiating`; em `registered` ele vira leitura, e nos outros estágios responde `404`.
+
+- **Sem cópia de dados.** `deliverables` é o `agreedDeliverable` do projeto e as datas são o `dueAt` das etapas. Só o `scope` é novo: nasce do `scopeNote` da demanda. O prazo do SIGAA não é editável, e a data de uma etapa concluída não muda.
+- **Duas pessoas editando.** O `PATCH` manda a `version` que a pessoa leu e só os campos alterados. Versão velha responde `409` com `code: "PANEL_OUTDATED"` e não grava nada. Pedidos de ajuste não mudam a `version`.
+- **Histórico.** Cada campo alterado gera uma linha, na mesma transação. Ela guarda o lado (`teacher` ou `organization`), nunca o nome.
+- **Conta excluída.** O escopo, os entregáveis e o histórico (que não tem nomes) ficam com o projeto. Os pedidos de ajuste são texto da organização: somem quando ela exclui a conta e ficam quando quem sai é o docente.
+
+As regras de datas estão em [`panel.rules.ts`](src/modules/panel/panel.rules.ts), e a edição usa a mesma trava das propostas.
+
+### Confirmação da entrega
+
+Depois da etapa `closing`, a organização pode confirmar a entrega uma vez, em `POST /org-portal/projects/:id/confirm-delivery`, com um comentário opcional. A confirmação não trava nada: o lugar da turma já voltou no encerramento. O histórico público da organização mostra o resultado, a adoção e se a entrega foi confirmada. O comentário só vai para a organização e os docentes da turma, e continua no projeto se a conta da organização for excluída. Não se guarda quem confirmou.
 
 ### Inteligência artificial
 
@@ -250,14 +294,14 @@ Antes de ligar a IA, rode `npm run catalog:import`: sem o catálogo de cadeiras,
 
 **Quando dá errado**, a demanda segue em análise e nunca é barrada:
 
-| O que houve | O que a fila faz |
-| --- | --- |
-| Cota esgotada ou provedor fora do ar | Tenta de novo sem limite, com espera de 1 minuto que dobra até 1 hora. Cota esgotada pausa a fila toda |
-| Três respostas que não dá para usar | Para e registra erro no log. A organização não consegue reenviar: destrave com `triage:queue` |
-| Sem `AI_PROVIDER`, com `APP_ENV=production` | Não toca nas demandas e registra um erro no log. Anda quando a API reiniciar com a IA configurada |
-| Sem `AI_PROVIDER`, fora de produção | Publica sem competências, com aviso no log |
-| A API caiu no meio | Outro processo, ou ela mesma ao voltar, retoma em até 2 minutos |
-| Retirada, reenviada ou apagada durante a análise | Descarta o resultado antigo |
+| O que houve                                      | O que a fila faz                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Cota esgotada ou provedor fora do ar             | Tenta de novo sem limite, com espera de 1 minuto que dobra até 1 hora. Cota esgotada pausa a fila toda |
+| Três respostas que não dá para usar              | Para e registra erro no log. A organização não consegue reenviar: destrave com `triage:queue`          |
+| Sem `AI_PROVIDER`, com `APP_ENV=production`      | Não toca nas demandas e registra um erro no log. Anda quando a API reiniciar com a IA configurada      |
+| Sem `AI_PROVIDER`, fora de produção              | Publica sem competências, com aviso no log                                                             |
+| A API caiu no meio                               | Outro processo, ou ela mesma ao voltar, retoma em até 2 minutos                                        |
+| Retirada, reenviada ou apagada durante a análise | Descarta o resultado antigo                                                                            |
 
 ```bash
 npm run triage:queue                                         # demandas paradas
@@ -269,18 +313,20 @@ Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as 
 
 ## Glossário do domínio
 
-| Termo | Significado | No código |
-| --- | --- | --- |
-| **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
-| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
-| **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. A organização responde quatro perguntas (o que acontece, quem sofre, o que ajudaria, o que oferece). O envio e a resposta exigem consentimento, gravado com data e versão do texto. O envio passa pela [triagem](#triagem), que escreve título, frase, competências, altura, recorte, riscos e limites. Ela faz no máximo duas perguntas. Demanda devolvida com pergunta é respondida em `POST /org-portal/demands/:id/triage-answer`; pergunta e resposta saem em `clarifications`, para a organização e para o docente | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
-| **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
-| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Uma demanda pode gerar vários projetos ao longo do tempo, mas só um em aberto por vez; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA ou encerrar o projeto devolve a demanda ao cardápio. A disciplina não tem limite de projetos | `Project` |
-| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
-| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
-| **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
+| Termo                      | Significado                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | No código                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `Partner`                                                                               |
+| **Limite de turmas**       | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Contam as turmas em negociação e os projetos registrados ainda não encerrados, somando todas as demandas. Sem limite definido, vale uma turma por demanda. A regra é `hasSeat`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts)                                                                                                                                                                   | `Partner.classLimit`                                                                    |
+| **Demanda**                | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. A organização responde quatro perguntas (o que acontece, quem sofre, o que ajudaria, o que oferece). O envio e a resposta exigem consentimento, gravado com data e versão do texto. O envio passa pela [triagem](#triagem), que escreve título, frase, competências, altura, recorte, riscos e limites. Ela faz no máximo duas perguntas. Demanda devolvida com pergunta é respondida em `POST /org-portal/demands/:id/triage-answer`; pergunta e resposta saem em `clarifications`, para a organização e para o docente | `Demand`, `EtapaSubmissao`                                                              |
+| **Cardápio**               | Demandas publicadas de organizações com lugar para mais uma turma. Atingido o limite, todas as demandas da organização saem; voltam quando um lugar abre                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `GET /demands/menu`                                                                     |
+| **Match Maker**            | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | (frontend)                                                                              |
+| **Avise-me**               | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `POST /demands/:id/watch`                                                               |
+| **Proposta**               | O docente oferece uma turma para a demanda. A organização aceita ou recusa. Várias propostas convivem na mesma demanda, e um docente não vê as dos outros. Turma recusada não propõe de novo para a mesma demanda                                                                                                                                                                                                                                                                                                                                                                                                                            | `Project` com `stage` `ENVIADA`, `EM_NEGOCIACAO`, `RECUSADA` ou `DESISTIDA`             |
+| **Projeto**                | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `Project` com `stage` `REGISTRADA`                                                      |
+| **Etapas**                 | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`projects.steps.ts`](src/modules/projects/projects.steps.ts)                           |
+| **Plano SIGAA**            | Texto da proposta de extensão, pré-preenchido no aceite. Trava quando a etapa do SIGAA é concluída                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts)        |
+| **Painel**                 | O que os dois lados combinam depois do aceite: escopo, entregáveis e datas, com histórico e pedidos de ajuste da organização                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `PanelChange`, `PanelRequest`, [`panel.service.ts`](src/modules/panel/panel.service.ts) |
+| **Co-docente**             | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `CourseProfessor`                                                                       |
 
 O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.
 
