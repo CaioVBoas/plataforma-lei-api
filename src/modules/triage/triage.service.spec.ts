@@ -229,6 +229,7 @@ describe('TriageService', () => {
       step: 'BUSCA',
       reason: 'LIMITE_ATINGIDO',
       retryAfterMs: 60_000,
+      runIds: [1],
     });
   });
 

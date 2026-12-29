@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { FoundPerson, maskText } from '../../common/utils/maskText';
+import { replacePeople } from '../triage/personalData';
 import { AiFailure, AiService } from '../ai/ai.service';
 import {
   TECHNICAL_TEXT_PROMPT,
@@ -21,12 +22,12 @@ export type TechnicalTextResult =
       /** `null` quando não há o que traduzir. */
       technicalText: string | null;
       /**
-       * Pessoas citadas na resposta, de todas as tentativas e sem repetir. Só se
-       * sabe delas depois da chamada: o texto gravado em `AiRun` ainda as traz,
-       * e quem chama precisa tirá-las.
+       * Pessoas citadas na resposta, de todas as tentativas e sem repetir. Já
+       * saíram do que ficou gravado em `AiRun`.
        */
       people: FoundPerson[];
       runId: number;
+      runIds: number[];
     }
   | (AiFailure & { people: FoundPerson[] });
 
@@ -60,6 +61,12 @@ export class TechnicalTextService {
     const people = uniquePeople(seen).filter(
       (person) => maskText(sent.answer, [person]) !== sent.answer,
     );
+    // Só se sabe das pessoas depois da chamada, que já as gravou
+    if (people.length && result.runIds.length) {
+      await this.ai.redactRuns({ id: { in: result.runIds } }, (text) =>
+        replacePeople(text, people),
+      );
+    }
     if (!result.ok) return { ...result, people };
 
     return {
@@ -67,6 +74,7 @@ export class TechnicalTextService {
       technicalText: usefulText(result.data, sent.answer),
       people,
       runId: result.runId,
+      runIds: result.runIds,
     };
   }
 }

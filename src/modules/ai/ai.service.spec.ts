@@ -65,7 +65,12 @@ describe('AiService', () => {
 
     const result = await run({ inputPerMtok: 0.3, outputPerMtok: 2.5 });
 
-    expect(result).toEqual({ ok: true, data: VALID, runId: 1 });
+    expect(result).toEqual({
+      ok: true,
+      data: VALID,
+      runId: 1,
+      runIds: [1],
+    });
     expect(rows()).toEqual([
       {
         demandId: 7,
@@ -101,6 +106,7 @@ describe('AiService', () => {
     await expect(service.run(REQUEST)).resolves.toEqual({
       ok: false,
       reason: 'INDISPONIVEL',
+      runIds: [],
     });
     expect(create).not.toHaveBeenCalled();
   });
@@ -115,7 +121,12 @@ describe('AiService', () => {
     async (_name, invalid) => {
       provider.enqueue(invalid, reply(VALID));
 
-      expect(await run()).toEqual({ ok: true, data: VALID, runId: 2 });
+      expect(await run()).toEqual({
+        ok: true,
+        data: VALID,
+        runId: 2,
+        runIds: [1, 2],
+      });
       expect(rows()).toMatchObject([
         {
           status: 'SAIDA_INVALIDA',
@@ -266,6 +277,7 @@ describe('AiService', () => {
       ok: false,
       reason: 'LIMITE_ATINGIDO',
       retryAfterMs: 60_000,
+      runIds: [1],
     });
     expect(provider.requests).toHaveLength(1);
   });
@@ -296,9 +308,19 @@ describe('AiService', () => {
   it('descarta o resultado e não repete quando o registro não é gravado', async () => {
     create.mockRejectedValue(new Error('A agenda é feita em papel.'));
 
-    expect(await run()).toEqual({ ok: false, reason: 'REGISTRO_FALHOU' });
+    expect(await run()).toEqual({
+      ok: false,
+      reason: 'REGISTRO_FALHOU',
+      runIds: [],
+    });
     expect(provider.requests).toHaveLength(1);
     expect(errorLog).toHaveBeenCalledTimes(1);
     expect(errorLog.mock.calls[0][0]).not.toContain('agenda');
+  });
+
+  it('devolve os registros de todas as tentativas também na falha', async () => {
+    provider.enqueue({ text: ' ' }, { text: ' ' }, { text: ' ' });
+
+    expect(await run()).toMatchObject({ ok: false, runIds: [1, 2, 3] });
   });
 });

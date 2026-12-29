@@ -23,14 +23,36 @@ const TRANSLATED: TechnicalTextOutput = {
 describe('TechnicalTextService', () => {
   let provider: FakeAiProvider;
   let service: TechnicalTextService;
+  /** O que ficou gravado, como o banco guardaria. */
+  let rows: Map<number, Record<string, unknown>>;
 
   beforeEach(() => {
+    rows = new Map();
     jest.useFakeTimers();
     jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
     let id = 0;
     provider = new FakeAiProvider();
     const prisma = {
-      aiRun: { create: () => Promise.resolve({ id: ++id }) },
+      aiRun: {
+        create: ({ data }: { data: Record<string, unknown> }) => {
+          rows.set(++id, { output: null, rawOutput: null, ...data });
+          return Promise.resolve({ id });
+        },
+        findMany: ({ where }: { where: { id: { in: number[] } } }) =>
+          Promise.resolve(
+            where.id.in.map((key) => ({ id: key, ...rows.get(key) })),
+          ),
+        update: ({
+          where,
+          data,
+        }: {
+          where: { id: number };
+          data: Record<string, unknown>;
+        }) => {
+          rows.set(where.id, { ...rows.get(where.id), ...data });
+          return Promise.resolve();
+        },
+      },
     } as unknown as PrismaService;
     service = new TechnicalTextService(
       new AiService(prisma, { provider, prices: null }),
@@ -59,6 +81,7 @@ describe('TechnicalTextService', () => {
       technicalText: TRANSLATED.technicalText,
       people: [],
       runId: 1,
+      runIds: [1],
     });
   });
 
@@ -257,6 +280,7 @@ describe('TechnicalTextService', () => {
       ok: false,
       reason: 'LIMITE_ATINGIDO',
       retryAfterMs: 60_000,
+      runIds: [1],
       people: [],
     });
   });
@@ -337,6 +361,20 @@ describe('TechnicalTextService', () => {
         reason: 'SAIDA_INVALIDA',
         people: [josefa, carla],
       });
+    });
+
+    it.each([
+      ['no sucesso', {}],
+      ['na falha', { technicalText: 'A base usa MySQL.' }],
+    ])('tira o nome de todas as tentativas gravadas %s', async (_n, extra) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        enqueue({ people: [josefa], ...extra });
+      }
+
+      await translate(answer);
+
+      expect(rows.size).toBeGreaterThan(0);
+      expect(JSON.stringify([...rows.values()])).not.toContain('Josefa');
     });
 
     it('informa quem a resposta cita, e só quem está nela', async () => {

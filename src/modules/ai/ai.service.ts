@@ -54,9 +54,12 @@ export interface AiFailure {
   reason: AiFailureReason;
   /** Espera pedida pelo provedor antes de tentar de novo. */
   retryAfterMs?: number;
+  /** Registros de todas as tentativas, na ordem. */
+  runIds: number[];
 }
 
-export type AiResult<T> = { ok: true; data: T; runId: number } | AiFailure;
+export type AiResult<T> =
+  { ok: true; data: T; runId: number; runIds: number[] } | AiFailure;
 
 type AttemptOutcome<T> =
   | { ok: true; data: T; output: Prisma.InputJsonObject; usage: AiGeneration }
@@ -85,15 +88,15 @@ export class AiService {
   }
 
   /**
-   * Reescreve os textos já gravados sobre a demanda, para tirar um dado que só
-   * se descobriu depois de gravar. Lança erro se não conseguir.
+   * Reescreve os textos já gravados, para tirar um dado que só se descobriu
+   * depois de gravar. Lança erro se não conseguir.
    */
   async redactRuns(
-    demandId: number,
+    where: { demandId: number } | { id: { in: number[] } },
     replace: (text: string) => string,
   ): Promise<void> {
     const runs = await this.prisma.aiRun.findMany({
-      where: { demandId },
+      where,
       select: { id: true, input: true, output: true, rawOutput: true },
     });
     for (const { id, input, output, rawOutput } of runs) {
@@ -114,7 +117,7 @@ export class AiService {
     request: AiRunRequest<S>,
   ): Promise<AiResult<z.output<S>>> {
     const { provider } = this.runtime;
-    if (!provider) return { ok: false, reason: 'INDISPONIVEL' };
+    if (!provider) return { ok: false, reason: 'INDISPONIVEL', runIds: [] };
 
     const input = storableInput(request.input);
     let generateRequest: AiGenerateRequest = {
@@ -124,6 +127,7 @@ export class AiService {
       maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     };
 
+    const runIds: number[] = [];
     for (let attempt = 1; ; attempt++) {
       const startedAt = performance.now();
       const outcome = await this.attempt(
@@ -138,8 +142,11 @@ export class AiService {
         attempt,
         latencyMs,
       });
-      if (runId === null) return { ok: false, reason: 'REGISTRO_FALHOU' };
-      if (outcome.ok) return { ok: true, data: outcome.data, runId };
+      if (runId === null) {
+        return { ok: false, reason: 'REGISTRO_FALHOU', runIds };
+      }
+      runIds.push(runId);
+      if (outcome.ok) return { ok: true, data: outcome.data, runId, runIds };
 
       this.logger.warn(
         `${request.kind} da demanda ${request.demandId ?? '-'}: tentativa ${attempt} falhou (${outcome.reason}, registro ${runId}).`,
@@ -155,6 +162,7 @@ export class AiService {
           ok: false,
           reason: outcome.reason,
           retryAfterMs: outcome.retryAfterMs,
+          runIds,
         };
       }
       if (outcome.usage?.stopReason === 'truncated') {

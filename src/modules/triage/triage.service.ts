@@ -104,7 +104,7 @@ export class TriageService {
       search.data.people,
     );
     if (search.data.people.length && request.demandId !== null) {
-      await this.ai.redactRuns(request.demandId, (text) =>
+      await this.ai.redactRuns({ demandId: request.demandId }, (text) =>
         replacePeople(text, search.data.people),
       );
     }

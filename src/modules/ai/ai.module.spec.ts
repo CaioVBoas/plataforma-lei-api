@@ -43,7 +43,11 @@ describe('AiModule', () => {
         input: {},
         schema: z.object({}),
       }),
-    ).resolves.toEqual({ ok: false, reason: 'INDISPONIVEL' });
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'INDISPONIVEL',
+      runIds: [],
+    });
   });
 
   it('consulta as execuções de uma demanda em ordem', async () => {
