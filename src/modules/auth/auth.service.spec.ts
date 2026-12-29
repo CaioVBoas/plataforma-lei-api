@@ -41,7 +41,7 @@ describe('AuthService', () => {
   const prisma = {
     user: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
-      update: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     },
     partner: {
       findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
@@ -697,7 +697,7 @@ describe('AuthService', () => {
         id: 5,
         role: PapelUsuario.DOCENTE,
       });
-      prisma.user.update.mockResolvedValue({ id: 5 });
+      prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       await service.requestPasswordReset({
         role: 'docente',
@@ -712,7 +712,19 @@ describe('AuthService', () => {
         confirm: 'novaSenha123',
       });
 
-      expect(prisma.user.update).toHaveBeenCalledTimes(1);
+      expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('discardCodes apaga só os códigos do e-mail informado', () => {
+      seedCode('senha', 'docente', 'paola.accioly@ufpe.br');
+      seedCode('cadastro', 'organizacao', 'paola.accioly@ufpe.br');
+      seedCode('senha', 'docente', 'outra@ufpe.br');
+
+      service.discardCodes('Paola.Accioly@ufpe.br');
+
+      expect([...service['codes'].keys()]).toEqual([
+        'senha:docente:outra@ufpe.br',
+      ]);
     });
 
     describe('demoCode na resposta', () => {
@@ -884,7 +896,7 @@ describe('AuthService', () => {
           id: 5,
           role: PapelUsuario.DOCENTE,
         });
-        prisma.user.update.mockResolvedValue({ id: 5 });
+        prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
         await service.requestPasswordReset({
           role: 'docente',
@@ -899,7 +911,7 @@ describe('AuthService', () => {
           password: 'novaSenha123',
           confirm: 'novaSenha123',
         });
-        expect(prisma.user.update).toHaveBeenCalledTimes(1);
+        expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
       });
 
       it('o assunto não carrega o código', async () => {

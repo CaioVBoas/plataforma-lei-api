@@ -140,6 +140,8 @@ model Professor {
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
+  messagesWritten Project[]          @relation("MessageAuthor")
+  reasonsWritten  Project[]          @relation("EndReasonAuthor")
 
   @@map("professors")
 }
@@ -177,6 +179,8 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Só quem excluiu a conta tem data; a pré-cadastrada pelo L.E.I. fica nula
+  accountDeletedAt DateTime?
   // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
   classLimit     Int?
 
@@ -393,11 +397,16 @@ model Project {
   endedAt           DateTime?
   endedBy           ParteProjeto?
   endReason         String?          @db.VarChar(500)
+  // Docente que escreveu cada texto, para a exclusão de conta apagar só os dele
+  messageAuthorId   Int?
+  endReasonAuthorId Int?
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
   demand           Demand             @relation(fields: [demandId], references: [id])
   course           Course             @relation(fields: [courseId], references: [id])
+  messageAuthor    Professor?         @relation("MessageAuthor", fields: [messageAuthorId], references: [id], onDelete: SetNull)
+  endReasonAuthor  Professor?         @relation("EndReasonAuthor", fields: [endReasonAuthorId], references: [id], onDelete: SetNull)
   milestones       ProjectMilestone[]
   proposalSections ProposalSection[]
   workloads        Workload[]

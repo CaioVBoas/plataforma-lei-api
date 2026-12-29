@@ -26,6 +26,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CompleteMilestoneDto } from './dto/completeMilestone.dto';
 import { CreateProposalDto } from './dto/createProposal.dto';
 import { EndReasonDto } from './dto/endReason.dto';
+import { ProjectDto } from './dto/project.dto';
 import { UpdatePlanDto } from './dto/updatePlan.dto';
 import { UpdateTeamsDto } from './dto/updateTeams.dto';
 import { ProjectsService } from './projects.service';
@@ -47,7 +48,11 @@ export class ProjectsController {
     description:
       'Cria o projeto com `stage: "sent"`, sem etapas nem plano: eles nascem quando a organização aceita.',
   })
-  @ApiResponse({ status: 201, description: 'Proposta enviada à organização' })
+  @ApiResponse({
+    status: 201,
+    description: 'Proposta enviada à organização',
+    type: ProjectDto,
+  })
   @ApiResponse({
     status: 404,
     description: 'Demanda ou disciplina inexistente',
@@ -65,14 +70,16 @@ export class ProjectsController {
   @ApiOperation({
     summary: 'Listar as propostas e os projetos do docente',
     description:
-      '`stage`: `sent`, `negotiating`, `registered`, `refused` ou `withdrawn`. Recusadas e desistidas continuam na lista, com `endedAt`, `endedBy` e `endReason`.',
+      '`stage`: `sent`, `negotiating`, `registered`, `refused` ou `withdrawn`. Recusadas e desistidas continuam na lista, com `endedAt`, `endedBy` e `endReason`. `organizationDeparted: true` só aparece quando a organização excluiu a conta.',
   })
+  @ApiResponse({ status: 200, type: [ProjectDto] })
   findAll(@CurrentUser() user: AuthUser) {
     return this.projectsService.findAll(user.userId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Workspace do projeto: etapas e seções do plano' })
+  @ApiResponse({ status: 200, type: ProjectDto })
   findOne(
     @CurrentUser() user: AuthUser,
     @Param('id', ParseIntPipe) id: number,
@@ -82,6 +89,7 @@ export class ProjectsController {
 
   @Patch(':id/plan')
   @ApiOperation({ summary: 'Editar o texto do plano SIGAA' })
+  @ApiResponse({ status: 200, type: ProjectDto })
   @ApiResponse({
     status: 422,
     description: 'Proposta ainda não aceita ou plano bloqueado após o SIGAA',
@@ -96,6 +104,7 @@ export class ProjectsController {
 
   @Patch(':id/teams')
   @ApiOperation({ summary: 'Ajustar as equipes alocadas na turma' })
+  @ApiResponse({ status: 200, type: ProjectDto })
   updateTeams(
     @CurrentUser() user: AuthUser,
     @Param('id', ParseIntPipe) id: number,
@@ -110,6 +119,7 @@ export class ProjectsController {
     description:
       'Concluir `sigaa` registra o projeto (`stage: "registered"`), trava o plano e impede a desistência dos dois lados.',
   })
+  @ApiResponse({ status: 200, type: ProjectDto })
   @ApiResponse({
     status: 422,
     description: 'Proposta não aceita, etapa fora de ordem ou dados faltando',

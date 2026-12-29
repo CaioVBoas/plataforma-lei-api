@@ -23,6 +23,8 @@ import {
   Reference,
   DemandQuestion,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import {
@@ -489,48 +491,51 @@ export class OrgDemandsService {
       }
 
       const now = new Date();
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+        tx.demand.update({ where: { id: demandId }, data }),
+      );
     } else {
       const now = new Date();
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        partnerId: partner.id,
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      const created = await withActiveAccount(
+        this.prisma,
+        parseUserId(userId),
+        (tx) => tx.demand.create({ data }),
+      );
       demandId = created.id;
     }
 
@@ -629,14 +634,16 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.demandQuestion.update({
-      where: { id: questionId },
-      data: {
-        answerText: answer,
-        answeredBy,
-        answeredAt: new Date(),
-      },
-    });
+    await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+      tx.demandQuestion.update({
+        where: { id: questionId },
+        data: {
+          answerText: answer,
+          answeredBy,
+          answeredAt: new Date(),
+        },
+      }),
+    );
 
     const updatedDemand = await this.prisma.demand.findUnique({
       where: { id: demandId },

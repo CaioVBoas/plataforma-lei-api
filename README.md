@@ -191,7 +191,18 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
-O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+Fora de produção, o código de verificação pode voltar na resposta, no campo `demoCode`.
+
+### Exclusão de conta
+
+Tudo roda em uma transação, e o token antigo deixa de valer na hora.
+
+- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Turmas com co-docente, propostas, projetos e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Na turma que fica sem ninguém, a proposta enviada ou em negociação vira `withdrawn` sem motivo, e somem as anotações e o plano que não chegou ao SIGAA. As mensagens e os motivos que o docente escreveu somem em qualquer turma, também nas que têm co-docente: `messageAuthorId` e `endReasonAuthorId` dizem de quem é cada texto. O projeto registrado continua. No registro anonimizado continuam o departamento (`department`), a pausa (`paused`) e o número de projetos por semestre (`projectsPerSemester`). Se não sobra nada disso, o cadastro inteiro é apagado.
+- **Organização:** o login, os dados do representante, a logo, a capa e os motivos que ela escreveu ao recusar ou desistir são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As propostas sem resposta viram `withdrawn`, com `endedBy: "organization"` e sem motivo, e o docente continua podendo abri-las. Em qualquer estágio, o projeto vai para o docente com `organizationDeparted: true`. Nenhuma demanda dela volta ao cardápio, mesmo com lugar no limite: as que não têm turma viram rascunho na hora; as que têm viram rascunho quando a última turma desiste ou encerra. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
+
+Os outros textos livres (demanda, pergunta, resposta, plano registrado) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
+
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda e a resposta a pergunta. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
 
 ### Da proposta ao projeto
 
@@ -201,11 +212,13 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 | `sent` | recusar | organização | `refused` |
 | `sent` | desistir | docente | `withdrawn` |
 | `negotiating` | desistir | docente ou organização | `withdrawn` |
+| `sent` | excluir a conta | organização | `withdrawn` |
+| `sent` ou `negotiating` | excluir a conta, sem co-docente na turma | docente | `withdrawn` |
 | `negotiating` | concluir a etapa `sigaa` | docente | `registered` |
 
 Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O encerramento é a etapa `closing` dentro de `registered`. A tabela está em `nextStage`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts).
 
-Toda ação que mexe num projeto passa antes por `lockOrganization`, que trava a linha da organização, e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. Código novo que mude `stage` precisa fazer o mesmo.
+Toda ação que mexe num projeto trava antes a linha da organização e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. A ordem das travas é uma só em toda a API (conta, turmas, organizações, resto) e está escrita em [`projects.locks.ts`](src/modules/projects/projects.locks.ts); código novo que mude `stage` precisa segui-la.
 
 ### Painel da proposta
 
