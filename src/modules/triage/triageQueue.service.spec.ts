@@ -75,11 +75,11 @@ describe('TriageQueue (timers e falhas)', () => {
     jest.restoreAllMocks();
   });
 
-  it('acorda a fila a cada tick', () => {
+  it('acorda a fila a cada tick', async () => {
     const { queue } = build();
     const wake = jest.spyOn(queue, 'wake').mockReturnValue();
 
-    queue.onModuleInit();
+    await queue.onModuleInit();
     jest.advanceTimersByTime(TICK);
     jest.advanceTimersByTime(TICK);
     queue.onModuleDestroy();
@@ -136,7 +136,7 @@ describe('TriageQueue (timers e falhas)', () => {
     );
     const error = jest.spyOn(Logger.prototype, 'error');
 
-    expect(() => queue.onModuleInit()).not.toThrow();
+    await expect(queue.onModuleInit()).resolves.toBeUndefined();
     queue.onModuleDestroy();
     await queue.eraseDepartedPartnersRuns();
 

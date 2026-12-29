@@ -56,10 +56,11 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
       appEnv !== undefined && APP_ENVS_WITHOUT_AI.includes(appEnv);
   }
 
-  onModuleInit() {
+  /** Espera a limpeza da subida: sem isso, o desligamento pode fechar o banco no meio dela. */
+  async onModuleInit() {
     this.timer = setInterval(() => this.wake(), TICK_MS);
     this.timer.unref();
-    void this.eraseDepartedPartnersRuns();
+    await this.eraseDepartedPartnersRuns();
   }
 
   onModuleDestroy() {
