@@ -78,10 +78,10 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{
 
 A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+> O semestre vigente vem do [calendário](#calendário-acadêmico). Se o prazo de vínculo dele já passou, propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed ou a importação de novo restaura a data do arquivo):
 >
 > ```bash
-> docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
+> docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE \"isCurrent\""
 > ```
 >
 > Depois, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
@@ -99,7 +99,20 @@ npm run catalog:import                                        # no host
 docker compose exec api node dist/prisma/importCourseCatalog.js   # no container, inclusive em produção
 ```
 
-O catálogo dá contexto à [triagem](#triagem). Ainda não se liga às disciplinas (`Course`) nem aparece em endpoints.
+O catálogo dá contexto à [triagem](#triagem). `GET /course-catalog/options` lista as cadeiras para o cadastro do docente. Ainda não se liga às turmas (`Course`).
+
+## Calendário acadêmico
+
+Os semestres e prazos ficam em [`prisma/data/academicCalendars.json`](prisma/data/academicCalendars.json). Cada item tem `semester` (como `2027.1`), `current` e as datas `AAAA-MM-DD`, nesta ordem: `startsAt`, `linkDeadline`, `midtermAt`, `finalAt`, `endsAt`. Exatamente um item leva `"current": true`.
+
+Depois de mudar o arquivo:
+
+```bash
+npm run calendar:import                                                              # fora do Docker
+docker compose exec api node dist/src/modules/calendar/importCalendar.cli.js          # na imagem
+```
+
+A importação atualiza cada semestre pelo nome, sem duplicar, e deixa só o marcado como vigente. Um erro no arquivo diz o semestre e a data, e nada é gravado. Semestre que saiu do arquivo continua no banco. Mudar datas não altera as etapas de projetos que já existem. Na imagem, o arquivo vai junto do build: para mudar uma data em produção, gere a imagem de novo. O seed de demonstração usa o mesmo arquivo.
 
 ## Variáveis de ambiente
 
@@ -181,7 +194,7 @@ O script usa bancos próprios (`cimig_zero` e `cimig_upgrade`) e não toca no se
 - **Jest, ESLint e Prettier**: testes e estilo
 
 ```text
-prisma/          schema, migrations, seed e catálogo de cadeiras
+prisma/          schema, migrations, seed, catálogo de cadeiras e calendário acadêmico (data/)
 scripts/         checagem de migrations do CI
 src/
   main.ts        CORS, validação global e Swagger

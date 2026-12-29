@@ -4,6 +4,10 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import * as bcrypt from 'bcryptjs';
 import { toDay } from '../src/common/utils/recifeDay';
 import { buildAcceptedProject } from '../src/modules/projects/projects.rules';
+import {
+  importCalendars,
+  readCalendars,
+} from '../src/modules/calendar/calendarImport';
 
 // Prisma 7 exige driver adapter, igual ao PrismaService da aplicação.
 const prisma = new PrismaClient({
@@ -19,22 +23,11 @@ async function main() {
 
   console.log('Iniciando seed do banco de dados...');
 
-  // 1. Calendário Acadêmico Oficial (2026.2)
-  const calendarDates = {
-    startsAt: new Date('2026-08-03T00:00:00Z'),
-    endsAt: new Date('2026-12-18T00:00:00Z'),
-    linkDeadline: new Date('2026-11-20T00:00:00Z'),
-    midtermAt: new Date('2026-11-27T00:00:00Z'),
-    finalAt: new Date('2026-12-11T00:00:00Z'),
-    isCurrent: true,
-  };
-  const calendar = await prisma.academicCalendar.upsert({
-    where: { semester: '2026.2' },
-    update: calendarDates,
-    create: {
-      semester: '2026.2',
-      ...calendarDates,
-    },
+  // 1. Calendário acadêmico, do mesmo arquivo que a produção importa
+  const calendars = readCalendars();
+  await importCalendars(prisma, calendars);
+  const calendar = await prisma.academicCalendar.findFirstOrThrow({
+    where: { isCurrent: true },
   });
   console.log('Calendário acadêmico criado:', calendar.semester);
 
@@ -137,14 +130,14 @@ async function main() {
   }
   console.log('Competências cadastradas:', skillNames.length);
 
-  // 6. Disciplina lecionada por Paola no semestre 2026.2
+  // 6. Disciplina lecionada por Paola no semestre vigente
   if (teacherUser.professor) {
     const course = await prisma.course.upsert({
       where: {
         professorId_code_semester: {
           professorId: teacherUser.professor.id,
           code: 'IF682',
-          semester: '2026.2',
+          semester: calendar.semester,
         },
       },
       update: {},
@@ -152,7 +145,7 @@ async function main() {
         professorId: teacherUser.professor.id,
         name: 'Desenvolvimento de Software',
         code: 'IF682',
-        semester: '2026.2',
+        semester: calendar.semester,
         enrolledStudents: 35,
         teamSize: 5,
         expectedLevel: NivelCurso.INTERMEDIARIO,
