@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, Prisma, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { lockOrganization } from '../projects/projects.locks';
 import { AiService } from '../ai/ai.service';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
@@ -192,7 +193,8 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
     write: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      // A mesma ordem do envio: primeiro a demanda, depois a fila
+      // A ordem de `projects.locks`: a organização antes da demanda e da fila
+      await lockOrganization(tx, job.demandId);
       const [demand] = await tx.$queryRaw<{ stage: EtapaSubmissao }[]>`
         SELECT stage FROM demands WHERE id = ${job.demandId} FOR UPDATE`;
       const { count } = await tx.triageJob.deleteMany({
