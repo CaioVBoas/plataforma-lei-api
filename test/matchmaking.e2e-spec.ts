@@ -725,13 +725,16 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
 
   it('recalcular põe na fila o que existia antes de ligar a IA', async () => {
     const demandId = await publishDirect(1);
-    await createCourse();
+    const courseId = await createCourse();
     await db.matchJob.deleteMany();
 
     expect(await queue.recalculateAll()).toBeGreaterThan(0);
     await queue.runPending();
 
-    expect(await matchesOf(demandId)).toHaveLength(1);
+    // Docentes do seed também entram no recálculo
+    expect(await matchesOf(demandId)).toContainEqual(
+      expect.objectContaining({ courseId }),
+    );
     const idle = newQueue(new AiService(db, { provider: null, prices: null }));
     expect(await idle.recalculateAll()).toBeNull();
     expect(await db.matchJob.count()).toBe(0);
