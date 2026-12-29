@@ -162,7 +162,7 @@ export class PanelService {
     const { calendar } = project.course;
     if (!calendar) {
       throw new BusinessRuleException(
-        'Não há calendário acadêmico para o semestre da disciplina.',
+        'Não há calendário acadêmico para o semestre da turma.',
       );
     }
     const problem = calendarProblem(

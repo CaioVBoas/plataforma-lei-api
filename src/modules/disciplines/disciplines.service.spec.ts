@@ -345,7 +345,7 @@ describe('DisciplinesService', () => {
       );
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
-      ).rejects.toThrow('Só disciplinas de 2026.2 aceitam convite.');
+      ).rejects.toThrow('Só turmas de 2026.2 aceitam convite.');
       expect(tx.courseProfessor.create).not.toHaveBeenCalled();
     });
 
@@ -360,14 +360,14 @@ describe('DisciplinesService', () => {
       prisma.professor.findFirst.mockResolvedValue({ id: 1 });
       await expect(
         service.inviteCoTeacher('7', 10, 'eu@ufpe.br'),
-      ).rejects.toThrow('Você já é docente desta disciplina.');
+      ).rejects.toThrow('Você já é docente desta turma.');
     });
 
     it('recusa colega já vinculado', async () => {
       prisma.courseProfessor.count.mockResolvedValue(1);
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
-      ).rejects.toThrow('Este colega já está na disciplina.');
+      ).rejects.toThrow('Este colega já está na turma.');
     });
 
     it('recusa convite ao docente principal feito por um co-docente', async () => {
@@ -375,7 +375,7 @@ describe('DisciplinesService', () => {
       prisma.professor.findFirst.mockResolvedValue({ id: 1 });
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
-      ).rejects.toThrow('Este colega já está na disciplina.');
+      ).rejects.toThrow('Este colega já está na turma.');
     });
 
     it('traduz corrida (P2002) em 409', async () => {

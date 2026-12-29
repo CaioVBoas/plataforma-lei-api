@@ -271,7 +271,7 @@ export function buildInitialPlanSections(
   course: PlanSourceCourse,
   teams: number,
 ): { title: string; limit: number; text: string; order: number }[] {
-  const courseName = course.name?.trim() || 'disciplina de extensão';
+  const courseName = course.name?.trim() || 'extensão';
   const students = course.enrolledStudents ?? teams * 5;
   const problem = demand.problem?.trim() || demand.title;
   const description = demand.description?.trim() || problem;
@@ -285,7 +285,7 @@ export function buildInitialPlanSections(
     demand.meetingCadence?.trim() || 'reuniões periódicas de acompanhamento';
 
   const texts = [
-    `Projeto de extensão desenvolvido na disciplina ${courseName} (${teams} ${teams === 1 ? 'equipe' : 'equipes'}) para atender à demanda "${demand.title}". ${description}`,
+    `Projeto de extensão desenvolvido na turma de ${courseName} (${teams} ${teams === 1 ? 'equipe' : 'equipes'}) para atender à demanda "${demand.title}". ${description}`,
     `${problem} Público diretamente impactado: ${audience}.`,
     `Objetivo geral: desenvolver e validar uma solução para "${demand.title}".\n\nObjetivos específicos:\n1. Levantar e validar os requisitos junto ao ponto focal.\n2. Desenvolver e testar a solução em ciclos iterativos.\n3. Documentar e entregar o resultado para uso pela organização.`,
     `Trabalho organizado em ciclos quinzenais com ${cadence}, envolvendo ${students} estudantes distribuídos em ${teams} ${teams === 1 ? 'equipe' : 'equipes'}, com entregas parciais e validação contínua com a organização parceira.`,

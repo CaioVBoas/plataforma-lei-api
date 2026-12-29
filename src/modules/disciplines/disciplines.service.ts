@@ -189,7 +189,7 @@ export class DisciplinesService {
     const current = await this.findAccessible(id, professorId);
     if (current.professorId !== professorId) {
       throw new ConflictException(
-        'Apenas o docente responsável pode excluir a disciplina.',
+        'Apenas o docente responsável pode excluir a turma.',
       );
     }
 
@@ -200,7 +200,7 @@ export class DisciplinesService {
       const projects = await tx.project.count({ where: { courseId: id } });
       if (projects > 0) {
         throw new ConflictException(
-          'Esta disciplina tem propostas ou projetos. Ela fica guardada com o histórico deles.',
+          'Esta turma tem propostas ou projetos. Ela fica guardada com o histórico deles.',
         );
       }
       const teachers = await tx.courseProfessor.findMany({
@@ -236,7 +236,7 @@ export class DisciplinesService {
         select: { semester: true },
       });
       throw new ConflictException(
-        `Só disciplinas de ${current?.semester ?? 'o semestre corrente'} aceitam convite.`,
+        `Só turmas de ${current?.semester ?? 'o semestre corrente'} aceitam convite.`,
       );
     }
 
@@ -252,7 +252,7 @@ export class DisciplinesService {
     }
 
     if (colleague.id === professorId) {
-      throw new ConflictException('Você já é docente desta disciplina.');
+      throw new ConflictException('Você já é docente desta turma.');
     }
     const alreadyIn =
       colleague.id === course.professorId ||
@@ -260,7 +260,7 @@ export class DisciplinesService {
         where: { courseId: id, professorId: colleague.id },
       })) > 0;
     if (alreadyIn) {
-      throw new ConflictException('Este colega já está na disciplina.');
+      throw new ConflictException('Este colega já está na turma.');
     }
 
     try {
@@ -274,7 +274,7 @@ export class DisciplinesService {
     } catch (error) {
       // Dois convites simultâneos para o mesmo colega.
       if (this.isUniqueViolation(error)) {
-        throw new ConflictException('Este colega já está na disciplina.');
+        throw new ConflictException('Este colega já está na turma.');
       }
       throw error;
     }
@@ -305,7 +305,7 @@ export class DisciplinesService {
         },
       });
       if (count === 0) {
-        throw new NotFoundException('Este colega não está na disciplina.');
+        throw new NotFoundException('Este colega não está na turma.');
       }
       const leftWithoutTeacher = await tx.course.count({
         where: {
@@ -316,7 +316,7 @@ export class DisciplinesService {
       });
       if (leftWithoutTeacher > 0) {
         throw new ConflictException(
-          'O docente responsável saiu da plataforma e este é o último da disciplina. Convide outro docente antes de removê-lo.',
+          'O docente responsável saiu da plataforma e este é o último da turma. Convide outro docente antes de removê-lo.',
         );
       }
       await this.matchQueue.teachersLeft(tx, [removed!.id]);
@@ -352,7 +352,7 @@ export class DisciplinesService {
       select: COURSE_SELECT,
     });
     if (!course) {
-      throw new NotFoundException('Disciplina não encontrada.');
+      throw new NotFoundException('Turma não encontrada.');
     }
     return course;
   }
@@ -363,7 +363,7 @@ export class DisciplinesService {
       select: COURSE_SELECT,
     });
     if (!course) {
-      throw new NotFoundException('Disciplina não encontrada.');
+      throw new NotFoundException('Turma não encontrada.');
     }
     return course;
   }
@@ -415,7 +415,7 @@ export class DisciplinesService {
   private rethrowDuplicateCode(error: unknown) {
     if (this.isUniqueViolation(error)) {
       throw new ConflictException(
-        'Você já tem uma disciplina com este código neste semestre.',
+        'Você já tem uma turma com este código neste semestre.',
       );
     }
   }

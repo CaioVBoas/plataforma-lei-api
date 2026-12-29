@@ -88,7 +88,7 @@ export class ProjectsService {
       },
     });
     if (!course) {
-      throw new NotFoundException('Disciplina não encontrada.');
+      throw new NotFoundException('Turma não encontrada.');
     }
 
     await this.assertCourseCanPropose(tx, demand.id, course.id);
@@ -106,7 +106,7 @@ export class ProjectsService {
     await requireOpenSemester(tx, course.semester, new Date());
     if (!demandFitsCourseLevel(demand.level, course.expectedLevel)) {
       throw new BusinessRuleException(
-        'O nível da demanda excede o nível esperado da disciplina.',
+        'O nível da demanda excede o nível esperado da turma.',
       );
     }
 

@@ -179,7 +179,7 @@ export async function requireOpenSemester(
   });
   if (!calendar) {
     throw new BusinessRuleException(
-      'Não há calendário acadêmico para o semestre da disciplina.',
+      'Não há calendário acadêmico para o semestre da turma.',
     );
   }
   // O dia do prazo ainda vale, até a meia-noite de Recife.

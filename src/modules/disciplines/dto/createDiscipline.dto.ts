@@ -21,13 +21,13 @@ export class CreateDisciplineDto {
   @ApiProperty({ example: 'Projeto de Extensão em Software' })
   @Transform(({ value }: { value: unknown }) => trimText(value))
   @IsString()
-  @IsNotEmpty({ message: 'Informe o nome da disciplina.' })
+  @IsNotEmpty({ message: 'Informe o nome da turma.' })
   name: string;
 
   @ApiProperty({ example: 'IF1234' })
   @Transform(({ value }: { value: unknown }) => trimText(value))
   @IsString()
-  @IsNotEmpty({ message: 'Informe o código da disciplina.' })
+  @IsNotEmpty({ message: 'Informe o código da cadeira.' })
   code: string;
 
   @ApiProperty({ enum: COURSE_LEVELS, example: 'intermediate' })
