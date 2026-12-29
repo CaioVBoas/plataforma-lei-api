@@ -350,7 +350,7 @@ A indicação automática tem assunto próprio, "Uma demanda combina com a sua t
 
 `MatchService.match` recebe uma demanda e as turmas de um docente e devolve, por turma, `strength` (`strong`, `good` ou `weak`) e `reason`, uma frase de até 160 caracteres. Ele só avalia: não lê nem grava demanda ou turma. Quem lê e grava é `MatchQueue`, com uma chamada por demanda e docente, das turmas do semestre atual:
 
-- Publicar uma demanda, ou ela voltar ao cardápio, põe na fila todos os docentes com turma. Criar uma turma, ou mudar nome, nível ou competências, apaga o match dela e põe na fila o cardápio inteiro. Entrar como co-docente também.
+- Publicar uma demanda põe na fila todos os docentes com turma. Quando ela volta ao cardápio, entram só os que têm alguma turma do semestre sem match guardado da versão atual do prompt: quem já tem fica com o que tem, sem nova chamada. Criar uma turma, ou mudar nome, nível ou competências, apaga o match dela e põe na fila o cardápio inteiro. Entrar como co-docente também.
 - O resultado fica em `demand_matches`. Só é gravado se a demanda segue no cardápio e a turma não mudou desde o pedido. Cardápio é o mesmo de `GET /demands/menu`: publicada e com lugar (`hasSeat`).
 - `GET /demands/menu` e `GET /demands/:id` devolvem em `match` a melhor turma do docente. O cardápio vem na ordem forte, bom, sem cálculo e fraco; no empate, a publicação mais recente. Nenhuma rota chama a IA.
 - À IA vão título, frase, competências e "O que acontece hoje" sem as pessoas que a triagem encontrou (`anonymousDescription`). O nome da organização e o do ponto focal são trocados por `[organização]`.

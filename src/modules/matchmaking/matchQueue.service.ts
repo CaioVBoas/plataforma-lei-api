@@ -242,13 +242,20 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
       orderBy: MOST_RECENT_FIRST,
       select: { id: true },
     });
-    const professorIds = await teachersThisSemester(tx);
-    await requestMatchJobs(
-      tx,
-      demands.flatMap(({ id }) =>
-        professorIds.map((professorId) => ({ demandId: id, professorId })),
-      ),
-    );
+    const pairs: Pair[] = [];
+    for (const { id } of demands) {
+      // Match guardado desta versão do prompt continua valendo: editar a turma
+      // o apaga. Só entra quem tem turma sem ele.
+      const professorIds = await teachersThisSemester(tx, {
+        matches: {
+          none: { demandId: id, promptVersion: MATCH_PROMPT_VERSION },
+        },
+      });
+      pairs.push(
+        ...professorIds.map((professorId) => ({ demandId: id, professorId })),
+      );
+    }
+    await requestMatchJobs(tx, pairs);
   }
 
   /** O cardápio inteiro, se a turma é do semestre atual. */
@@ -393,15 +400,18 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 }
 
+/** `lacking` restringe a quem tem alguma turma do semestre nessa condição. */
 async function teachersThisSemester(
   tx: Prisma.TransactionClient,
+  lacking: Prisma.CourseWhereInput = {},
 ): Promise<number[]> {
+  const course = { ...CURRENT_COURSE, ...lacking };
   const professors = await tx.professor.findMany({
     where: {
       ...ACTIVE_TEACHER,
       OR: [
-        { courses: { some: CURRENT_COURSE } },
-        { coTaughtCourses: { some: { course: CURRENT_COURSE } } },
+        { courses: { some: course } },
+        { coTaughtCourses: { some: { course } } },
       ],
     },
     orderBy: { id: 'asc' },

@@ -729,6 +729,61 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     ).toBe(3);
   });
 
+  it('a demanda que volta ao cardápio só é comparada por quem ficou sem match', async () => {
+    const demandId = await publishDirect(1);
+    const courseId = await createCourse();
+    const other = await createTeacher();
+    const theirs = await createCourse('Outra', {}, other);
+    await queue.runPending();
+    await db.matchJob.deleteMany();
+
+    const setStage = (stage: EtapaSubmissao) =>
+      db.demand.update({ where: { id: demandId }, data: { stage } });
+    /** Quem, dos dois docentes, entra na fila quando a demanda volta. */
+    const queuedOnReturn = async () => {
+      await setStage(EtapaSubmissao.PUBLICADA);
+      await db.$transaction((tx) => queue.menuChanged(tx, [demandId], []));
+      const jobs = await db.matchJob.findMany({
+        where: { demandId, professorId: { in: [teacher.id, other.id] } },
+      });
+      await db.matchJob.deleteMany();
+      return jobs.map(({ professorId }) => professorId).sort((a, b) => a - b);
+    };
+
+    expect(await queuedOnReturn()).toEqual([]);
+
+    // Competências trocadas com a demanda fora: o match guardado é apagado
+    await setStage(EtapaSubmissao.RASCUNHO);
+    await patchCourse(courseId, { skills: ['Banco de dados'] });
+    expect(await queuedOnReturn()).toEqual([teacher.id]);
+
+    await db.demandMatch.updateMany({
+      where: { courseId: theirs },
+      data: { promptVersion: 'anterior' },
+    });
+    expect(await queuedOnReturn()).toEqual([teacher.id, other.id]);
+  });
+
+  it('turma criada com a demanda fora põe o docente na fila quando ela volta', async () => {
+    const demandId = await publishDirect(1);
+    await createCourse();
+    await queue.runPending();
+    await db.demand.update({
+      where: { id: demandId },
+      data: { stage: EtapaSubmissao.RASCUNHO },
+    });
+    await createCourse('Nova');
+    await db.matchJob.deleteMany();
+    await db.demand.update({
+      where: { id: demandId },
+      data: { stage: EtapaSubmissao.PUBLICADA },
+    });
+
+    await db.$transaction((tx) => queue.menuChanged(tx, [demandId], []));
+
+    expect(await jobsOfTeacher()).toMatchObject([{ demandId }]);
+  });
+
   it('IA fora do ar: o cardápio responde sem match e a fila espera', async () => {
     await publishDirect(1);
     await createCourse();
