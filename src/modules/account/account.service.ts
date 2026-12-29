@@ -124,28 +124,30 @@ export class AccountService {
 
   async deleteAccount(userId: string, dto: DeleteAccountDto): Promise<void> {
     const id = parseUserId(userId);
-    const professor = await this.prisma.professor.findUnique({
-      where: { userId: id },
-      select: {
-        id: true,
-        userId: true,
-        user: { select: { email: true } },
-      },
-    });
 
-    if (!professor) {
-      throw new NotFoundException(PROFESSOR_NOT_FOUND);
-    }
+    const email = await withActiveAccount(this.prisma, id, async (tx) => {
+      // Lido com a conta travada: fora daqui, ela poderia sumir entre a
+      // consulta do docente e a do usuário.
+      const professor = await tx.professor.findUnique({
+        where: { userId: id },
+        select: {
+          id: true,
+          userId: true,
+          user: { select: { email: true } },
+        },
+      });
+      if (!professor) {
+        throw new NotFoundException(PROFESSOR_NOT_FOUND);
+      }
+      if (
+        dto.typedEmail.trim().toLowerCase() !==
+        professor.user.email.toLowerCase()
+      ) {
+        throw new BadRequestException(
+          'Digite o e-mail da conta exatamente como aparece acima.',
+        );
+      }
 
-    if (
-      dto.typedEmail.trim().toLowerCase() !== professor.user.email.toLowerCase()
-    ) {
-      throw new BadRequestException(
-        'Digite o e-mail da conta exatamente como aparece acima.',
-      );
-    }
-
-    await withActiveAccount(this.prisma, professor.userId, async (tx) => {
       await this.deleteOwnRecords(tx, professor.id);
 
       const sharedRecords =
@@ -157,9 +159,10 @@ export class AccountService {
       } else {
         await tx.user.delete({ where: { id: professor.userId } });
       }
+      return professor.user.email;
     });
 
-    this.authService.discardCodes(professor.user.email);
+    this.authService.discardCodes(email);
   }
 
   /**

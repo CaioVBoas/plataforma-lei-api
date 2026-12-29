@@ -283,7 +283,8 @@ describe('AccountService', () => {
         service.deleteAccount('4', { typedEmail: 'outra@ufpe.br' }),
       ).rejects.toThrow(BadRequestException);
 
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.course.findMany).not.toHaveBeenCalled();
+      expect(prisma.user.delete).not.toHaveBeenCalled();
       expect(authService.discardCodes).not.toHaveBeenCalled();
     });
   });
