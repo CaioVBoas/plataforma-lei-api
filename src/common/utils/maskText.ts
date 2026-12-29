@@ -16,3 +16,11 @@ export function maskText(text: string, people: FoundPerson[] = []): string {
 export function hasMask(text: string): boolean {
   return /\[[^\]]*\]/.test(text);
 }
+
+const LINK =
+  /\b(?:https?:\/\/|www\.)\S*|\b[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z]{2,}\b/gi;
+
+/** Endereços de site e domínios, como `exemplo.org` ou `https://exemplo.org`. */
+export function linksIn(text: string): string[] {
+  return text.match(LINK) ?? [];
+}

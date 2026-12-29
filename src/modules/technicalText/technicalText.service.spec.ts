@@ -193,6 +193,63 @@ describe('TechnicalTextService', () => {
     ).toMatchObject({ technicalText, runId: 1 });
   });
 
+  it('não troca 1,5 mil por 15 mil', async () => {
+    const terms = [
+      { plain: 'Mandamos para 1,5 mil pessoas', technical: 'envio em massa' },
+    ];
+    enqueue({
+      terms,
+      technicalText: 'O envio em massa atinge 15 mil pessoas.',
+    });
+    enqueue({
+      terms,
+      technicalText: 'O envio em massa atinge 1,5 mil pessoas.',
+    });
+
+    expect(await translate('Mandamos para 1,5 mil pessoas.')).toMatchObject({
+      technicalText: 'O envio em massa atinge 1,5 mil pessoas.',
+      runId: 2,
+    });
+  });
+
+  it('aceita número por extenso virando algarismo', async () => {
+    const technicalText = 'A equipe tem 2 voluntários.';
+    enqueue({
+      terms: [{ plain: 'Somos dois voluntários', technical: 'equipe' }],
+      technicalText,
+    });
+
+    expect(await translate('Somos dois voluntários.')).toMatchObject({
+      technicalText,
+      runId: 1,
+    });
+  });
+
+  describe('link', () => {
+    it.each([
+      ['com http', 'Veja http://exemplo.org/doacoes.'],
+      ['com www.', 'Veja www.exemplo.org.'],
+      ['com domínio que a resposta não traz', 'Veja exemplo.org.'],
+    ])('recusa versão %s e tenta de novo', async (_name, sentence) => {
+      enqueue({ technicalText: `${TRANSLATED.technicalText} ${sentence}` });
+      enqueue({});
+
+      expect(await translate()).toMatchObject({
+        technicalText: TRANSLATED.technicalText,
+        runId: 2,
+      });
+    });
+
+    it('aceita domínio que está na resposta', async () => {
+      const technicalText = `${TRANSLATED.technicalText} Veja exemplo.org.`;
+      enqueue({ technicalText });
+
+      expect(
+        await translate(`${ANSWER} Nosso site é exemplo.org.`),
+      ).toMatchObject({ technicalText, runId: 1 });
+    });
+  });
+
   it('repassa a falha da IA sem lançar erro', async () => {
     provider.enqueue(new AiProviderError('rate-limit', '429', 60_000));
 
@@ -200,6 +257,7 @@ describe('TechnicalTextService', () => {
       ok: false,
       reason: 'LIMITE_ATINGIDO',
       retryAfterMs: 60_000,
+      people: [],
     });
   });
 
@@ -234,17 +292,50 @@ describe('TechnicalTextService', () => {
       },
     );
 
-    it('recusa versão que repete a doença de alguém', async () => {
+    it.each([
+      ['no começo da frase', 'Josefa confirma que o acesso é restrito.'],
+      ['depois de um ponto', 'Os dados ficam guardados. Exemplo cuida deles.'],
+      ['como sobrenome no meio', 'A responsável, Silva, cuida dos dados.'],
+    ])('recusa versão com palavra do nome, %s', async (_place, sentence) => {
+      enqueue({
+        people: [josefa],
+        technicalText: `${TRANSLATED.technicalText} ${sentence}`,
+      });
+      enqueue({ people: [josefa] });
+
+      expect(await translate(answer)).toMatchObject({
+        technicalText: TRANSLATED.technicalText,
+        runId: 2,
+      });
+    });
+
+    it('não devolve versão quando a IA aponta doença de alguém', async () => {
       const health = { kind: 'SAUDE' as const, excerpt: 'pressão alta' };
       enqueue({
         people: [josefa, health],
         technicalText: `${TRANSLATED.technicalText} A responsável tem pressão alta.`,
       });
-      enqueue({ people: [josefa, health] });
 
       expect(await translate(`${answer} Ela tem pressão alta.`)).toMatchObject({
-        technicalText: TRANSLATED.technicalText,
-        runId: 2,
+        ok: true,
+        technicalText: null,
+        runId: 1,
+      });
+    });
+
+    it('na falha, informa as pessoas de todas as tentativas, sem repetir', async () => {
+      const carla = { kind: 'NOME' as const, excerpt: 'Carla Exemplo' };
+      const broken = `${TRANSLATED.technicalText} A base usa MySQL.`;
+      enqueue({ people: [josefa], technicalText: broken });
+      enqueue({ people: [josefa, carla], technicalText: broken });
+      enqueue({ people: [josefa], technicalText: broken });
+
+      expect(
+        await translate(`${answer} Carla Exemplo também ajuda.`),
+      ).toMatchObject({
+        ok: false,
+        reason: 'SAIDA_INVALIDA',
+        people: [josefa, carla],
       });
     });
 

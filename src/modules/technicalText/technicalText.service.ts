@@ -21,13 +21,14 @@ export type TechnicalTextResult =
       /** `null` quando não há o que traduzir. */
       technicalText: string | null;
       /**
-       * Pessoas citadas na resposta. Só se sabe delas depois da chamada: o
-       * texto gravado em `AiRun` ainda as traz, e quem chama precisa tirá-las.
+       * Pessoas citadas na resposta, de todas as tentativas e sem repetir. Só se
+       * sabe delas depois da chamada: o texto gravado em `AiRun` ainda as traz,
+       * e quem chama precisa tirá-las.
        */
       people: FoundPerson[];
       runId: number;
     }
-  | AiFailure;
+  | (AiFailure & { people: FoundPerson[] });
 
 @Injectable()
 export class TechnicalTextService {
@@ -40,6 +41,7 @@ export class TechnicalTextService {
     answer,
   }: TechnicalTextRequest): Promise<TechnicalTextResult> {
     const sent = { question: maskText(question), answer: maskText(answer) };
+    const seen: FoundPerson[] = [];
     const result = await this.ai.run({
       kind: 'TRADUCAO',
       demandId,
@@ -49,20 +51,30 @@ export class TechnicalTextService {
       },
       input: sent,
       schema: technicalTextSchema.superRefine((output, issues) => {
+        seen.push(...output.people);
         for (const message of findProblems(output, sent.answer)) {
           issues.addIssue({ code: 'custom', message });
         }
       }),
     });
-    if (!result.ok) return result;
+    const people = uniquePeople(seen).filter(
+      (person) => maskText(sent.answer, [person]) !== sent.answer,
+    );
+    if (!result.ok) return { ...result, people };
 
     return {
       ok: true,
       technicalText: usefulText(result.data, sent.answer),
-      people: result.data.people.filter(
-        (person) => maskText(sent.answer, [person]) !== sent.answer,
-      ),
+      people,
       runId: result.runId,
     };
   }
+}
+
+/** Mantém a ordem da primeira vez em que cada pessoa aparece. */
+function uniquePeople(people: FoundPerson[]): FoundPerson[] {
+  const byKey = new Map(
+    people.map((person) => [`${person.kind}:${person.excerpt}`, person]),
+  );
+  return [...byKey.values()];
 }
