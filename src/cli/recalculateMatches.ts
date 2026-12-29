@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
+import { AiQuota } from '../modules/ai/aiQuota';
 import { AiService } from '../modules/ai/ai.service';
 import { createAiRuntime } from '../modules/ai/aiRuntime';
 import { CourseCatalogService } from '../modules/courseCatalog/courseCatalog.service';
@@ -16,6 +17,7 @@ async function main() {
       prisma,
       matchService,
       ai,
+      new AiQuota(),
     ).recalculateAll();
     if (queued === null) {
       throw new Error('IA não configurada (AI_PROVIDER): nada entrou na fila.');

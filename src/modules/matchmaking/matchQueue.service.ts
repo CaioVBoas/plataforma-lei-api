@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { EtapaSubmissao, MatchJob, Prisma } from '@prisma/client';
+import { hideNames, ORGANIZATION_MARK } from '../../common/utils/hideNames';
 import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
+import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
-import { replaceLiteral } from '../triage/literalText';
 import { inviteStrongMatches } from './automaticInvitations';
 import { MatchService } from './match.service';
 import { MATCH_PROMPT_VERSION } from './match.prompt';
@@ -16,7 +17,6 @@ import {
 } from './matchScope';
 import { STORED_STRENGTH } from './matchStrength';
 
-const HIDDEN_NAME = '[organização]';
 /** Chave da trava que põe em ordem os pedidos de match. */
 const REQUEST_LOCK = 89;
 
@@ -41,8 +41,9 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     prisma: PrismaService,
     private readonly matchService: MatchService,
     private readonly ai: AiService,
+    quota: AiQuota,
   ) {
-    super(prisma, Prisma.raw('match_jobs'));
+    super(prisma, Prisma.raw('match_jobs'), quota);
   }
 
   /** Na transação que publica a demanda. */
@@ -261,12 +262,11 @@ async function currentCourses(
  * organização escreveu, com as pessoas. O nome dela e o do ponto focal saem.
  */
 function toMatchDemand(demand: DemandToMatch): MatchDemand {
-  const names = [demand.partner.name, demand.partner.focalName ?? ''];
   const hide = (text: string) =>
-    names.reduce(
-      (hidden, name) => replaceLiteral(hidden, name, HIDDEN_NAME),
-      text,
-    );
+    hideNames(text, [
+      { name: demand.partner.name, mark: ORGANIZATION_MARK },
+      { name: demand.partner.focalName ?? '', mark: ORGANIZATION_MARK },
+    ]);
   return {
     id: demand.id,
     title: hide(demand.title),

@@ -38,9 +38,20 @@ describe('TechnicalTextService', () => {
           rows.set(++id, { output: null, rawOutput: null, ...data });
           return Promise.resolve({ id });
         },
-        findMany: ({ where }: { where: { id: { in: number[] } } }) =>
+        findMany: ({
+          where,
+        }: {
+          where: { id?: { in: number[] }; demandId?: number; kind?: string };
+        }) =>
           Promise.resolve(
-            where.id.in.map((key) => ({ id: key, ...rows.get(key) })),
+            [...rows]
+              .filter(([key, row]) =>
+                where.id
+                  ? where.id.in.includes(key)
+                  : row.demandId === where.demandId &&
+                    (where.kind === undefined || row.kind === where.kind),
+              )
+              .map(([key, row]) => ({ id: key, ...row })),
           ),
         update: ({
           where,

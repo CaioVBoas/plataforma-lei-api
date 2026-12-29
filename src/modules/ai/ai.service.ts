@@ -92,14 +92,21 @@ export class AiService {
    * depois de gravar. Lança erro se não conseguir.
    */
   async redactRuns(
-    where: { demandId: number } | { id: { in: number[] } },
+    where:
+      { demandId: number; kind?: TipoExecucaoIa } | { id: { in: number[] } },
     replace: (text: string) => string,
   ): Promise<void> {
     const runs = await this.prisma.aiRun.findMany({
       where,
-      select: { id: true, input: true, output: true, rawOutput: true },
+      select: {
+        id: true,
+        input: true,
+        output: true,
+        rawOutput: true,
+        error: true,
+      },
     });
-    for (const { id, input, output, rawOutput } of runs) {
+    for (const { id, input, output, rawOutput, error } of runs) {
       await this.prisma.aiRun.update({
         where: { id },
         data: {
@@ -108,6 +115,7 @@ export class AiService {
             ? {}
             : { output: replaceStrings(output, replace) }),
           rawOutput: rawOutput && replace(rawOutput),
+          error: error && replace(error),
         },
       });
     }

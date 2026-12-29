@@ -2,6 +2,7 @@ import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AiFailure } from './ai.service';
+import { AiQuota } from './aiQuota';
 
 const TICK_MS = 15_000;
 /**
@@ -44,12 +45,12 @@ export abstract class AiJobQueue<
   protected readonly logger: Logger;
   private timer?: NodeJS.Timeout;
   private running = false;
-  /** A cota é da chave, não do pedido: esgotada, os outros também esperam. */
-  private quotaResetAt = 0;
 
   protected constructor(
     protected readonly prisma: PrismaService,
     private readonly table: Prisma.Sql,
+    /** A cota do provedor, compartilhada pelas filas: esgotada, todas esperam. */
+    protected readonly quota: AiQuota,
     /** Que linhas podem ser reservadas. */
     private readonly claimable = Prisma.sql`TRUE`,
   ) {
@@ -90,7 +91,7 @@ export abstract class AiJobQueue<
     if (this.running || this.isPaused()) return;
     this.running = true;
     try {
-      while (clock().getTime() >= this.quotaResetAt) {
+      while (clock().getTime() >= this.quota.resetAtMs) {
         const job = await this.claim(clock());
         if (!job) return;
         await this.process(job, clock);
@@ -175,8 +176,9 @@ export abstract class AiJobQueue<
       failure?.retryAfterMs ?? 0,
     );
     if (failure?.reason === 'LIMITE_ATINGIDO') {
-      this.quotaResetAt =
-        now.getTime() + (failure.retryAfterMs ?? FIRST_WAIT_MS);
+      this.quota.pauseUntil(
+        now.getTime() + (failure.retryAfterMs ?? FIRST_WAIT_MS),
+      );
     }
     await this.save(job.id, {
       failures: job.failures + 1,

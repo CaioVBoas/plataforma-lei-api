@@ -1,4 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import {
+  CONTACT_MARK,
+  HiddenName,
+  hideNames,
+  ORGANIZATION_MARK,
+} from '../../common/utils/hideNames';
 import { FoundPerson, maskText } from '../../common/utils/maskText';
 import { replacePeople } from '../triage/personalData';
 import { AiFailure, AiService } from '../ai/ai.service';
@@ -9,11 +15,22 @@ import {
 } from './technicalText.prompt';
 import { findProblems, usefulText } from './technicalTextCheck';
 
+/** Como a organização aparece no banco. */
+export interface PartnerNames {
+  name: string;
+  focalName: string | null;
+}
+
 export interface TechnicalTextRequest {
   demandId: number | null;
   question: string;
   /** A resposta da organização. */
   answer: string;
+  /**
+   * Nome da organização e do ponto focal: saem antes da IA e voltam só ao texto
+   * que o docente lê. Sem ele (a avaliação), nada é ocultado.
+   */
+  partner?: PartnerNames;
 }
 
 export type TechnicalTextResult =
@@ -40,8 +57,13 @@ export class TechnicalTextService {
     demandId,
     question,
     answer,
+    partner,
   }: TechnicalTextRequest): Promise<TechnicalTextResult> {
-    const sent = { question: maskText(question), answer: maskText(answer) };
+    const names = partner ? namesToHide(partner) : [];
+    const sent = {
+      question: maskText(hideNames(question, names)),
+      answer: maskText(hideNames(answer, names)),
+    };
     const seen: FoundPerson[] = [];
     const result = await this.ai.run({
       kind: 'TRADUCAO',
@@ -61,22 +83,44 @@ export class TechnicalTextService {
     const people = uniquePeople(seen).filter(
       (person) => maskText(sent.answer, [person]) !== sent.answer,
     );
-    // Só se sabe das pessoas depois da chamada, que já as gravou
-    if (people.length && result.runIds.length) {
-      await this.ai.redactRuns({ id: { in: result.runIds } }, (text) =>
-        replacePeople(text, people),
+    // Só se sabe das pessoas depois da chamada, que já as gravou. Com demanda,
+    // vale para as tentativas de todas as perguntas dela, não só desta chamada.
+    if (people.length && (demandId !== null || result.runIds.length)) {
+      await this.ai.redactRuns(
+        demandId === null
+          ? { id: { in: result.runIds } }
+          : { demandId, kind: 'TRADUCAO' },
+        (text) => replacePeople(text, people),
       );
     }
     if (!result.ok) return { ...result, people };
 
+    const technicalText = usefulText(result.data, sent.answer);
     return {
       ok: true,
-      technicalText: usefulText(result.data, sent.answer),
+      technicalText:
+        technicalText === null ? null : restoreNames(technicalText, partner),
       people,
       runId: result.runId,
       runIds: result.runIds,
     };
   }
+}
+
+/** Nome mais comprido primeiro: "Escola Ana Lima" não pode perder o pedaço para o ponto focal. */
+function namesToHide(partner: PartnerNames): HiddenName[] {
+  return [
+    { name: partner.name, mark: ORGANIZATION_MARK },
+    { name: partner.focalName ?? '', mark: CONTACT_MARK },
+  ].sort((a, b) => b.name.length - a.name.length);
+}
+
+/** Devolve os nomes às marcas. Só o texto que o docente lê passa por aqui. */
+function restoreNames(text: string, partner?: PartnerNames): string {
+  if (!partner) return text;
+  return text
+    .replaceAll(ORGANIZATION_MARK, () => partner.name)
+    .replaceAll(CONTACT_MARK, () => 'ponto focal');
 }
 
 /** Mantém a ordem da primeira vez em que cada pessoa aparece. */

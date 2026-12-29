@@ -21,6 +21,7 @@ import {
   AiProvider,
   AiProviderError,
 } from './../src/modules/ai/aiProvider';
+import { AiQuota } from './../src/modules/ai/aiQuota';
 import { AiService } from './../src/modules/ai/ai.service';
 import { AI_RUNTIME } from './../src/modules/ai/aiRuntime';
 import { MatchQueue } from './../src/modules/matchmaking/matchQueue.service';
@@ -189,6 +190,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       service,
       config,
       app.get(MatchQueue),
+      new AiQuota(),
     );
 
   async function createOrganization() {

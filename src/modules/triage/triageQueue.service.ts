@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, Prisma, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobProgress } from '../ai/aiJobQueue';
+import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { publishAsWritten, writeTriage } from './triageOutcome';
@@ -23,8 +24,14 @@ export class TriageQueue extends AiJobQueue<TriageJob, Failure> {
     private readonly ai: AiService,
     config: ConfigService,
     private readonly matchQueue: MatchQueue,
+    quota: AiQuota,
   ) {
-    super(prisma, Prisma.raw('triage_jobs'), Prisma.sql`"flaggedAt" IS NULL`);
+    super(
+      prisma,
+      Prisma.raw('triage_jobs'),
+      quota,
+      Prisma.sql`"flaggedAt" IS NULL`,
+    );
     this.isProduction = config.get<string>('APP_ENV') === 'production';
   }
 

@@ -19,6 +19,7 @@ import {
   AiGeneration,
   AiProviderError,
 } from './../src/modules/ai/aiProvider';
+import { AiQuota } from './../src/modules/ai/aiQuota';
 import { AiService } from './../src/modules/ai/ai.service';
 import { AI_RUNTIME } from './../src/modules/ai/aiRuntime';
 import {
@@ -238,7 +239,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
   });
 
   const newQueue = (service = app.get(AiService)) =>
-    new MatchQueue(db, app.get(MatchService), service);
+    new MatchQueue(db, app.get(MatchService), service, new AiQuota());
 
   async function ensureCurrentSemester() {
     const current = await db.academicCalendar.findFirst({
@@ -792,6 +793,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         db,
         app.get(TechnicalTextService),
         app.get(AiService),
+        new AiQuota(),
       );
 
     afterEach(async () => {

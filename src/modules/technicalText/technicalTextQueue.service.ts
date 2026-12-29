@@ -1,19 +1,28 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, TechnicalTextJob } from '@prisma/client';
+import { FoundPerson } from '../../common/utils/maskText';
 import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
+import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { TechnicalTextService } from './technicalText.service';
 
+/** O que a fila precisa para desistir: a demanda e as pessoas já achadas. */
+type Failure = JobFailure & { demandId: number; people: FoundPerson[] };
+
+/** Troca o texto das tentativas que ficaram sem uso e sem nome. */
+const ERASED = '[apagado]';
+
 /** Escreve em segundo plano o que está em `technical_text_jobs`. */
 @Injectable()
-export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob> {
+export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
   constructor(
     prisma: PrismaService,
     private readonly technicalText: TechnicalTextService,
     private readonly ai: AiService,
+    quota: AiQuota,
   ) {
-    super(prisma, Prisma.raw('technical_text_jobs'));
+    super(prisma, Prisma.raw('technical_text_jobs'), quota);
   }
 
   /** Na transação que grava a resposta, depois de gravá-la. */
@@ -46,18 +55,32 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob> {
     });
   }
 
-  protected async giveUp(job: TechnicalTextJob): Promise<void> {
+  protected async giveUp(
+    job: TechnicalTextJob,
+    _progress: JobProgress,
+    failure: Failure,
+  ): Promise<void> {
     await this.prisma.technicalTextJob.deleteMany({ where: { id: job.id } });
+    // Com nome identificado, as tentativas já saíram dos nomes; sem ele, o texto todo sai
+    if (!failure.people.length) {
+      await this.ai.redactRuns(
+        { demandId: failure.demandId, kind: 'TRADUCAO' },
+        () => ERASED,
+      );
+    }
     this.logger.error(
       `${this.subject(job)}: desisti depois de respostas sem uso. O docente vê só o original.`,
     );
   }
 
-  protected async handle(
-    job: TechnicalTextJob,
-  ): Promise<JobFailure | undefined> {
+  protected async handle(job: TechnicalTextJob): Promise<Failure | undefined> {
     const question = await this.prisma.demandQuestion.findUnique({
       where: { id: job.questionId },
+      include: {
+        demand: {
+          select: { partner: { select: { name: true, focalName: true } } },
+        },
+      },
     });
     if (!question?.answerText) {
       await this.prisma.technicalTextJob.deleteMany({ where: { id: job.id } });
@@ -68,8 +91,16 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob> {
       demandId: question.demandId,
       question: question.text,
       answer: question.answerText,
+      partner: question.demand.partner,
     });
-    if (!result.ok) return result;
+    if (!result.ok) {
+      return {
+        reason: result.reason,
+        retryAfterMs: result.retryAfterMs,
+        demandId: question.demandId,
+        people: result.people,
+      };
+    }
 
     await this.prisma.$transaction(async (tx) => {
       // A mesma ordem de quem responde: primeiro a pergunta, depois a fila

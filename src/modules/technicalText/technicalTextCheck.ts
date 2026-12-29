@@ -1,8 +1,12 @@
 import { includesWords } from '../../common/utils/includesWords';
+import { CONTACT_MARK, ORGANIZATION_MARK } from '../../common/utils/hideNames';
 import { hasMask, linksIn, maskText } from '../../common/utils/maskText';
 import { normalizeText } from '../triage/literalText';
 import { hasContact } from '../triage/personalData';
 import { TechnicalTextOutput } from './technicalText.prompt';
+
+/** As marcas de nome que a própria versão pode repetir: voltam a ser nomes depois da conferência. */
+const OWN_MARKS = [ORGANIZATION_MARK, CONTACT_MARK];
 
 const NUMBER = /\d+(?:[.,]\d+)*/g;
 // "um" e "uma" ficam de fora: quase sempre são artigo
@@ -89,6 +93,9 @@ export function findProblems(
     ...missingFrom(numbersOf(source), numbersOf(text)).map(
       (number) => `número sem origem: ${number}`,
     ),
+    ...OWN_MARKS.filter(
+      (mark) => text.includes(mark) && !source.includes(mark),
+    ).map((mark) => `marca sem origem: ${mark}`),
     ...personWords(output.people)
       .filter((word) => includesWords(text, word))
       .map((word) => `palavra de nome de pessoa: ${word}`),
@@ -101,7 +108,7 @@ export function findProblems(
       )
       .map((name) => `nome sem origem: ${name}`),
     ...(hasContact(text) ||
-    hasMask(text) ||
+    hasMask(withoutOwnMarks(text)) ||
     maskText(text, output.people) !== text
       ? ['versão com dado pessoal']
       : []),
@@ -112,6 +119,11 @@ export function findProblems(
 function isInAnswer(link: string, answer: string): boolean {
   if (/^(?:https?:\/\/|www\.)/i.test(link)) return false;
   return answer.toLowerCase().includes(link.toLowerCase());
+}
+
+/** Tira as marcas da própria versão, para o resto contar como antes. */
+function withoutOwnMarks(text: string): string {
+  return OWN_MARKS.reduce((rest, mark) => rest.replaceAll(mark, ' '), text);
 }
 
 function hasAny(text: string, words: string[]): boolean {

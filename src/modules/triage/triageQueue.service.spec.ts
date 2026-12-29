@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EtapaSubmissao, TriageJob } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { TriageService } from './triage.service';
@@ -53,6 +54,7 @@ function build() {
     { isAvailable: true } as unknown as AiService,
     new ConfigService(),
     { demandPublished: jest.fn(), wake: jest.fn() } as unknown as MatchQueue,
+    new AiQuota(),
   );
   return { queue, prisma, triage };
 }
