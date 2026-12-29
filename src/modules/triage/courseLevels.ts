@@ -54,13 +54,14 @@ export function earliestPeriods(courses: CatalogCourse[]): Map<string, number> {
 }
 
 /**
- * PROVISÓRIO até o PO decidir. Recebe os períodos das cadeiras indicadas.
- * Intermediário é o padrão. Avançado, só quando não sobra cadeira do começo ou
- * do meio do curso; iniciante, só quando todas são do começo.
+ * Recebe os períodos das cadeiras indicadas e vale a que vem mais cedo: a
+ * partir do 2º período, a turma já faz projeto de software. Sem período
+ * conhecido, intermediário.
  */
 export function levelOfDemand(periods: number[]): NivelCurso {
   if (!periods.length) return 'INTERMEDIARIO';
-  if (Math.min(...periods) >= FIRST_ADVANCED_PERIOD) return 'AVANCADO';
-  if (Math.max(...periods) <= LAST_INTRO_PERIOD) return 'INICIANTE';
+  const earliest = Math.min(...periods);
+  if (earliest <= LAST_INTRO_PERIOD) return 'INICIANTE';
+  if (earliest >= FIRST_ADVANCED_PERIOD) return 'AVANCADO';
   return 'INTERMEDIARIO';
 }

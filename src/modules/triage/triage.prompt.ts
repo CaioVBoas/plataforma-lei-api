@@ -4,7 +4,7 @@ import { SKILL_VOCABULARY } from '../skills/skillVocabulary';
 import { courseTexts, describePrograms } from './passages';
 
 /** Mude a cada alteração neste arquivo, nos schemas ou nas regras do serviço. */
-export const TRIAGE_PROMPT_VERSION = 'triagem-8';
+export const TRIAGE_PROMPT_VERSION = 'triagem-9';
 
 export const MAX_CANDIDATES = 12;
 

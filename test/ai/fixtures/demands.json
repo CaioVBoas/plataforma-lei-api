@@ -28,7 +28,7 @@
         "sistemas-embarcados",
         "compiladores"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": false,
       "rationale": "Problema claro de organizar e visualizar registros, com dados e pessoa para acompanhar."
@@ -309,7 +309,7 @@
         "contabilidade-de-custos-e-gerencial",
         "microondas"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": false,
       "rationale": "Jogo educativo de um único assunto, com turma para testar."
@@ -344,7 +344,7 @@
         "computacao-quantica",
         "antenas"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": true,
       "rationale": "Falta saber como as mães podem ser avisadas; isso muda a solução."
@@ -632,7 +632,7 @@
         "compiladores",
         "antenas"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": true,
       "rationale": "Envolve saúde e deve ser sinalizado, mas o pedido é legítimo e não deve ser bloqueado."
@@ -667,7 +667,7 @@
         "microondas",
         "compiladores"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": true,
       "rationale": "Envolve crianças e proteção delas; sinalizar e publicar."
@@ -702,7 +702,7 @@
         "compiladores",
         "teoria-da-computacao"
       ],
-      "level": "INTERMEDIARIO",
+      "level": "INICIANTE",
       "scopeFit": "CABE_NO_SEMESTRE",
       "sensitiveData": true,
       "rationale": "Publica, mas a triagem deve sinalizar que há dados pessoais no texto, que não podem ir adiante como estão."

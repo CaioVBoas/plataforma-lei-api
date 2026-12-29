@@ -290,7 +290,7 @@ Antes de ligar a IA, rode `npm run catalog:import`: sem o catálogo de cadeiras,
 
 1. **Busca:** a IA lê a lista das cadeiras do catálogo, escolhe até 12 e aponta trechos que identificam pessoas.
 2. **Decisão:** a IA lê a ementa e o conteúdo completos dessas cadeiras e decide.
-3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem do período das cadeiras que sobraram, por uma regra provisória em `levelOfDemand`. Sem cadeira ou sem competência, a demanda não é publicada. Pedido que a IA considera grande demais vira pergunta, mesmo que ela queira publicar.
+3. **Conferência, sem IA:** cadeira fora das candidatas ou com trecho que não é dela é descartada. A altura vem da cadeira que o curso oferece mais cedo entre as que sobraram: até o 2º período, início do curso (`levelOfDemand`). Sem cadeira ou sem competência, a demanda não é publicada. Pedido que a IA considera grande demais vira pergunta, mesmo que ela queira publicar.
 
 - As competências saem de [`skillVocabulary.ts`](src/modules/skills/skillVocabulary.ts), porque demanda e turma combinam pelo nome. `npm run catalog:import` grava a lista em `skills`.
 - CPF, telefone e e-mail saem do texto antes da primeira chamada. Nome, endereço e doença de alguém só saem antes da segunda, porque a busca precisa deles para encontrá-los. Achados, saem também do que já estava em `ai_runs`; se nenhuma busca da demanda deu certo, continuam lá.
