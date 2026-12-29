@@ -921,12 +921,36 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partnerId} FOR UPDATE`;
       release();
       await waitForLockWait('partners');
-      // Quem exclui a conta ainda precisa conseguir a demanda
+      // Quem exclui a conta ainda precisa conseguir a demanda, e nada foi gravado
       await tx.$queryRaw`SELECT id FROM demands WHERE id = ${id} FOR UPDATE NOWAIT`;
+      expect((await load(id)).stage).toBe(EtapaSubmissao.EM_TRIAGEM);
     });
     await analysis;
 
     expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+  });
+
+  it('a escrita da organização também a trava antes da demanda', async () => {
+    const draft = await db.demand.create({
+      data: {
+        partnerId,
+        title: '',
+        problem: '',
+        description: 'Rascunho.',
+        affectedAudience: '',
+        stage: EtapaSubmissao.RASCUNHO,
+      },
+    });
+    let sent: Promise<number> | undefined;
+
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partnerId} FOR UPDATE`;
+      sent = submit({}, draft.id);
+      await waitForLockWait('partners');
+      await tx.$queryRaw`SELECT id FROM demands WHERE id = ${draft.id} FOR UPDATE NOWAIT`;
+    });
+
+    expect(await sent).toBe(draft.id);
   });
 
   it('publica sem furar o limite de turmas da organização', async () => {
