@@ -871,6 +871,21 @@ describe('OrgDemandsService', () => {
     expect(detail).toMatchObject({ submission: { review: { kind } } });
   });
 
+  it('data o ajuste pedido pelo dia de Recife', async () => {
+    prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
+    givenDemand({
+      stage: EtapaSubmissao.AJUSTE_PEDIDO,
+      reviewNote: 'Motivo',
+      reviewedAt: new Date('2026-12-29T00:30:00Z'),
+    });
+
+    const detail = await service.getDemand('10', '100');
+
+    expect(detail).toMatchObject({
+      submission: { review: { at: '2026-12-28' } },
+    });
+  });
+
   describe('answerTriage', () => {
     const returned = {
       stage: EtapaSubmissao.AJUSTE_PEDIDO,

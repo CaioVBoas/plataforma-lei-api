@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import {
+  EstagioProjeto,
   EtapaSubmissao,
   PapelUsuario,
   TipoParceiro,
@@ -12,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { raceAgainst } from './support/raceAgainst';
 import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
@@ -122,6 +124,8 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
   let token: string;
   let partnerId: number;
   let teacherToken: string;
+  let teacherId: number;
+  let orgEmail: string;
   const userIds: number[] = [];
   const partnerIds: number[] = [];
 
@@ -171,7 +175,10 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
   });
 
   afterAll(async () => {
-    await db.demand.deleteMany({ where: { partnerId: { in: partnerIds } } });
+    const demand = { partnerId: { in: partnerIds } };
+    await db.project.deleteMany({ where: { demand } });
+    await db.course.deleteMany({ where: { professorId: teacherId } });
+    await db.demand.deleteMany({ where: demand });
     await db.partner.deleteMany({ where: { id: { in: partnerIds } } });
     await db.user.deleteMany({ where: { id: { in: userIds } } });
     await app.close();
@@ -201,6 +208,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     });
     userIds.push(user.id);
     partnerIds.push(user.partner!.id);
+    orgEmail = email;
     return {
       token: sign(user.id, email, Role.ORGANIZATION),
       partnerId: user.partner!.id,
@@ -219,8 +227,10 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
         role: PapelUsuario.DOCENTE,
         professor: { create: { name: 'Aurora' } },
       },
+      include: { professor: true },
     });
     userIds.push(user.id);
+    teacherId = user.professor!.id;
     return sign(user.id, email, Role.PROFESSOR);
   }
 
@@ -604,25 +614,6 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     });
   });
 
-  it('organização que sai no meio: a demanda não vai para o cardápio', async () => {
-    const kept = await submit();
-    const { reached, release } = pauseAt('decision');
-    const analysis = queue.runPending();
-    await reached;
-    // O que a exclusão da conta faz com o que está em análise
-    await db.demand.updateMany({
-      where: { partnerId },
-      data: { stage: EtapaSubmissao.RASCUNHO },
-    });
-    release();
-    await analysis;
-    expect(await load(kept)).toMatchObject({
-      stage: EtapaSubmissao.RASCUNHO,
-      publishedAt: null,
-      triageJob: null,
-    });
-  });
-
   it('demanda apagada no meio não derruba a fila', async () => {
     const gone = await submit();
     const { reached, release } = pauseAt('decision');
@@ -709,6 +700,276 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
       publishedAt: null,
       triageJob: null,
     });
+  });
+
+  describe('organização que exclui a conta', () => {
+    const leave = async () => {
+      const { status } = await call('post', '/org-portal/account/delete', {
+        typedEmail: orgEmail,
+      });
+      return status;
+    };
+    const runsOf = (ids: number[]) =>
+      db.aiRun.findMany({ where: { demandId: { in: ids } } });
+    const menu = async () => {
+      const { body } = await call('get', '/demands/menu', {}, teacherToken);
+      return (body as unknown as { id: string }[]).map(({ id }) => Number(id));
+    };
+
+    /** Nada do que foi escrito sobrevive, nem o que entrou depois. */
+    async function expectErased(ids: number[]) {
+      const runs = await runsOf(ids);
+      expect(runs.length).toBeGreaterThan(0);
+      for (const run of runs) {
+        expect(run).toMatchObject({
+          input: {},
+          output: null,
+          rawOutput: null,
+          error: null,
+        });
+      }
+      for (const id of ids) {
+        expect(await load(id)).toMatchObject({
+          stage: EtapaSubmissao.RASCUNHO,
+          reviewNote: null,
+          triageJob: null,
+          triageAnswers: [],
+        });
+      }
+    }
+
+    it.each(['search', 'decision'] as const)(
+      'com demanda em análise (%s), pergunta em aberto e job à espera',
+      async (step) => {
+        ai.decision = ASK;
+        const asked = await submit({ description: 'Com pergunta aberta.' });
+        await queue.runPending();
+        ai.decision = PUBLISH;
+        const analyzed = await submit({ description: 'Em análise.' });
+        const { reached, release } = pauseAt(step);
+        const analysis = queue.runPending();
+        await reached;
+        const waiting = await submit({ description: 'Na fila.' });
+
+        expect(await leave()).toBe(204);
+        // Os jobs saem na própria exclusão, sem esperar a fila
+        expect(await db.triageJob.count()).toBe(0);
+        release();
+        await analysis;
+        const calls = ai.sent.length;
+        await queue.runPending(at(60 * MINUTE));
+
+        expect(ai.sent).toHaveLength(calls);
+        await expectErased([asked, analyzed]);
+        expect(await load(waiting)).toMatchObject({
+          stage: EtapaSubmissao.RASCUNHO,
+          triageJob: null,
+        });
+        expect((await load(analyzed)).publishedAt).toBeNull();
+        const published = await menu();
+        for (const id of [asked, analyzed, waiting]) {
+          expect(published).not.toContain(id);
+        }
+      },
+    );
+
+    it('a análise que falha depois da exclusão também não deixa texto', async () => {
+      const id = await submit();
+      const { reached, release } = pauseAt('decision');
+      const analysis = queue.runPending();
+      await reached;
+
+      expect(await leave()).toBe(204);
+      ai.decision = { ...PUBLISH, courses: [] };
+      release();
+      await analysis;
+
+      await expectErased([id]);
+    });
+
+    it('com turma aceita, a pergunta que o docente leu fica', async () => {
+      ai.decision = ASK;
+      const id = await submit();
+      await queue.runPending();
+      await answer(id, 'Só no celular.');
+      ai.decision = PUBLISH;
+      await queue.runPending();
+      const course = await db.course.create({
+        data: {
+          professorId: teacherId,
+          name: 'Turma',
+          code: randomUUID(),
+          semester: '2026.2',
+          enrolledStudents: 30,
+        },
+      });
+      await db.project.create({
+        data: {
+          demandId: id,
+          courseId: course.id,
+          title: 'Projeto',
+          stage: EstagioProjeto.EM_NEGOCIACAO,
+        },
+      });
+
+      expect(await leave()).toBe(204);
+
+      expect(await load(id)).toMatchObject({
+        stage: EtapaSubmissao.PUBLICADA,
+        triageAnswers: [{ answer: 'Só no celular.' }],
+      });
+      for (const run of await runsOf([id])) {
+        expect(run.input).toEqual({});
+      }
+    });
+
+    describe.each([
+      ['partners', 'SELECT id FROM partners WHERE id = $1 FOR UPDATE'],
+      // NO KEY UPDATE deixa passar o registro da chamada, que aponta para a demanda
+      ['demands', 'SELECT id FROM demands WHERE id = $1 FOR NO KEY UPDATE'],
+    ])('ao mesmo tempo que a publicação, disputando %s', (table, lock) => {
+      it.each(['exclusão', 'publicação'])(
+        'com a %s na frente, termina sem impasse e fora do cardápio',
+        async (first) => {
+          const id = await submit();
+          const { reached, release } = pauseAt('decision');
+          const analysis = queue.runPending();
+          await reached;
+          // A análise segue só quando a disputa começa
+          const publish = () => {
+            release();
+            return analysis;
+          };
+          const errors = jest.spyOn(Logger.prototype, 'error');
+          errors.mockClear();
+
+          const results = await raceAgainst<unknown>(
+            lock,
+            [table === 'partners' ? partnerId : id],
+            first === 'exclusão' ? [leave, publish] : [publish, leave],
+          );
+
+          expect(results).toContain(204);
+          expect(errors).not.toHaveBeenCalled();
+          const demand = await load(id);
+          expect(demand).toMatchObject({
+            stage: EtapaSubmissao.RASCUNHO,
+            triageJob: null,
+          });
+          expect(demand.publishedAt === null).toBe(first === 'exclusão');
+          expect(await menu()).not.toContain(id);
+          await expectErased([id]);
+        },
+      );
+    });
+
+    it.each([
+      ['guardar rascunho', 'draft'],
+      ['enviar', 'submit'],
+      ['responder à triagem', 'answer'],
+      ['excluir o rascunho', 'delete'],
+    ])('%s durante a exclusão não grava nem enfileira', async (_, action) => {
+      ai.decision = ASK;
+      const asked = await submit();
+      await queue.runPending();
+      const draft = await db.demand.create({
+        data: {
+          partnerId,
+          title: '',
+          problem: '',
+          description: 'Rascunho.',
+          affectedAudience: '',
+          stage: EtapaSubmissao.RASCUNHO,
+        },
+      });
+      const writes = {
+        draft: () => call('post', '/org-portal/demands/draft', { draft: {} }),
+        submit: () =>
+          call('post', '/org-portal/demands/submit', {
+            draft: { ...answers, description: 'Outra.' },
+            consent: true,
+          }),
+        answer: () => answer(asked, 'Trinta.'),
+        delete: async () => {
+          const response = await request(app.getHttpServer())
+            .delete(`/org-portal/demands/draft/${draft.id}`)
+            .set('Authorization', `Bearer ${token}`);
+          return { status: response.status };
+        },
+      };
+
+      const [deletion, write] = await raceAgainst<unknown>(
+        'SELECT id FROM partners WHERE id = $1 FOR UPDATE',
+        [partnerId],
+        [leave, writes[action as keyof typeof writes]],
+      );
+
+      expect(deletion).toBe(204);
+      expect(write).toMatchObject({ status: 404 });
+      expect(await db.demand.count({ where: { partnerId } })).toBe(2);
+      expect(await db.triageJob.count()).toBe(0);
+    });
+  });
+
+  it('pede a organização antes da demanda, a ordem da exclusão de conta', async () => {
+    const id = await submit();
+    const { reached, release } = pauseAt('decision');
+    const analysis = queue.runPending();
+    await reached;
+
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM partners WHERE id = ${partnerId} FOR UPDATE`;
+      release();
+      await waitForLockWait('partners');
+      // Quem exclui a conta ainda precisa conseguir a demanda
+      await tx.$queryRaw`SELECT id FROM demands WHERE id = ${id} FOR UPDATE NOWAIT`;
+    });
+    await analysis;
+
+    expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+  });
+
+  it('publica sem furar o limite de turmas da organização', async () => {
+    await db.partner.update({
+      where: { id: partnerId },
+      data: { classLimit: 1 },
+    });
+    const taken = await db.demand.create({
+      data: {
+        partnerId,
+        title: 'Ocupada',
+        problem: 'p',
+        description: 'd',
+        affectedAudience: 'a',
+        stage: EtapaSubmissao.PUBLICADA,
+      },
+    });
+    const course = await db.course.create({
+      data: {
+        professorId: teacherId,
+        name: 'Turma',
+        code: randomUUID(),
+        semester: '2026.2',
+        enrolledStudents: 30,
+      },
+    });
+    await db.project.create({
+      data: {
+        demandId: taken.id,
+        courseId: course.id,
+        title: 'Projeto',
+        stage: EstagioProjeto.EM_NEGOCIACAO,
+      },
+    });
+    const id = await submit();
+
+    await queue.runPending();
+
+    expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
+    const { body } = await call('get', '/demands/menu', {}, teacherToken);
+    expect(JSON.stringify(body)).not.toContain(`"id":"${id}"`);
+    const seen = await call('get', `/demands/${id}`, undefined, teacherToken);
+    expect(seen.body.demand).toMatchObject({ status: 'full' });
   });
 
   /** Espera até uma sessão ficar presa num bloqueio sobre a tabela. */
