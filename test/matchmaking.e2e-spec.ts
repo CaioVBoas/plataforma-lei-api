@@ -1551,7 +1551,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         for (const run of await runs(colleagueRuns)) {
           expect(run.input).not.toEqual({});
         }
-        expect(await technicalText(questionId)).not.toBeNull();
+        expect(await technicalText(questionId)).toBeNull();
 
         await queue.recalculateAll();
         await db.$transaction((tx) => queue.courseChanged(tx, shared));
@@ -1783,6 +1783,283 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         expect(mine.invitation).toBeUndefined();
       });
     });
+
+    describe('a versão técnica de quem saiu', () => {
+      const translated = () =>
+        ai.sent.filter(({ step }) => step === 'translation');
+
+      const questionOf = (id: number) =>
+        db.demandQuestion.findUniqueOrThrow({ where: { id } });
+
+      const jobsOfQuestion = (questionId: number) =>
+        db.technicalTextJob.count({ where: { questionId } });
+
+      /** Docente com turma e pergunta respondida: a conta é anonimizada. */
+      async function askedAndAnswered() {
+        const demandId = await publishDirect(1);
+        await createCourse();
+        const questionId = await answered(demandId);
+        return { demandId, questionId };
+      }
+
+      it('a saída apaga o pedido e a versão, e deixa pergunta e resposta', async () => {
+        const { demandId, questionId: done } = await askedAndAnswered();
+        await translate();
+        const pending = await answered(demandId);
+        expect(await technicalText(done)).not.toBeNull();
+        expect(await jobsOfQuestion(pending)).toBe(1);
+
+        await deleteTeacher();
+
+        expect(await jobsOfQuestion(pending)).toBe(0);
+        expect(await questionOf(done)).toMatchObject({
+          text: 'Como é o sinal?',
+          answerText: 'Só pega no celular.',
+          technicalText: null,
+        });
+      });
+
+      it('resposta editada depois não manda a pergunta à IA', async () => {
+        const { demandId, questionId } = await askedAndAnswered();
+        await translate();
+        await deleteTeacher();
+        const before = translated().length;
+
+        await answer(demandId, questionId, 'No celular, e mal.');
+
+        expect(await jobsOfQuestion(questionId)).toBe(0);
+        await translate();
+        expect(translated()).toHaveLength(before);
+      });
+
+      it('pedido que sobrou na fila não vai à IA', async () => {
+        const { questionId } = await askedAndAnswered();
+        await deleteTeacher();
+        await db.technicalTextJob.create({ data: { questionId } });
+
+        await translate();
+
+        expect(translated()).toEqual([]);
+        expect(await jobsOfQuestion(questionId)).toBe(0);
+      });
+
+      it('saída durante a tradução: nada é gravado', async () => {
+        const { demandId, questionId } = await askedAndAnswered();
+        ai.before = async (step) => {
+          if (step !== 'translation') return;
+          ai.before = () => {};
+          await deleteTeacher();
+        };
+
+        await translate();
+
+        expect(translated()).toHaveLength(1);
+        expect(await technicalText(questionId)).toBeNull();
+        expectErased(await runs({ demandId, kind: 'TRADUCAO' }));
+      });
+    });
+
+    describe('saída e mudança de turma ao mesmo tempo', () => {
+      /** Segura as indicações e solta com os dois pedidos já parados. */
+      const together = (
+        first: () => Promise<unknown>,
+        second: () => Promise<unknown>,
+      ) => raceAgainst('SELECT pg_advisory_xact_lock(90)', [], [first, second]);
+
+      const removeCourse = async (courseId: number, as = teacher) => {
+        const { status } = await call('delete', `/disciplines/${courseId}`, as);
+        expect(status).toBe(204);
+      };
+
+      const leftOfOrganization = async () => {
+        const demand = { partnerId: organization.partnerId };
+        return [
+          await db.matchJob.count({ where: { demand } }),
+          await db.demandMatch.count({ where: { demand } }),
+          await db.demandInvitation.count({
+            where: { demand, automatic: true },
+          }),
+        ];
+      };
+
+      async function matchedCourse(): Promise<number> {
+        await publishDirect(1);
+        const courseId = await createCourse();
+        await queue.runPending();
+        return courseId;
+      }
+
+      it('a organização sai enquanto o docente edita a turma', async () => {
+        const courseId = await matchedCourse();
+
+        await together(deleteOrganization, () =>
+          patchCourse(courseId, { name: 'Outro nome' }),
+        );
+
+        expect(await leftOfOrganization()).toEqual([0, 0, 0]);
+      }, 30_000);
+
+      it('a organização sai enquanto o docente apaga a turma', async () => {
+        const courseId = await matchedCourse();
+
+        await together(deleteOrganization, () => removeCourse(courseId));
+
+        expect(await leftOfOrganization()).toEqual([0, 0, 0]);
+      }, 30_000);
+
+      it('a organização sai enquanto o docente apaga a turma com match na fila', async () => {
+        await publishDirect(1);
+        const courseId = await createCourse();
+
+        await together(deleteOrganization, () => removeCourse(courseId));
+
+        expect(await leftOfOrganization()).toEqual([0, 0, 0]);
+      }, 30_000);
+
+      it('turma criada durante a saída da organização não a põe na fila', async () => {
+        await matchedCourse();
+        const other = await createTeacher();
+
+        await together(deleteOrganization, () =>
+          createCourse('Nova', {}, other),
+        );
+
+        expect(await leftOfOrganization()).toEqual([0, 0, 0]);
+      }, 30_000);
+
+      /**
+       * A saída do docente devolve a demanda ao cardápio e pede de novo o match
+       * do colega, que ainda tem um pedido na fila.
+       */
+      async function leavingWithColleagueQueued(
+        colleagueCourse: (colleague: Teacher) => Promise<number>,
+      ) {
+        await db.partner.update({
+          where: { id: organization.partnerId },
+          data: { classLimit: 1 },
+        });
+        const course = await createCourse();
+        const colleague = await createTeacher();
+        const theirs = await colleagueCourse(colleague);
+        const demandId = await publishDirect(1);
+        await db.matchJob.deleteMany();
+        await requestMatchJobs(db, [{ demandId, professorId: colleague.id }]);
+        await accept(await propose(demandId, course));
+        return { colleague, theirs, demandId };
+      }
+
+      it('o docente sai enquanto o colega apaga a turma com match na fila', async () => {
+        const { colleague, theirs } = await leavingWithColleagueQueued((as) =>
+          createCourse('Do colega', {}, as),
+        );
+
+        await together(
+          () => deleteTeacher(),
+          () => removeCourse(theirs, colleague),
+        );
+
+        expect(
+          await db.matchJob.count({ where: { professorId: colleague.id } }),
+        ).toBe(0);
+      }, 30_000);
+
+      it('o docente sai enquanto um co-docente com match na fila é removido', async () => {
+        const owner = await createTeacher();
+        let email = '';
+        const { colleague, theirs } = await leavingWithColleagueQueued(
+          async (co) => {
+            const courseId = await createCourse('Dividida', {}, owner);
+            email = await emailOf(co);
+            const { status } = await call(
+              'post',
+              `/disciplines/${courseId}/co-teachers`,
+              owner,
+              { email },
+            );
+            expect(status).toBe(201);
+            return courseId;
+          },
+        );
+
+        await together(
+          () => deleteTeacher(),
+          async () => {
+            const { status } = await call(
+              'delete',
+              `/disciplines/${theirs}/co-teachers/${email}`,
+              owner,
+            );
+            expect(status).toBe(200);
+          },
+        );
+
+        expect(
+          await db.matchJob.count({ where: { professorId: colleague.id } }),
+        ).toBe(0);
+      }, 30_000);
+    });
+
+    it('demanda que volta ao cardápio não é indicada a quem saiu da turma mantida', async () => {
+      await db.partner.update({
+        where: { id: organization.partnerId },
+        data: { classLimit: 1 },
+      });
+      const demandId = await publishDirect(1);
+      const shared = await createCourse('Dividida');
+      const colleague = await createTeacher();
+      await invite(shared, colleague);
+      await queue.runPending();
+      const other = await createTeacher();
+      const theirs = await createCourse('Outra', {}, other);
+      await deleteTeacher();
+      const projectId = await propose(demandId, theirs, other);
+      await accept(projectId);
+
+      const { status } = await call(
+        'delete',
+        `/projects/${projectId}/withdraw`,
+        other,
+      );
+
+      expect(status).toBe(204);
+      expect(await invitedIds(colleague.id)).toEqual([demandId]);
+      expect(await invitedIds(teacher.id)).toEqual([]);
+    });
+
+    it('turma editada sem IA passa a vaga para o match forte de outra turma', async () => {
+      const ids: number[] = [];
+      for (let age = 1; age <= 4; age++) ids.push(await publishDirect(age));
+      const first = await createCourse('Primeira');
+      const second = await createCourse('Segunda');
+      await queue.runPending();
+      await db.demandMatch.deleteMany({
+        where: { courseId: second, demandId: ids[3] },
+      });
+      expect(await invited()).toEqual(ids.slice(1));
+      const offline = jest
+        .spyOn(app.get(AiService), 'isAvailable', 'get')
+        .mockReturnValue(false);
+
+      await patchCourse(first, { name: 'Outro nome' });
+      offline.mockRestore();
+
+      expect(await invited()).toEqual(ids.slice(0, 3));
+    });
+
+    it('match de que a fila desiste libera a vaga para a próxima demanda', async () => {
+      const { ids, courseId } = await fourDemands();
+      ai.before = (step, raw) => {
+        ai.garbled = step === 'match' && raw.includes(`${MARK} 4"`);
+      };
+      await patchCourse(courseId, { name: 'Outro nome' });
+
+      for (let hour = 0; hour < 3; hour++) {
+        await queue.runPending(at(hour * 60 * MINUTE));
+      }
+
+      expect(await jobsOfTeacher()).toEqual([]);
+      expect(await invited()).toEqual(ids.slice(0, 3));
+    }, 30_000);
 
     describe('e-mail da indicação', () => {
       const SUBJECT = 'Uma demanda combina com a sua turma';

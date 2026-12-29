@@ -24,11 +24,14 @@ export const ACTIVE_TEACHER = {
  * passou pela triagem e o título ainda é o começo do texto da organização. A
  * vaga é a mesma regra do cardápio, por isso a consulta ao banco.
  */
-export async function matchableDemand(db: Prisma.TransactionClient) {
+export async function matchableDemand(
+  db: Prisma.TransactionClient,
+  withSeat?: Set<number>,
+) {
   return {
     stage: EtapaSubmissao.PUBLICADA,
     skills: { some: {} },
-    id: { in: [...(await findDemandIdsWithSeat(db))] },
+    id: { in: [...(withSeat ?? (await findDemandIdsWithSeat(db)))] },
   } satisfies Prisma.DemandWhereInput;
 }
 

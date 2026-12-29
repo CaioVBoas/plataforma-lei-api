@@ -928,6 +928,19 @@ describe('DemandsService', () => {
       });
     });
 
+    it('ignora o match cuja turma foi apagada durante a leitura', async () => {
+      const [demand] = await menu([
+        createMockDemand({
+          matches: [
+            { ...match(1, ForcaMatch.FORTE), course: null },
+            match(2, ForcaMatch.BOA),
+          ],
+        }),
+      ]);
+
+      expect(demand.match?.disciplineId).toBe('2');
+    });
+
     it('ordena forte, bom, sem cálculo e fraco, mantendo a ordem do banco no empate', async () => {
       const demand = (id: number, strength?: ForcaMatch) =>
         createMockDemand({

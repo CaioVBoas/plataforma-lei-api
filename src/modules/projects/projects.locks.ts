@@ -17,6 +17,12 @@ import { Prisma } from '@prisma/client';
  * exclui a conta só sabe quais organizações travar depois que nenhuma proposta
  * nova pode entrar nas turmas dele.
  *
+ * A fila do match vem antes das linhas de `match_jobs` e `demand_matches`:
+ * quem as apaga pega a trava 89 primeiro, também quando a exclusão é em cascata
+ * pela turma. Pegar ali também a 90 travaria com a gravação do match, que segura
+ * o pedido e espera a 90. A gravação não pega a 89 porque trava antes as turmas
+ * e a organização, como quem apaga.
+ *
  * Depois de esperar uma trava, releia: o que foi lido antes pode já não valer.
  */
 

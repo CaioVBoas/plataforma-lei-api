@@ -59,6 +59,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     demandId: number,
   ): Promise<void> {
+    await lockMatchRequests(tx);
     await tx.demandMatch.deleteMany({ where: { demandId } });
     await this.requestDemands(tx, [demandId]);
   }
@@ -124,9 +125,11 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     courseId: number,
   ): Promise<void> {
+    await lockMatchRequests(tx);
     await tx.demandMatch.deleteMany({ where: { courseId } });
     const professorIds = await teachersOf(tx, courseId);
     await this.requestMenuFor(tx, courseId, professorIds);
+    // Sem IA ou fora do semestre não entra pedido, e a vaga fica livre agora
     await this.refill(tx, professorIds);
   }
 
@@ -145,6 +148,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     professorIds: number[],
   ): Promise<void> {
+    await lockMatchRequests(tx);
     // Sem turma no semestre não há o que comparar, e o pedido guardaria a vaga
     await tx.matchJob.deleteMany({
       where: {
@@ -170,6 +174,13 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     await lockMatchRequests(tx);
     await lockInvitations(tx);
     await tx.matchJob.deleteMany({ where: { professorId } });
+    // A pergunta respondida fica para a organização; a versão técnica era dele
+    const asked = { teacherId: professorId };
+    await tx.technicalTextJob.deleteMany({ where: { question: asked } });
+    await tx.demandQuestion.updateMany({
+      where: asked,
+      data: { technicalText: null },
+    });
     await tx.demandMatch.deleteMany({ where: { course: abandonedCourse } });
     await eraseRunTexts(tx, { professorId }, ['MATCH']);
     // A pergunta dele vai junto com a resposta para a versão técnica
@@ -285,7 +296,12 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 
   protected async giveUp(job: MatchJob): Promise<void> {
-    await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await lockMatchRequests(tx);
+      await tx.matchJob.deleteMany({ where: { id: job.id } });
+      // O pedido segurava uma vaga de indicação
+      await this.refill(tx, [job.professorId]);
+    });
     this.logger.error(
       `${this.subject(job)}: desisti depois de respostas sem uso. Vale a contagem de competências.`,
     );

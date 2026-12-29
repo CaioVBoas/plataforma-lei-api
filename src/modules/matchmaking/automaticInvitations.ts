@@ -36,6 +36,7 @@ function strongMatch(professorId: number) {
 export async function visibleAutomaticInvitations(
   prisma: Prisma.TransactionClient,
   professorId: number,
+  withSeat?: Set<number>,
 ): Promise<Set<number>> {
   const invitations = await prisma.demandInvitation.findMany({
     where: {
@@ -43,7 +44,7 @@ export async function visibleAutomaticInvitations(
       automatic: true,
       demand: {
         AND: [
-          openFor(professorId, await matchableDemand(prisma)),
+          openFor(professorId, await matchableDemand(prisma, withSeat)),
           { matches: { some: strongMatch(professorId) } },
         ],
       },
