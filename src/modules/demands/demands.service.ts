@@ -301,23 +301,11 @@ export class DemandsService {
       );
     }
 
-    const demand = await this.prisma.demand.findUnique({
-      where: { id },
-    });
-
-    if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
-      throw new NotFoundException('Demanda não encontrada.');
-    }
-
-    if (!(await demandHasSeat(this.prisma, demand.id))) {
-      throw new BadRequestException(
-        'A organização já está com todas as turmas que pode receber. Se você tem projeto com ela, fale pelo contato do projeto.',
-      );
-    }
-
     await withActiveAccount(this.prisma, professor.userId, async (tx) => {
       // A organização pode estar excluindo a conta, e ela é quem recebe o aviso.
-      await lockOrganization(tx, demand.id);
+      await lockOrganization(tx, id);
+      // Lida só depois da trava: estágio e lugar podem ter mudado enquanto esperava.
+      const demand = await this.requireAskableDemand(tx, id);
       const question = await tx.demandQuestion.create({
         data: {
           demandId: demand.id,
@@ -331,11 +319,28 @@ export class DemandsService {
     });
 
     const updated = await this.prisma.demand.findUnique({
-      where: { id: demand.id },
+      where: { id },
       include: DEMAND_INCLUDE,
     });
 
     return this.mapWithSeat(updated as DemandWithRelations, professor);
+  }
+
+  /** Só demanda publicada com lugar para mais uma turma recebe pergunta. Chame com a organização travada. */
+  private async requireAskableDemand(db: Prisma.TransactionClient, id: number) {
+    const demand = await db.demand.findUnique({ where: { id } });
+
+    if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
+      throw new NotFoundException('Demanda não encontrada.');
+    }
+
+    if (!(await demandHasSeat(db, demand.id))) {
+      throw new BadRequestException(
+        'A organização já está com todas as turmas que pode receber. Se você tem projeto com ela, fale pelo contato do projeto.',
+      );
+    }
+
+    return demand;
   }
 
   private teaches(
