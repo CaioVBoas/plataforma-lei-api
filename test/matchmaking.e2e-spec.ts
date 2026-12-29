@@ -2,6 +2,7 @@ import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import {
+  EtapaProjeto,
   EtapaSubmissao,
   ForcaMatch,
   PapelUsuario,
@@ -29,11 +30,16 @@ import {
 import { MATCH_PROMPT } from './../src/modules/matchmaking/match.prompt';
 import { MatchService } from './../src/modules/matchmaking/match.service';
 import { MatchStrength } from './../src/modules/matchmaking/match.types';
-import { MatchQueue } from './../src/modules/matchmaking/matchQueue.service';
+import { visibleAutomaticInvitations } from './../src/modules/matchmaking/automaticInvitations';
+import {
+  MatchQueue,
+  requestMatchJobs,
+} from './../src/modules/matchmaking/matchQueue.service';
 import { TECHNICAL_TEXT_PROMPT } from './../src/modules/technicalText/technicalText.prompt';
 import { TechnicalTextQueue } from './../src/modules/technicalText/technicalTextQueue.service';
 import { TechnicalTextService } from './../src/modules/technicalText/technicalText.service';
 import { TriageQueue } from './../src/modules/triage/triageQueue.service';
+import { raceAgainst } from './support/raceAgainst';
 
 /** Só as demandas com a marca no título combinam; as do seed saem fracas. */
 const MARK = 'Ensaio do match';
@@ -54,6 +60,8 @@ class ScriptedProvider {
   readonly model = 'fake';
   readonly sent: { step: Step; raw: string }[] = [];
   people: { kind: 'NOME'; excerpt: string }[] = [];
+  /** Responde texto que não é JSON, para forçar saída inválida. */
+  garbled = false;
   /** Pelo nome da turma; sem entrada, `strong`. */
   strengths: Record<string, MatchStrength> = {};
   before: (step: Step, raw: string) => Promise<void> | void = () => {};
@@ -62,6 +70,15 @@ class ScriptedProvider {
     const step = stepOf(system);
     this.sent.push({ step, raw: input });
     await this.before(step, input);
+    if (this.garbled) {
+      return {
+        text: 'isto não é JSON',
+        model: this.model,
+        inputTokens: 1,
+        outputTokens: 1,
+        stopReason: 'completed',
+      };
+    }
     return {
       text: JSON.stringify(this.answer(step, input)),
       model: this.model,
@@ -85,9 +102,13 @@ class ScriptedProvider {
       return {
         people: this.people,
         terms: [{ plain: 'no celular', technical: 'rede móvel' }],
-        technicalText: answer.includes('MySQL')
-          ? 'A base usa rede móvel e Oracle.'
-          : 'A conexão é por rede móvel.',
+        technicalText:
+          (answer.includes('MySQL')
+            ? 'A base usa rede móvel e Oracle.'
+            : 'A conexão é por rede móvel.') +
+          (answer.includes('[organização]')
+            ? ' Fale com [contato] e [organização].'
+            : ''),
       };
     }
     if (step === 'search') {
@@ -338,29 +359,29 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     expect(status).toBe(200);
   };
 
-  /** Publicada direto no banco; a mais nova é a de maior `age`. */
-  async function publishDirect(age: number): Promise<number> {
-    const demand = await db.demand.create({
-      data: {
-        partnerId: organization.partnerId,
-        title: `${MARK} ${age}`,
-        problem: 'O caderno se perde.',
-        description: 'Os livros somem.',
-        affectedAudience: 'Leitores',
-        stage: EtapaSubmissao.PUBLICADA,
-        publishedAt: new Date(Date.UTC(2026, 0, 1 + age)),
-        skills: {
-          create: {
-            skill: {
-              connectOrCreate: {
-                where: { name: SKILL },
-                create: { name: SKILL },
-              },
-            },
+  /** Dados de uma demanda publicada; a mais nova é a de maior `age`. */
+  const demandData = (age: number) => ({
+    partnerId: organization.partnerId,
+    title: `${MARK} ${age}`,
+    problem: 'O caderno se perde.',
+    description: 'Os livros somem.',
+    affectedAudience: 'Leitores',
+    stage: EtapaSubmissao.PUBLICADA,
+    publishedAt: new Date(Date.UTC(2026, 0, 1 + age)),
+    skills: {
+      create: {
+        skill: {
+          connectOrCreate: {
+            where: { name: SKILL },
+            create: { name: SKILL },
           },
         },
       },
-    });
+    },
+  });
+
+  async function publishDirect(age: number): Promise<number> {
+    const demand = await db.demand.create({ data: demandData(age) });
     return demand.id;
   }
 
@@ -754,6 +775,262 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     expect(await jobsOfTeacher()).toEqual([]);
   }, 30_000);
 
+  /** Espera até `count` pedidos estarem parados numa trava do banco. */
+  async function waitForLockWaiters(count: number): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if (waiting >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error(`Esperava ${count} pedidos parados numa trava.`);
+  }
+
+  const strongMatch = (demandId: number, courseId: number) =>
+    db.demandMatch.create({
+      data: {
+        demandId,
+        courseId,
+        strength: ForcaMatch.FORTE,
+        reason: 'Motivo do ensaio.',
+        promptVersion: 'ensaio',
+      },
+    });
+
+  const automaticInvitationsOf = (professorId: number) =>
+    db.demandInvitation.findMany({
+      where: { professorId, automatic: true },
+      orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
+    });
+
+  it('trocar a turma recalcula também para os co-docentes', async () => {
+    const demandId = await publishDirect(1);
+    const courseId = await createCourse();
+    const coTeacher = await createTeacher();
+    await db.courseProfessor.create({
+      data: { courseId, professorId: coTeacher.id },
+    });
+
+    await db.$transaction((tx) => queue.courseChanged(tx, courseId));
+
+    expect(
+      await db.matchJob.findMany({
+        where: { demandId, professorId: coTeacher.id },
+      }),
+    ).toHaveLength(1);
+  });
+
+  it('dois processos não passam de três indicações automáticas', async () => {
+    const [a, b, x, y] = [
+      await publishDirect(1),
+      await publishDirect(2),
+      await publishDirect(3),
+      await publishDirect(9),
+    ];
+    const courseId = await createCourse();
+    for (const demandId of [a, b, x, y]) await strongMatch(demandId, courseId);
+    await db.demandInvitation.createMany({
+      data: [a, b].map((demandId) => ({
+        demandId,
+        professorId: teacher.id,
+        fromName: 'Indicação automática',
+        message: 'Motivo do ensaio.',
+        automatic: true,
+      })),
+    });
+    // Criar a turma já enfileirou o match de todas as demandas: só o de y espera
+    await db.matchJob.deleteMany({
+      where: { professorId: teacher.id, demandId: { not: y } },
+    });
+    expect(await db.matchJob.count({ where: { demandId: y } })).toBe(1);
+
+    // Outro processo grava a terceira indicação e segura a trava do docente
+    await raceAgainst(
+      `WITH locked AS (
+         SELECT id FROM professors WHERE id = $1 FOR NO KEY UPDATE)
+       INSERT INTO demand_invitations
+         ("demandId", "professorId", "fromName", message, automatic)
+       SELECT $2, locked.id, 'Indicação automática', 'Motivo do ensaio.', true
+       FROM locked`,
+      [teacher.id, x],
+      [() => otherQueue.runPending()],
+    );
+
+    const invitations = await automaticInvitationsOf(teacher.id);
+    expect(invitations.map(({ demandId }) => demandId)).toEqual([a, b, x]);
+    // O pedido de y foi gravado e a fila não indicou de novo
+    expect(await db.matchJob.count({ where: { demandId: y } })).toBe(0);
+  });
+
+  it('publicar demanda e criar turma ao mesmo tempo não perde o par', async () => {
+    const semester = (
+      await db.academicCalendar.findFirstOrThrow({
+        where: { isCurrent: true },
+      })
+    ).semester;
+    let started = () => {};
+    let release = () => {};
+    const courseStarted = new Promise<void>((resolve) => (started = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+
+    // Processo A: cria a turma, ainda sem confirmar
+    const course = db.$transaction(async (tx) => {
+      const created = await tx.course.create({
+        data: {
+          professorId: teacher.id,
+          name: 'Turma em criação',
+          code: randomUUID().slice(0, 8),
+          semester,
+          enrolledStudents: 20,
+          skills: {
+            create: {
+              skill: {
+                connectOrCreate: {
+                  where: { name: SKILL },
+                  create: { name: SKILL },
+                },
+              },
+            },
+          },
+        },
+      });
+      await queue.courseChanged(tx, created.id);
+      started();
+      await released;
+      return created.id;
+    });
+    await courseStarted;
+
+    // Processo B: publica a demanda enquanto A ainda não confirmou
+    const publish = db.$transaction(async (tx) => {
+      const demand = await tx.demand.create({ data: demandData(1) });
+      await queue.demandPublished(tx, demand.id);
+      return demand.id;
+    });
+    try {
+      await waitForLockWaiters(1);
+    } finally {
+      release();
+    }
+    const [courseId, demandId] = await Promise.all([course, publish]);
+
+    expect(
+      await db.matchJob.findMany({
+        where: { demandId, professorId: teacher.id },
+      }),
+    ).toHaveLength(1);
+    expect(await db.course.count({ where: { id: courseId } })).toBe(1);
+  });
+
+  it('mostra no máximo três indicações automáticas abertas', async () => {
+    const courseId = await createCourse();
+    for (let age = 1; age <= 4; age++) {
+      const demandId = await publishDirect(age);
+      await strongMatch(demandId, courseId);
+      await db.demandInvitation.create({
+        data: {
+          demandId,
+          professorId: teacher.id,
+          fromName: 'Indicação automática',
+          message: 'Motivo do ensaio.',
+          automatic: true,
+        },
+      });
+    }
+    const all = (await automaticInvitationsOf(teacher.id)).map(({ id }) => id);
+
+    const visible = await db.$transaction((tx) =>
+      visibleAutomaticInvitations(tx, teacher.id),
+    );
+
+    expect([...visible]).toEqual(all.slice(0, 3));
+  });
+
+  it('não indica de novo a demanda que o próprio docente já levou e encerrou', async () => {
+    const demandId = await publishDirect(1);
+    const courseId = await createCourse();
+    await strongMatch(demandId, courseId);
+    await db.demandInvitation.create({
+      data: {
+        demandId,
+        professorId: teacher.id,
+        fromName: 'Indicação automática',
+        message: 'Motivo do ensaio.',
+        automatic: true,
+      },
+    });
+    const project = await db.project.create({
+      data: { demandId, courseId, title: 'Projeto encerrado do ensaio' },
+    });
+    await db.projectMilestone.create({
+      data: {
+        projectId: project.id,
+        step: EtapaProjeto.ENCERRAMENTO,
+        dueAt: new Date('2026-06-01'),
+        doneAt: new Date('2026-06-02'),
+      },
+    });
+
+    const visible = await db.$transaction((tx) =>
+      visibleAutomaticInvitations(tx, teacher.id),
+    );
+
+    expect(visible.size).toBe(0);
+  });
+
+  it('grava 30 mil pares de uma vez, na ordem da lista', async () => {
+    const DEMANDS = 200;
+    const TEACHERS = 150;
+    // Sem as competências: `createMany` não aceita escrita aninhada
+    await db.demand.createMany({
+      data: Array.from({ length: DEMANDS }, (_, index) => ({
+        partnerId: organization.partnerId,
+        title: `${MARK} carga ${index}`,
+        problem: 'O caderno se perde.',
+        description: 'Os livros somem.',
+        affectedAudience: 'Leitores',
+        stage: EtapaSubmissao.PUBLICADA,
+        publishedAt: new Date(Date.UTC(2026, 0, 1 + index)),
+      })),
+    });
+    const demandIds = (
+      await db.demand.findMany({
+        where: { title: { startsWith: `${MARK} carga` } },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      })
+    ).map(({ id }) => id);
+    const teachers: number[] = [];
+    for (let index = 0; index < TEACHERS; index++) {
+      teachers.push((await createTeacher()).id);
+    }
+    const pairs = demandIds.flatMap((demandId) =>
+      teachers.map((professorId) => ({ demandId, professorId })),
+    );
+    expect(pairs).toHaveLength(DEMANDS * TEACHERS);
+
+    try {
+      await db.$transaction((tx) => requestMatchJobs(tx, pairs));
+      const jobs = await db.matchJob.findMany({
+        where: { demandId: { in: demandIds } },
+        orderBy: { id: 'asc' },
+        select: { demandId: true, professorId: true },
+      });
+
+      expect(jobs).toEqual(pairs);
+      await db.matchJob.updateMany({ data: { failures: 3 } });
+      await db.$transaction((tx) => requestMatchJobs(tx, pairs.slice(0, 5)));
+      expect(
+        await db.matchJob.count({
+          where: { demandId: { in: demandIds }, failures: 0 },
+        }),
+      ).toBe(5);
+    } finally {
+      await db.professor.deleteMany({ where: { id: { in: teachers } } });
+    }
+  }, 120_000);
+
   describe('versão técnica', () => {
     const ORIGINAL = 'Só no celular.';
     const TECHNICAL = 'A conexão é por rede móvel.';
@@ -893,6 +1170,90 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       },
       30_000,
     );
+
+    async function askAgain(demandId: number): Promise<number> {
+      const { body } = await call(
+        'post',
+        `/demands/${demandId}/questions`,
+        teacher,
+        { text: 'Mais uma dúvida?' },
+      );
+      const questions = (body as { questions: { id: string }[] }).questions;
+      return Math.max(...questions.map(({ id }) => Number(id)));
+    }
+
+    it('nome da organização e do ponto focal não vão à IA, e a versão devolve os nomes', async () => {
+      const { demandId, questionId } = await ask();
+      await reply(
+        demandId,
+        questionId,
+        `${ORIGINAL} Fale com a ONG Segredo Vivo ou com Contato Reservado.`,
+      );
+
+      await technicalQueue().runPending();
+
+      const [sent] = ai.sent.filter(({ step }) => step === 'translation');
+      expect(sent.raw).not.toMatch(/Segredo|Reservado/);
+      expect(sent.raw).toContain('[organização]');
+      expect(sent.raw).toContain('[contato]');
+      expect(await teacherSees(demandId)).toMatchObject({
+        technicalText: `${TECHNICAL} Fale com ponto focal e ONG Segredo Vivo.`,
+      });
+      const runs = await db.aiRun.findMany({
+        where: { demandId, kind: 'TRADUCAO' },
+      });
+      expect(JSON.stringify(runs)).not.toMatch(/Segredo|Reservado/);
+    });
+
+    it('nome que aparece numa segunda pergunta limpa a tentativa da primeira', async () => {
+      const { demandId, questionId } = await ask();
+      await reply(demandId, questionId, `${ORIGINAL} Josefa Exemplo cuida.`);
+      await technicalQueue().runPending();
+      expect(
+        JSON.stringify(await db.aiRun.findMany({ where: { demandId } })),
+      ).toContain('Josefa');
+
+      const second = await askAgain(demandId);
+      ai.people = [{ kind: 'NOME', excerpt: 'Josefa Exemplo' }];
+      await reply(demandId, second, 'Só no celular. Josefa Exemplo ajuda.');
+      await technicalQueue().runPending();
+
+      expect(
+        JSON.stringify(await db.aiRun.findMany({ where: { demandId } })),
+      ).not.toContain('Josefa');
+    });
+
+    it('desistir sem nome apaga o texto das tentativas e mantém modelo e tokens', async () => {
+      const { demandId, questionId } = await ask();
+      ai.garbled = true;
+      await reply(
+        demandId,
+        questionId,
+        `${ORIGINAL} Quem cuida é o escritório.`,
+      );
+
+      for (let hour = 0; hour < 3; hour++) {
+        await technicalQueue().runPending(at(hour * 60 * MINUTE));
+      }
+
+      expect(await db.technicalTextJob.count()).toBe(0);
+      const runs = await db.aiRun.findMany({
+        where: { demandId, kind: 'TRADUCAO' },
+      });
+      expect(runs.length).toBeGreaterThanOrEqual(3);
+      for (const run of runs) {
+        expect(run.input).toEqual({
+          question: '[apagado]',
+          answer: '[apagado]',
+        });
+        expect(run).toMatchObject({
+          rawOutput: '[apagado]',
+          error: '[apagado]',
+          model: 'fake',
+          inputTokens: 1,
+        });
+      }
+    }, 60_000);
 
     it('IA fora do ar: responder funciona e o docente vê o original', async () => {
       const { demandId, questionId } = await ask();
