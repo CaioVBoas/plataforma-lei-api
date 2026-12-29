@@ -214,7 +214,7 @@ Cada aviso nasce como uma linha em `email_notices`, na mesma transação do acon
 | --- | --- |
 | Proposta enviada | organização |
 | Aceite, recusa e desistência da organização (com o motivo, se houver) | docentes da turma |
-| Desistência do docente (com o motivo, se houver) | organização |
+| Desistência do docente (com o motivo, se houver), ou exclusão da conta com turma em negociação | organização |
 | Pergunta sobre a demanda | organização |
 | Resposta à pergunta | quem perguntou |
 | Demanda marcada com "Avise-me" abriu lugar | quem marcou |
@@ -223,7 +223,9 @@ Cada aviso nasce como uma linha em `email_notices`, na mesma transação do acon
 A indicação de demanda já tem o texto e o método `Notices.invited`, mas ainda não há rota que indique (PLEI-90). Os avisos à organização sobre pergunta da triagem e publicação ficam para o PLEI-88.
 
 - Vários processos da API podem rodar juntos: cada aviso é reservado com `FOR UPDATE SKIP LOCKED`. Se um processo morrer entre o envio e a gravação de `sentAt`, o aviso volta depois de 5 minutos e o e-mail pode chegar duas vezes.
-- Falha no SMTP não afeta a ação da pessoa. São 5 tentativas, com espera de 1, 5, 25 e 125 minutos; depois, `failedAt`.
+- Falha no SMTP não afeta a ação da pessoa. O envio é tentado de novo depois de 1, 5 e 25 minutos e então a cada 2 horas, até o aviso completar 48 horas; aí recebe `failedAt`.
+- Na hora de enviar, o aviso que deixou de valer é descartado: proposta nova que já foi respondida ou apagada, e atraso de etapa concluída ou adiada.
+- Avisos enviados ou com falha são apagados depois de 30 dias. Os de uma conta excluída saem na própria exclusão.
 - Aviso com mais de 48 horas não é enviado, e com `MAIL_ENABLED` diferente de `true` nada entra na fila. Ligar o envio depois não dispara avisos antigos.
 - Para parar o envio, desligue `MAIL_ENABLED` e reinicie a API.
 
