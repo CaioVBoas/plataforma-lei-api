@@ -643,6 +643,25 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       expect(same.body).toEqual(panel);
     });
 
+    it('recusa texto que não cabe na coluna, sem erro interno', async () => {
+      const { professor, organization, id } = await negotiating();
+      // Um a mais que a coluna aceita, contando o seletor de variação.
+      const over = (limit: number) => '\u2764\uFE0F'.repeat(limit / 2 + 1);
+
+      const scope = await send('patch', teacherPanel(id), professor, {
+        version: 1,
+        scope: over(2000),
+      });
+      const request = await send(
+        'post',
+        `${organizationPanel(id)}/requests`,
+        organization,
+        { text: over(1000) },
+      );
+
+      expect([scope.status, request.status]).toEqual([400, 400]);
+    });
+
     it('versão velha responde 409 com código e não grava nada', async () => {
       const { professor, organization, id } = await negotiating();
       await send('patch', organizationPanel(id), organization, {

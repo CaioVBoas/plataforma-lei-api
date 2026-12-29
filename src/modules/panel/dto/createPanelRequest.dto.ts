@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, Matches, MaxLength } from 'class-validator';
+import { IsString, Matches } from 'class-validator';
+import { MaxCharacters } from '../../../common/validation/maxCharacters';
 
 export class CreatePanelRequestDto {
   @ApiProperty({
@@ -8,6 +9,6 @@ export class CreatePanelRequestDto {
   })
   @IsString()
   @Matches(/\S/, { message: 'Escreva o que precisa ser ajustado.' })
-  @MaxLength(1000, { message: 'O pedido passa de 1000 caracteres.' })
+  @MaxCharacters(1000, { message: 'O pedido passa de 1000 caracteres.' })
   text: string;
 }
