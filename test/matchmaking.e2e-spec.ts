@@ -943,7 +943,11 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     );
 
     const invitations = await automaticInvitationsOf(teacher.id);
-    expect(invitations.map(({ demandId }) => demandId)).toEqual([a, b, x]);
+    // Sem ordem: a data de x vem do relógio do banco, e a das outras, do Node
+    expect(new Set(invitations.map(({ demandId }) => demandId))).toEqual(
+      new Set([a, b, x]),
+    );
+    expect(invitations).toHaveLength(3);
     // O pedido de y foi gravado e a fila não indicou de novo
     expect(await db.matchJob.count({ where: { demandId: y } })).toBe(0);
   });
