@@ -11,14 +11,38 @@ type ContactKind = Extract<
   'DOCUMENTO' | 'TELEFONE' | 'EMAIL'
 >;
 
-const CONTACT_PATTERNS: [ContactKind, RegExp][] = [
-  ['EMAIL', /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g],
-  ['DOCUMENTO', /\b\d{3}\.\d{3}\.\d{3}-?\d{2}\b|\b\d{9}-\d{2}\b/g],
-  // Exige DDD entre parênteses ou o 9 do celular, para não pegar "2019-2022"
+const CPF_LENGTH = 11;
+const CPF_MODULO = 11;
+
+const always = (): boolean => true;
+
+/** Dígitos verificadores conferem e não são todos iguais. */
+function isValidCpf(digits: string): boolean {
+  if (new Set(digits).size === 1) return false;
+  const verifies = (length: number) => {
+    const sum = [...digits.slice(0, length)].reduce(
+      (total, digit, index) => total + Number(digit) * (length + 1 - index),
+      0,
+    );
+    const remainder = (sum * 10) % CPF_MODULO;
+    return remainder % 10 === Number(digits[length]);
+  };
+  return [CPF_LENGTH - 2, CPF_LENGTH - 1].every(verifies);
+}
+
+type ContactPattern = [ContactKind, RegExp, (match: string) => boolean];
+
+const CONTACT_PATTERNS: ContactPattern[] = [
+  ['EMAIL', /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, always],
+  ['DOCUMENTO', /\b\d{3}\.\d{3}\.\d{3}-?\d{2}\b|\b\d{9}-\d{2}\b/g, always],
+  // Exige DDD entre parênteses, DDD com separador ou o 9 do celular, para não pegar "2019-2022"
   [
     'TELEFONE',
-    /(?:\+?55\s?)?(?:\(\d{2}\)\s?9?\s?\d{4}|(?<!\d)(?:\d{2}[\s.-]?)?9\s?\d{4})[\s.-]?\d{4}(?!\d)/g,
+    /(?:\+?55\s?)?(?:\(\d{2}\)\s?9?\s?\d{4}|(?<!\d)(?:\d{2}[\s.-]?)?9\s?\d{4}|(?<!\d)\d{2}[\s.-][2-9]\d{3})[\s.-]?\d{4}(?!\d)/g,
+    always,
   ],
+  // Depois do telefone: um número de 11 dígitos que é telefone já saiu acima
+  ['DOCUMENTO', /(?<!\d)\d{11}(?!\d)/g, isValidCpf],
 ];
 
 const MASKS: Record<ContactKind, string> = {
@@ -29,8 +53,9 @@ const MASKS: Record<ContactKind, string> = {
 
 function maskContacts(text: string, found: Set<PersonalDataKind>): string {
   return CONTACT_PATTERNS.reduce(
-    (masked, [kind, pattern]) =>
-      masked.replace(pattern, () => {
+    (masked, [kind, pattern, accepts]) =>
+      masked.replace(pattern, (match) => {
+        if (!accepts(match)) return match;
         found.add(kind);
         return MASKS[kind];
       }),
@@ -39,7 +64,9 @@ function maskContacts(text: string, found: Set<PersonalDataKind>): string {
 }
 
 export function hasContact(text: string): boolean {
-  return CONTACT_PATTERNS.some(([, pattern]) => text.search(pattern) !== -1);
+  return CONTACT_PATTERNS.some(([, pattern, accepts]) =>
+    [...text.matchAll(pattern)].some(([match]) => accepts(match)),
+  );
 }
 
 const PEOPLE_MASKS: Record<SearchOutput['people'][number]['kind'], string> = {
