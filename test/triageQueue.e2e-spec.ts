@@ -266,7 +266,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
         email,
         passwordHash: 'x',
         role: PapelUsuario.DOCENTE,
-        professor: { create: { name: 'Aurora' } },
+        professor: { create: { signupStatus: 'APROVADO', name: 'Aurora' } },
       },
       include: { professor: true },
     });
@@ -633,7 +633,9 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
             email,
             passwordHash: '',
             role: PapelUsuario.DOCENTE,
-            professor: { create: { name: 'Docente' } },
+            professor: {
+              create: { signupStatus: 'APROVADO', name: 'Docente' },
+            },
           },
           select: { id: true, professor: { select: { id: true } } },
         });

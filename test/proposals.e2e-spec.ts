@@ -121,7 +121,9 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
         email,
         passwordHash: 'x',
         role: PapelUsuario.DOCENTE,
-        professor: { create: { name: 'Aurora', phone: '8191' } },
+        professor: {
+          create: { signupStatus: 'APROVADO', name: 'Aurora', phone: '8191' },
+        },
       },
       include: { professor: true },
     });

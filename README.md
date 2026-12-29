@@ -199,7 +199,8 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | Módulo          | Prefixo                                         | Responsabilidade                                                                                  | Acesso                          |
 | --------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------- |
 | `auth`          | `/auth`                                         | Cadastro, login e recuperação de senha por código                                                 | Público; `/auth/me` exige login |
-| `account`       | `/account`                                      | Dados, senha e exclusão da conta do docente                                                       | `PROFESSOR`                     |
+| `account`       | `/account`                                      | Dados, cadeiras, senha e exclusão da conta do docente; situação do cadastro                       | `PROFESSOR` (ver abaixo)        |
+| `courseCatalog` | `/course-catalog`                               | Cadeiras do catálogo para o docente escolher no cadastro                                          | Público                         |
 | `calendar`      | `/calendar`                                     | Semestre atual e seus prazos                                                                      | Qualquer papel, com login       |
 | `skills`        | `/skills`                                       | Catálogo de competências                                                                          | Qualquer papel, com login       |
 | `disciplines`   | `/disciplines`                                  | Turmas do docente e co-docentes                                                                   | `PROFESSOR`                     |
@@ -220,6 +221,12 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
 Fora de produção, o código de verificação pode voltar na resposta, no campo `demoCode`.
+
+### Cadastro do docente
+
+O docente escolhe no cadastro as cadeiras que ensina (`courseKeys`, de 1 a 40, sem repetição), tiradas de `GET /course-catalog/options`. A conta nasce `EM_ANALISE` (`Professor.signupStatus`), e cada cadeira tem a sua situação (`ProfessorCatalogCourse.status`). Quem cuida do curso valida cada cadeira; a primeira aprovada libera a conta, e as outras entram conforme forem aprovadas. A aprovação não tem rota nesta API.
+
+Docente que não está `APROVADO` recebe `403` com "Seu cadastro ainda não foi validado." em toda rota `@Roles(Role.PROFESSOR)`. A trava fica no `RolesGuard`, e a situação é lida do banco a cada pedido. Três rotas da conta são liberadas com `@AllowPendingProfessor()`: `GET /account/me`, `POST /account/me/password` e `POST /account/me/delete`. `PATCH /account/me` e `PUT /account/me/courses` também valem para quem está em análise ou recusado. Recusado ou em análise que troca as cadeiras volta para `EM_ANALISE`.
 
 ### Exclusão de conta
 

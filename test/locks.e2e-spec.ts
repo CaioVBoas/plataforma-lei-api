@@ -88,7 +88,7 @@ describe('Travas sob carga aleatória (Postgres real)', () => {
         email,
         passwordHash: 'x',
         role: PapelUsuario.DOCENTE,
-        professor: { create: { name: 'Aurora' } },
+        professor: { create: { signupStatus: 'APROVADO', name: 'Aurora' } },
       },
       include: { professor: true },
     });

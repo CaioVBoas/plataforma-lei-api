@@ -153,7 +153,13 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
         email,
         passwordHash: 'x',
         role: PapelUsuario.DOCENTE,
-        professor: { create: { name: 'Aurora', phone: '81999990000' } },
+        professor: {
+          create: {
+            signupStatus: 'APROVADO',
+            name: 'Aurora',
+            phone: '81999990000',
+          },
+        },
       },
       include: { professor: true },
     });

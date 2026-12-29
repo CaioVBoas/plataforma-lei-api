@@ -89,7 +89,14 @@ describe('Exclusão de conta (Postgres real)', () => {
         email,
         passwordHash: 'x',
         role: PapelUsuario.DOCENTE,
-        professor: { create: { name, phone: '8191', photo: 'data:foto' } },
+        professor: {
+          create: {
+            signupStatus: 'APROVADO',
+            name,
+            phone: '8191',
+            photo: 'data:foto',
+          },
+        },
       },
       include: { professor: true },
     });

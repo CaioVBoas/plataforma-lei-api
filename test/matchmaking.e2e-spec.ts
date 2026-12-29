@@ -344,7 +344,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
   async function createTeacher(): Promise<Teacher> {
     const { userId, token } = await createUser(PapelUsuario.DOCENTE);
     const professor = await db.professor.create({
-      data: { userId, name: 'Docente do ensaio' },
+      data: { userId, name: 'Docente do ensaio', signupStatus: 'APROVADO' },
     });
     professorIds.push(professor.id);
     return { id: professor.id, token };
