@@ -84,9 +84,13 @@ export class PanelService {
       ParteProjeto.ORGANIZACAO,
       userId,
       id,
-      async (tx) => {
+      async (tx, project) => {
         await tx.panelRequest.create({
-          data: { projectId: id, text: text.trim() },
+          data: {
+            projectId: id,
+            text: text.trim(),
+            authorPartnerId: project.demand.partnerId,
+          },
         });
       },
     );

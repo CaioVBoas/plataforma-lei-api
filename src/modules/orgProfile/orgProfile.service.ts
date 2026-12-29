@@ -190,6 +190,9 @@ export class OrgProfileService {
         where: { ...ownProjects, endedBy: ParteProjeto.ORGANIZACAO },
         data: { endReason: null },
       });
+      await tx.panelRequest.deleteMany({
+        where: { authorPartnerId: partner.id },
+      });
       // Ninguém mais responderia. Turma já aceita segue com o docente.
       await endProjectsOnLeave(tx, ownProjects, ParteProjeto.ORGANIZACAO);
       await tx.demandQuestion.updateMany({

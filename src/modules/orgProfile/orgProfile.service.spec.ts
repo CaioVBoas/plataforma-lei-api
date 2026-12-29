@@ -25,6 +25,7 @@ describe('OrgProfileService', () => {
     demand: { updateMany: jest.fn() },
     project: { updateMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
+    panelRequest: { deleteMany: jest.fn() },
     demandQuestion: { updateMany: jest.fn() },
     demandInvitation: { updateMany: jest.fn() },
     user: { delete: jest.fn() },

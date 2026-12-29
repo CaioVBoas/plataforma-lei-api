@@ -1266,6 +1266,147 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
   });
 
+  describe('painel da proposta quando alguém sai', () => {
+    const teacherPanel = (id: number) => `/projects/${id}/panel`;
+    const organizationPanel = (id: number) =>
+      `/org-portal/projects/${id}/panel`;
+    const askAdjustment = (account: Account, id: number) =>
+      send('post', `${organizationPanel(id)}/requests`, account, {
+        text: 'Ajuste pedido',
+      });
+    const editScope = (path: string, account: Account) =>
+      send('patch', path, account, { version: 1, scope: 'Combinado' });
+
+    async function openPanel(
+      options: { registered?: boolean; coTeacher?: boolean } = {},
+    ) {
+      const org = await createOrganization();
+      const professor = await createProfessor();
+      const coTeachers = options.coTeacher ? [await createProfessor()] : [];
+      const courseId = await createCourse(
+        professor.id,
+        coTeachers.map(({ id }) => id),
+      );
+      const { id } = await createProject(org.id, courseId, {
+        registered: false,
+      });
+      expect((await editScope(teacherPanel(id), professor)).status).toBe(200);
+      expect((await askAdjustment(org, id)).status).toBe(201);
+      if (options.registered) {
+        expect((await register(professor, id)).status).toBe(200);
+      }
+      return { org, professor, id };
+    }
+
+    const panelRecords = async (projectId: number) => ({
+      requests: await db.panelRequest.count({ where: { projectId } }),
+      changes: await db.panelChange.count({ where: { projectId } }),
+      scope: (await db.project.findUniqueOrThrow({ where: { id: projectId } }))
+        .scope,
+    });
+    const ERASED = { requests: 0, changes: 1, scope: 'Combinado' };
+
+    it('apaga os pedidos e fecha o painel quando o único docente sai', async () => {
+      const { org, professor, id } = await openPanel();
+
+      expect((await deleteProfessor(professor)).status).toBe(204);
+
+      expect(await panelRecords(id)).toEqual(ERASED);
+      const panel = await send('get', organizationPanel(id), org);
+      expect(panel.status).toBe(404);
+    });
+
+    it('mantém o painel do registrado, sem os pedidos, quando o docente sai', async () => {
+      const { org, professor, id } = await openPanel({ registered: true });
+
+      expect((await deleteProfessor(professor)).status).toBe(204);
+
+      const panel = await send('get', organizationPanel(id), org);
+      expect(panel.body).toMatchObject({
+        editable: false,
+        scope: 'Combinado',
+        requests: [],
+        history: [{ side: 'teacher', field: 'scope' }],
+      });
+    });
+
+    it('mantém os pedidos quando fica um co-docente na turma', async () => {
+      const { professor, id } = await openPanel({ coTeacher: true });
+
+      expect((await deleteProfessor(professor)).status).toBe(204);
+
+      expect(await panelRecords(id)).toEqual({ ...ERASED, requests: 1 });
+    });
+
+    it.each([false, true])(
+      'apaga os pedidos de quem excluiu a organização (registrado: %s)',
+      async (registered) => {
+        const { org, professor, id } = await openPanel({ registered });
+
+        expect((await deleteOrganization(org)).status).toBe(204);
+
+        const panel = await send('get', teacherPanel(id), professor);
+        expect(panel.body).toMatchObject({
+          editable: !registered,
+          scope: 'Combinado',
+          requests: [],
+          history: [{ side: 'teacher', field: 'scope' }],
+        });
+      },
+    );
+
+    it('grava ou recusa a edição que disputa com a exclusão, na ordem de chegada', async () => {
+      const run = async (
+        deleting: 'organization' | 'teacher',
+        editFirst: boolean,
+      ) => {
+        const org = await createOrganization();
+        const professor = await createProfessor();
+        const courseId = await createCourse(professor.id);
+        const { id } = await createProject(org.id, courseId, {
+          registered: false,
+        });
+        // Edita quem fica.
+        const edit = () =>
+          deleting === 'organization'
+            ? editScope(teacherPanel(id), professor)
+            : editScope(organizationPanel(id), org);
+        const remove = () =>
+          deleting === 'organization'
+            ? deleteOrganization(org)
+            : deleteProfessor(professor);
+        const requests = editFirst ? [edit, remove] : [remove, edit];
+        const responses = await raceAgainst(lockPartner(org.id), requests);
+        return responses.map(({ status }) => status);
+      };
+
+      // O docente segue no projeto quando a organização sai.
+      expect(await run('organization', false)).toEqual([204, 200]);
+      expect(await run('organization', true)).toEqual([200, 204]);
+      // Sem docente, a proposta é encerrada e o painel deixa de existir.
+      expect(await run('teacher', false)).toEqual([204, 404]);
+      expect(await run('teacher', true)).toEqual([200, 204]);
+    });
+
+    it('não deixa pedido de quem está excluindo a conta', async () => {
+      for (const requestFirst of [true, false]) {
+        const { org, id } = await openPanel();
+        const ask = () => askAdjustment(org, id);
+        const remove = () => deleteOrganization(org);
+
+        const responses = await raceAgainst(
+          lockPartner(org.id),
+          requestFirst ? [ask, remove] : [remove, ask],
+        );
+
+        expect(responses.map(({ status }) => status)).toEqual(
+          requestFirst ? [201, 204] : [204, 404],
+        );
+        expect((await panelRecords(id)).requests).toBe(0);
+      }
+    });
+  });
+
   it('responde 422 ao concluir a etapa de um projeto que acabou de ser encerrado', async () => {
     const org = await createOrganization();
     const professor = await createProfessor();

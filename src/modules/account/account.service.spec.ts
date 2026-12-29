@@ -36,6 +36,7 @@ describe('AccountService', () => {
     demandInvitation: { deleteMany: jest.fn() },
     demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
+    panelRequest: { deleteMany: jest.fn() },
     partner: { findMany: jest.fn() },
     project: { updateMany: jest.fn() },
     proposalSection: { deleteMany: jest.fn() },

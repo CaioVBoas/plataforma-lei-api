@@ -853,7 +853,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       ).toBe(404);
     });
 
-    it('conta de docente excluída leva o painel em negociação e mantém o registrado', async () => {
+    it('conta de docente excluída fecha o painel em negociação e mantém o registrado', async () => {
       const open = await negotiating();
       const registered = await readyToRegister();
       for (const { professor, organization, id } of [open, registered]) {
@@ -873,9 +873,11 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
         expect(status).toBe(204);
       }
 
-      const left = { where: { projectId: open.id } };
-      expect(await db.panelRequest.count(left)).toBe(0);
-      expect(await db.panelChange.count(left)).toBe(0);
+      expect(await stageOf(open.id)).toBe(EstagioProjeto.DESISTIDA);
+      expect(
+        (await send('get', organizationPanel(open.id), open.organization))
+          .status,
+      ).toBe(404);
       const kept = await send(
         'get',
         organizationPanel(registered.id),
@@ -883,7 +885,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       );
       expect(kept.body).toMatchObject({
         scope: 'Combinado',
-        requests: [{ text: 'Ajuste' }],
+        requests: [],
         history: [{ side: 'teacher', field: 'scope' }],
       });
     });
