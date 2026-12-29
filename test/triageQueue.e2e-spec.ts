@@ -1633,7 +1633,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     for (let tries = 0; tries < 400; tries++) {
       const [{ waiting }] = await db.$queryRaw<{ waiting: bigint }[]>`
         SELECT count(*) AS waiting FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND query ILIKE ${`%${table}%`}`;
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ${`%${table}%`}`;
       if (Number(waiting) > 0) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
