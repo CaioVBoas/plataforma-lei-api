@@ -83,7 +83,7 @@ describe('TriageQueue (timers e falhas)', () => {
     const { queue } = build();
     const wake = jest.spyOn(queue, 'wake').mockReturnValue();
 
-    await queue.onModuleInit();
+    queue.onModuleInit();
     jest.advanceTimersByTime(TICK);
     jest.advanceTimersByTime(TICK);
     queue.onModuleDestroy();

@@ -655,7 +655,10 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
             description: 'd',
             affectedAudience: 'a',
             questions: {
-              create: teachers.map((id) => ({ teacherId: id, text: 'Há rede?' })),
+              create: teachers.map((id) => ({
+                teacherId: id,
+                text: 'Há rede?',
+              })),
             },
           },
           select: { id: true },
