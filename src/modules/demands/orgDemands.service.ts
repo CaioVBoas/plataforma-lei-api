@@ -38,6 +38,7 @@ import {
   PartnerLoad,
   slotsLeft,
 } from '../projects/projects.rules';
+import { lockOrganization } from '../projects/projects.locks';
 import { StageFields, toStageFields } from '../projects/projects.stages';
 import { SaveDraftDto } from './dto/saveDraft.dto';
 import { DemandDraftDto } from './dto/demandDraft.dto';
@@ -662,6 +663,8 @@ export class OrgDemandsService {
       : partner.name;
 
     await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      // Quem perguntou pode estar excluindo a conta, e é quem recebe o aviso.
+      await lockOrganization(tx, demandId);
       // Regravar o mesmo texto, como num clique duplo, não é resposta nova.
       const { count } = await tx.demandQuestion.updateMany({
         where: {

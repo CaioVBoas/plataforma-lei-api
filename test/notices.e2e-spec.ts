@@ -7,6 +7,7 @@ import {
   EtapaProjeto,
   EtapaSubmissao,
   PapelUsuario,
+  Prisma,
   PrismaClient,
   TipoParceiro,
 } from '@prisma/client';
@@ -14,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import { createDeletedEmail } from './../src/common/utils/deletedAccount';
 import { recifeDay } from './../src/common/utils/recifeDay';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
@@ -23,6 +25,7 @@ import {
   EmailSender,
   SendMailOptions,
 } from './../src/modules/notifications/emailSender';
+import { lockOrganizations } from './../src/modules/projects/projects.locks';
 
 const SEMESTER = `e2e-${randomUUID()}`;
 const DAY_MS = 86_400_000;
@@ -654,6 +657,119 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     ).expect(201);
 
     expect(await queued(professor)).toEqual([]);
+  });
+
+  /**
+   * Faz `change` numa transação de outra conexão, que segura a organização, e
+   * só confirma depois de `request` estar esperando por ela.
+   */
+  async function during(
+    organization: Account,
+    change: (tx: Prisma.TransactionClient) => Promise<void>,
+    request: () => PromiseLike<{ status: number }>,
+  ) {
+    let response: Promise<{ status: number }> | undefined;
+    await otherDb.$transaction(async (tx) => {
+      await lockOrganizations(tx, [organization.id]);
+      await change(tx);
+      response = Promise.resolve(request());
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    return (await response!).status;
+  }
+
+  it('pergunta feita enquanto a organização sai não falha nem deixa aviso', async () => {
+    const { professor, organization, demandId } = await scenario();
+
+    const status = await during(
+      organization,
+      async (tx) => {
+        await tx.partner.update({
+          where: { id: organization.id },
+          data: { userId: null, accountDeletedAt: new Date() },
+        });
+        await tx.user.delete({ where: { id: organization.userId } });
+      },
+      () =>
+        send('post', `/demands/${demandId}/questions`, professor, {
+          text: 'Formato?',
+        }).then((response) => response),
+    );
+
+    expect(status).toBe(201);
+    expect(await queued(organization)).toEqual([]);
+  });
+
+  it('resposta dada enquanto o docente sai não deixa aviso para ele', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const questionId = await ask(professor, demandId);
+
+    const status = await during(
+      organization,
+      async (tx) => {
+        await tx.user.update({
+          where: { id: professor.userId },
+          data: { email: createDeletedEmail() },
+        });
+      },
+      () =>
+        send(
+          'post',
+          `/org-portal/demands/${demandId}/questions/${questionId}/answer`,
+          organization,
+          { text: 'Sim.' },
+        ).then((response) => response),
+    );
+
+    expect(status).toBe(201);
+    expect(await queued(professor)).toEqual([]);
+  });
+
+  it('limite definido enquanto uma turma desiste usa o que ficou gravado', async () => {
+    const { professor, organization, demandId } = await scenario(null);
+    const watcher = await createProfessor();
+    const id = await propose(professor, demandId);
+    await accept(organization, id).expect(200);
+    await send('post', `/demands/${demandId}/watch`, watcher).expect(201);
+
+    // O lugar abre antes do limite, que então não tem o que anunciar.
+    const status = await during(
+      organization,
+      async (tx) => {
+        await tx.project.update({
+          where: { id },
+          data: { stage: 'DESISTIDA' },
+        });
+      },
+      () =>
+        send('post', '/org-portal/account/class-limit', organization, {
+          classLimit: 2,
+        }).then((response) => response),
+    );
+
+    expect(status).toBe(204);
+    expect(await queued(watcher)).toEqual([]);
+  });
+
+  it('confirma a entrega sem avisar ninguém', async () => {
+    const { professor, organization, demandId } = await scenario();
+    const id = await propose(professor, demandId);
+    await accept(organization, id).expect(200);
+    await db.project.update({ where: { id }, data: { stage: 'REGISTRADA' } });
+    await db.projectMilestone.updateMany({
+      where: { projectId: id, step: EtapaProjeto.ENCERRAMENTO },
+      data: { doneAt: new Date() },
+    });
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+
+    await send(
+      'post',
+      `/org-portal/projects/${id}/confirm-delivery`,
+      organization,
+    ).expect(200);
+
+    expect(await queued(professor)).toEqual([]);
+    expect(await queued(organization)).toEqual([]);
   });
 
   it('tira os avisos da conta anonimizada', async () => {

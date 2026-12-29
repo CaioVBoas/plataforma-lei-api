@@ -22,6 +22,7 @@ import {
   countsTowardLimit,
   isLinked,
 } from '../projects/projects.rules';
+import { lockOrganization } from '../projects/projects.locks';
 import { toHistoryOutcome } from '../projects/projects.mapper';
 import { toProjectStage } from '../projects/projects.stages';
 import {
@@ -313,6 +314,8 @@ export class DemandsService {
     }
 
     await withActiveAccount(this.prisma, professor.userId, async (tx) => {
+      // A organização pode estar excluindo a conta, e ela é quem recebe o aviso.
+      await lockOrganization(tx, demand.id);
       const question = await tx.demandQuestion.create({
         data: {
           demandId: demand.id,
