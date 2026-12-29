@@ -23,6 +23,9 @@ import {
   Reference,
   DemandQuestion,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { isDeletedEmail } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { recifeDay, recifeTime, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
@@ -188,10 +191,31 @@ export type OrgDemandDetail =
 const ORG_PROJECTS = {
   include: {
     milestones: { orderBy: { id: 'asc' as const } },
-    course: { include: { professor: true } },
+    course: {
+      include: {
+        professor: { include: { user: { select: { email: true } } } },
+        coTeachers: {
+          include: { professor: true },
+          orderBy: { professorId: 'asc' as const },
+        },
+      },
+    },
   },
   orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
 } satisfies Prisma.Demand$projectsArgs;
+
+type ProposalCourse = Course & {
+  professor?: (Professor & { user?: { email: string } | null }) | null;
+  coTeachers?: { professor?: Professor | null }[];
+};
+
+/** Quem assina a proposta: se o responsável saiu, o co-docente que continua. */
+function presentingTeacherName(course?: ProposalCourse | null): string {
+  const owner = course?.professor;
+  const departed = owner?.user && isDeletedEmail(owner.user.email);
+  const colleague = course?.coTeachers?.[0]?.professor;
+  return (departed && colleague?.name) || owner?.name || '';
+}
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -490,48 +514,51 @@ export class OrgDemandsService {
       }
 
       const now = new Date();
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+        tx.demand.update({ where: { id: demandId }, data }),
+      );
     } else {
       const now = new Date();
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        partnerId: partner.id,
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      const created = await withActiveAccount(
+        this.prisma,
+        parseUserId(userId),
+        (tx) => tx.demand.create({ data }),
+      );
       demandId = created.id;
     }
 
@@ -630,14 +657,16 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.demandQuestion.update({
-      where: { id: questionId },
-      data: {
-        answerText: answer,
-        answeredBy,
-        answeredAt: new Date(),
-      },
-    });
+    await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+      tx.demandQuestion.update({
+        where: { id: questionId },
+        data: {
+          answerText: answer,
+          answeredBy,
+          answeredAt: new Date(),
+        },
+      }),
+    );
 
     const updatedDemand = await this.prisma.demand.findUnique({
       where: { id: demandId },
@@ -989,15 +1018,13 @@ export class OrgDemandsService {
   }
 
   private toOrgProposalSummary(
-    project: Project & {
-      course?: (Course & { professor?: Professor | null }) | null;
-    },
+    project: Project & { course?: ProposalCourse | null },
     partnerLoad: PartnerLoad,
   ): OrgProposalSummary {
     return {
       id: String(project.id),
       demandId: String(project.demandId),
-      teacherName: project.course?.professor?.name ?? '',
+      teacherName: presentingTeacherName(project.course),
       disciplineName: project.course?.name ?? '',
       semester: project.course?.semester ?? '',
       teams: project.teams,

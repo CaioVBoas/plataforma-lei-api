@@ -6,11 +6,12 @@ import {
 } from '@nestjs/common';
 import { ParteProjeto, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { isLinked, isRegistered } from '../projects/projects.rules';
-import { lockOrganization } from '../projects/projects.workflow';
+import { lockOrganization } from '../projects/projects.locks';
 import { PanelDto } from './dto/panel.dto';
 import { UpdatePanelDto } from './dto/updatePanel.dto';
 import {
@@ -83,9 +84,13 @@ export class PanelService {
       ParteProjeto.ORGANIZACAO,
       userId,
       id,
-      async (tx) => {
+      async (tx, project) => {
         await tx.panelRequest.create({
-          data: { projectId: id, text: text.trim() },
+          data: {
+            projectId: id,
+            text: text.trim(),
+            authorPartnerId: project.demand.partnerId,
+          },
         });
       },
     );
@@ -127,7 +132,7 @@ export class PanelService {
     ) => Promise<void>,
   ): Promise<PanelDto> {
     const user = parseUserId(userId);
-    const changed = await this.prisma.$transaction(async (tx) => {
+    const changed = await withActiveAccount(this.prisma, user, async (tx) => {
       const { demandId } = await this.getPanel(tx, side, user, id);
       await lockOrganization(tx, demandId);
       const project = await this.getPanel(tx, side, user, id);

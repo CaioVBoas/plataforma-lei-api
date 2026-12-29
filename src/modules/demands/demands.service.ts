@@ -12,6 +12,7 @@ import {
   TipoParceiro,
   ViabilidadeEscopo,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
 import { recifeDay, recifeTime } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import {
@@ -213,6 +214,7 @@ export class DemandsService {
     const demand = await this.prisma.demand.findUnique({
       where: { id },
       include: {
+        partner: { select: { accountDeletedAt: true } },
         projects: {
           include: {
             course: { include: { coTeachers: true } },
@@ -241,6 +243,10 @@ export class DemandsService {
       await this.prisma.demandWatcher.deleteMany({
         where: { demandId: demand.id, professorId: professor.id },
       });
+    } else if (demand.partner.accountDeletedAt) {
+      throw new BadRequestException(
+        'A organização saiu da plataforma, então esta demanda não volta ao cardápio.',
+      );
     } else if (
       !demand.projects.some(
         (project) =>
@@ -250,10 +256,12 @@ export class DemandsService {
       !(await demandHasSeat(this.prisma, demand.id))
     ) {
       // Num clique duplo, a segunda marcação não pode virar erro.
-      await this.prisma.demandWatcher.createMany({
-        data: [{ demandId: demand.id, professorId: professor.id }],
-        skipDuplicates: true,
-      });
+      await withActiveAccount(this.prisma, professor.userId, (tx) =>
+        tx.demandWatcher.createMany({
+          data: [{ demandId: demand.id, professorId: professor.id }],
+          skipDuplicates: true,
+        }),
+      );
     } else {
       throw new BadRequestException(
         'O aviso vale só para demandas sem lugar para mais turmas e em que você ainda não tem projeto.',
@@ -300,15 +308,17 @@ export class DemandsService {
       );
     }
 
-    await this.prisma.demandQuestion.create({
-      data: {
-        demandId: demand.id,
-        teacherId: professor.id,
-        authorId: professor.userId,
-        text: trimmed,
-        askedAt: new Date(),
-      },
-    });
+    await withActiveAccount(this.prisma, professor.userId, (tx) =>
+      tx.demandQuestion.create({
+        data: {
+          demandId: demand.id,
+          teacherId: professor.id,
+          authorId: professor.userId,
+          text: trimmed,
+          askedAt: new Date(),
+        },
+      }),
+    );
 
     const updated = await this.prisma.demand.findUnique({
       where: { id: demand.id },

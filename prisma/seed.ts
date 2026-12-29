@@ -284,6 +284,7 @@ async function main() {
               teams,
               stage,
               message: 'A turma já fez um painel parecido e pode começar pelo levantamento.',
+              messageAuthorId: course.professorId,
               createdAt: new Date('2026-08-20T12:00:00Z'),
               ...(stage === EstagioProjeto.REGISTRADA && { sigaaCode: 'PJ-DEMO-001' }),
               ...(stage !== EstagioProjeto.ENVIADA && {

@@ -56,6 +56,8 @@ describe('OrgDemandsService', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
 
   /** Lotação da organização: quantas turmas em cada demanda. */
@@ -74,6 +76,10 @@ describe('OrgDemandsService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     occupy(null);
+    prismaMock.$queryRaw.mockResolvedValue([{ email: 'renata@hc.br' }]);
+    prismaMock.$transaction.mockImplementation(
+      (write: (tx: typeof prismaMock) => unknown) => write(prismaMock),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [

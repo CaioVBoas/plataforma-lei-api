@@ -13,7 +13,13 @@ import {
 } from './projects.rules';
 
 const STAGES = Object.values(EstagioProjeto);
-const ACTIONS: ProjectAction[] = ['accept', 'refuse', 'withdraw', 'register'];
+const ACTIONS: ProjectAction[] = [
+  'accept',
+  'refuse',
+  'withdraw',
+  'leave',
+  'register',
+];
 const PARTIES = Object.values(ParteProjeto);
 
 describe('nextStage', () => {
@@ -24,6 +30,9 @@ describe('nextStage', () => {
     'ENVIADA withdraw DOCENTE': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO withdraw DOCENTE': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO withdraw ORGANIZACAO': EstagioProjeto.DESISTIDA,
+    'ENVIADA leave DOCENTE': EstagioProjeto.DESISTIDA,
+    'EM_NEGOCIACAO leave DOCENTE': EstagioProjeto.DESISTIDA,
+    'ENVIADA leave ORGANIZACAO': EstagioProjeto.DESISTIDA,
     'EM_NEGOCIACAO register DOCENTE': EstagioProjeto.REGISTRADA,
   };
 
@@ -33,8 +42,8 @@ describe('nextStage', () => {
     ),
   );
 
-  it('cobre as 40 combinações', () => {
-    expect(combinations).toHaveLength(40);
+  it('cobre as 50 combinações', () => {
+    expect(combinations).toHaveLength(50);
   });
 
   it.each(combinations)('%s + %s por %s', (stage, action, party) => {
@@ -71,6 +80,7 @@ describe('estágios', () => {
 describe('hasSeat', () => {
   const load = (classLimit: number | null, ...projects: number[]) => ({
     classLimit,
+    accountDeletedAt: null as Date | null,
     demands: projects.map((count, index) => ({
       id: index + 1,
       _count: { projects: count },
@@ -91,6 +101,11 @@ describe('hasSeat', () => {
   it('sem limite definido, vale uma turma por demanda', () => {
     expect(hasSeat(load(null, 1, 0), 1)).toBe(false);
     expect(hasSeat(load(null, 1, 0), 2)).toBe(true);
+  });
+
+  it('quem excluiu a conta não recebe mais ninguém', () => {
+    const deleted = { ...load(3, 0), accountDeletedAt: new Date() };
+    expect(hasSeat(deleted, 1)).toBe(false);
   });
 
   it('acima do limite continua sem lugar', () => {
