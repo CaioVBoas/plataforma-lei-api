@@ -200,6 +200,34 @@ describe('TriageService', () => {
     expect(await triage()).toMatchObject({ runIds: [2, 3] });
   });
 
+  it('limpa o que a busca gravou com dado pessoal, mesmo sem cadeira válida', async () => {
+    findMany.mockResolvedValue([
+      {
+        id: 1,
+        input: {
+          answers: { ...REQUEST.answers, today: 'Josefa, perde livros.' },
+        },
+        output: { people: [{ kind: 'NOME', excerpt: 'Josefa' }] },
+        rawOutput: 'Sobre Josefa',
+      },
+    ]);
+    const people: SearchOutput['people'] = [
+      { kind: 'NOME', excerpt: 'Josefa' },
+    ];
+    enqueueSearch(['cadeira-inventada'], people);
+    enqueueSearch(['cadeira-inventada'], people);
+    enqueueSearch(['cadeira-inventada'], people);
+
+    expect(await run()).toMatchObject({
+      ok: false,
+      step: 'BUSCA',
+      reason: 'SAIDA_INVALIDA',
+    });
+    expect(provider.requests).toHaveLength(3);
+    expect(JSON.stringify(update.mock.calls)).toContain('[nome removido]');
+    expect(JSON.stringify(update.mock.calls)).not.toContain('Josefa');
+  });
+
   it('calcula a altura das cadeiras, mesmo que o modelo dê outra', async () => {
     enqueueSearch(['desenvolvimento-de-software']);
     enqueueDecision({ level: 'AVANCADO' } as Partial<DecisionOutput>);
@@ -290,6 +318,22 @@ describe('TriageService', () => {
         decision: 'PUBLICAR',
         project: { scopeCut: large.scopeCut },
       });
+    });
+
+    it('recusa pergunta igual a uma já feita e tenta de novo', async () => {
+      enqueueSearch(['desenvolvimento-de-software']);
+      enqueueDecision({
+        decision: 'PERGUNTAR',
+        question: { ...question, text: 'AS MÃES TEM CELULAR COM INTERNET' },
+      });
+      enqueueDecision({});
+
+      expect(
+        await triage({
+          round: 1,
+          clarifications: [{ question: question.text, answer: 'Quase todos.' }],
+        }),
+      ).toMatchObject({ decision: 'PUBLICAR', runIds: [1, 3] });
     });
 
     it('não aceita PERGUNTAR na última rodada e escreve a lacuna nos riscos', async () => {

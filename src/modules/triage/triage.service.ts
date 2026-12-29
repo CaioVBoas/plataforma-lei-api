@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AiService } from '../ai/ai.service';
+import { AiFailureReason, AiService } from '../ai/ai.service';
 import { CatalogCourse } from '../courseCatalog/courseCatalog.import';
 import { CourseCatalogService } from '../courseCatalog/courseCatalog.service';
 import { earliestPeriods } from './courseLevels';
@@ -9,8 +9,14 @@ import {
   checkDecision,
   visibleTexts,
 } from './decisionCheck';
+import { normalizeText } from './literalText';
 import { numberPassages } from './passages';
-import { maskContactData, maskPeople, replacePeople } from './personalData';
+import {
+  maskContactData,
+  maskPeople,
+  OrganizationText,
+  replacePeople,
+} from './personalData';
 import {
   dropInternalSentences,
   lacksAccents,
@@ -21,6 +27,7 @@ import {
   askingDecisionSchema,
   DecisionOutput,
   finalDecisionSchema,
+  SearchOutput,
   searchSchema,
 } from './triage.schemas';
 import {
@@ -33,6 +40,7 @@ import {
 
 /** Depois disso, a demanda é publicada com a lacuna escrita nos riscos. */
 export const MAX_QUESTION_ROUNDS = 2;
+const MAX_SEARCH_ROUNDS = 3;
 
 /**
  * O que fazer quando o texto identifica alguém: `RETURN` devolve para a
@@ -85,29 +93,14 @@ export class TriageService {
     const version = promptVersion(catalog);
     const { found: contacts, ...sent } = maskContactData(request);
 
-    const search = await this.ai.run({
-      kind: 'TRIAGEM',
-      demandId: request.demandId,
-      prompt: { version: `${version}/busca`, system: searchPrompt(catalog) },
-      input: { ...sent },
-      schema: searchSchema.refine(
-        ({ candidates }) =>
-          !candidates.length || pickCourses(catalog, candidates).length > 0,
-        'nenhuma key existe no catálogo',
-      ),
-    });
-    if (!search.ok) return { ...search, step: 'BUSCA' };
+    const search = await this.findCandidates(request, catalog, version, sent);
+    if (!search.ok) return search;
 
     const candidates = pickCourses(catalog, search.data.candidates);
     const { found: people, ...anonymous } = maskPeople(
       sent,
       search.data.people,
     );
-    if (search.data.people.length && request.demandId !== null) {
-      await this.ai.redactRuns(request.demandId, (text) =>
-        replacePeople(text, search.data.people),
-      );
-    }
     const { passages, prompt } = numberPassages(candidates);
     const context: CheckContext = {
       candidates: new Map(candidates.map((course) => [course.key, course])),
@@ -135,6 +128,9 @@ export class TriageService {
       ).superRefine((output, issues) => {
         for (const message of checkDecision(output, context).problems) {
           issues.addIssue({ code: 'custom', message });
+        }
+        if (repeatsQuestion(output, request.clarifications)) {
+          issues.addIssue({ code: 'custom', message: 'pergunta já feita' });
         }
         // Texto feio vale uma nova tentativa, não deixar a demanda parada
         if (isFirstAnswer) {
@@ -164,6 +160,55 @@ export class TriageService {
       }),
     };
   }
+
+  /** Repete a busca quando nenhuma cadeira devolvida existe no catálogo. */
+  private async findCandidates(
+    request: TriageRequest,
+    catalog: CatalogCourse[],
+    version: string,
+    input: OrganizationText,
+  ): Promise<
+    | { ok: true; runId: number; data: SearchOutput }
+    | {
+        ok: false;
+        step: 'BUSCA';
+        reason: AiFailureReason;
+        retryAfterMs?: number;
+      }
+  > {
+    for (let round = 1; ; round++) {
+      const search = await this.ai.run({
+        kind: 'TRIAGEM',
+        demandId: request.demandId,
+        prompt: { version: `${version}/busca`, system: searchPrompt(catalog) },
+        input: { ...input },
+        schema: searchSchema,
+      });
+      if (!search.ok) return { ...search, step: 'BUSCA' };
+
+      const { people, candidates } = search.data;
+      if (people.length && request.demandId !== null) {
+        await this.ai.redactRuns(request.demandId, (text) =>
+          replacePeople(text, people),
+        );
+      }
+      if (!candidates.length || pickCourses(catalog, candidates).length > 0) {
+        return { ok: true, runId: search.runId, data: search.data };
+      }
+      if (round === MAX_SEARCH_ROUNDS) {
+        return { ok: false, step: 'BUSCA', reason: 'SAIDA_INVALIDA' };
+      }
+    }
+  }
+}
+
+function repeatsQuestion(
+  output: DecisionOutput,
+  asked: TriageClarification[],
+): boolean {
+  if (output.decision !== 'PERGUNTAR' || !output.question) return false;
+  const text = normalizeText(output.question.text);
+  return asked.some(({ question }) => normalizeText(question) === text);
 }
 
 function textProblems(
