@@ -242,7 +242,9 @@ O código de verificação (cadastro de docente e organização, e recuperação
 
 ### Cadastro do docente
 
-O docente escolhe no cadastro as cadeiras que ensina (`courseKeys`, de 1 a 40, sem repetição), tiradas de `GET /course-catalog/options`. A conta nasce `EM_ANALISE` (`Professor.signupStatus`), e cada cadeira tem a sua situação (`ProfessorCatalogCourse.status`). Quem cuida do curso valida cada cadeira; a primeira aprovada libera a conta, e as outras entram conforme forem aprovadas. A aprovação não tem rota nesta API.
+O docente escolhe no cadastro as cadeiras que ensina (`courseKeys`, de 1 a 40, sem repetição), tiradas de `GET /course-catalog/options`. A conta nasce `EM_ANALISE` (`Professor.signupStatus`), e cada cadeira tem a sua situação (`ProfessorCatalogCourse.status`). Quem cuida do curso valida cada cadeira; a primeira aprovada libera a conta, e as outras entram conforme forem aprovadas.
+
+A aprovação ainda não tem rota nesta API. Quem fizer essa rota precisa, numa transação só: travar a linha do docente com `FOR UPDATE`, como faz `PUT /account/me/courses`; mudar a situação da cadeira; e só aprovar a conta se a cadeira foi mesmo atualizada, porque o docente pode ter tirado a cadeira nesse meio tempo.
 
 Docente que não está `APROVADO` recebe `403` com "Seu cadastro ainda não foi validado." em toda rota `@Roles(Role.PROFESSOR)`. A trava fica no `RolesGuard`, e a situação é lida do banco a cada pedido. Três rotas da conta são liberadas com `@AllowPendingProfessor()`: `GET /account/me`, `POST /account/me/password` e `POST /account/me/delete`. `PATCH /account/me` e `PUT /account/me/courses` também valem para quem está em análise ou recusado. Recusado ou em análise que troca as cadeiras volta para `EM_ANALISE`.
 

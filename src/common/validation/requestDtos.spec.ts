@@ -100,6 +100,26 @@ describe('validação dos corpos de requisição', () => {
       ).resolves.toContain('Escolha no máximo 40 cadeiras.');
     });
 
+    it('corta a lista enorme antes de comparar as cadeiras', () => {
+      const courseKeys = Array.from({ length: 5000 }, (_, i) => `cadeira-${i}`);
+
+      const dto = plainToInstance(RegisterProfessorDto, {
+        ...valid,
+        courseKeys,
+      });
+
+      expect(dto.courseKeys).toHaveLength(41);
+    });
+
+    it.each(['banco\u0000', 'Banco de Dados', ''])(
+      'recusa chave fora do formato do catálogo (%j)',
+      async (key) => {
+        await expect(
+          errorsOf(RegisterProfessorDto, { ...valid, courseKeys: [key] }),
+        ).resolves.toContain('Uma das cadeiras escolhidas é inválida.');
+      },
+    );
+
     it('aceita até 40 cadeiras', async () => {
       const courseKeys = Array.from({ length: 40 }, (_, i) => `cadeira-${i}`);
 
