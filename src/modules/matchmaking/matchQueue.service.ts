@@ -173,6 +173,13 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     await lockMatchRequests(tx);
     await lockInvitations(tx);
     await tx.matchJob.deleteMany({ where: { professorId } });
+    // A pergunta respondida fica para a organização; a versão técnica era dele
+    const asked = { teacherId: professorId };
+    await tx.technicalTextJob.deleteMany({ where: { question: asked } });
+    await tx.demandQuestion.updateMany({
+      where: asked,
+      data: { technicalText: null },
+    });
     await tx.demandMatch.deleteMany({ where: { course: abandonedCourse } });
     await eraseRunTexts(tx, { professorId }, ['MATCH']);
     // A pergunta dele vai junto com a resposta para a versão técnica

@@ -1551,7 +1551,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         for (const run of await runs(colleagueRuns)) {
           expect(run.input).not.toEqual({});
         }
-        expect(await technicalText(questionId)).not.toBeNull();
+        expect(await technicalText(questionId)).toBeNull();
 
         await queue.recalculateAll();
         await db.$transaction((tx) => queue.courseChanged(tx, shared));
@@ -1781,6 +1781,81 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         );
         const [mine] = await menu();
         expect(mine.invitation).toBeUndefined();
+      });
+    });
+
+    describe('a versão técnica de quem saiu', () => {
+      const translated = () =>
+        ai.sent.filter(({ step }) => step === 'translation');
+
+      const questionOf = (id: number) =>
+        db.demandQuestion.findUniqueOrThrow({ where: { id } });
+
+      const jobsOfQuestion = (questionId: number) =>
+        db.technicalTextJob.count({ where: { questionId } });
+
+      /** Docente com turma e pergunta respondida: a conta é anonimizada. */
+      async function askedAndAnswered() {
+        const demandId = await publishDirect(1);
+        await createCourse();
+        const questionId = await answered(demandId);
+        return { demandId, questionId };
+      }
+
+      it('a saída apaga o pedido e a versão, e deixa pergunta e resposta', async () => {
+        const { demandId, questionId: done } = await askedAndAnswered();
+        await translate();
+        const pending = await answered(demandId);
+        expect(await technicalText(done)).not.toBeNull();
+        expect(await jobsOfQuestion(pending)).toBe(1);
+
+        await deleteTeacher();
+
+        expect(await jobsOfQuestion(pending)).toBe(0);
+        expect(await questionOf(done)).toMatchObject({
+          text: 'Como é o sinal?',
+          answerText: 'Só pega no celular.',
+          technicalText: null,
+        });
+      });
+
+      it('resposta editada depois não manda a pergunta à IA', async () => {
+        const { demandId, questionId } = await askedAndAnswered();
+        await translate();
+        await deleteTeacher();
+        const before = translated().length;
+
+        await answer(demandId, questionId, 'No celular, e mal.');
+
+        expect(await jobsOfQuestion(questionId)).toBe(0);
+        await translate();
+        expect(translated()).toHaveLength(before);
+      });
+
+      it('pedido que sobrou na fila não vai à IA', async () => {
+        const { questionId } = await askedAndAnswered();
+        await deleteTeacher();
+        await db.technicalTextJob.create({ data: { questionId } });
+
+        await translate();
+
+        expect(translated()).toEqual([]);
+        expect(await jobsOfQuestion(questionId)).toBe(0);
+      });
+
+      it('saída durante a tradução: nada é gravado', async () => {
+        const { demandId, questionId } = await askedAndAnswered();
+        ai.before = async (step) => {
+          if (step !== 'translation') return;
+          ai.before = () => {};
+          await deleteTeacher();
+        };
+
+        await translate();
+
+        expect(translated()).toHaveLength(1);
+        expect(await technicalText(questionId)).toBeNull();
+        expectErased(await runs({ demandId, kind: 'TRADUCAO' }));
       });
     });
 
