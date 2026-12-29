@@ -1,4 +1,8 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  INestApplication,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import {
@@ -16,6 +20,7 @@ import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { Role } from './../src/common/enums/role.enum';
 import { PrismaService } from './../src/database/prisma.service';
+import { AccountService } from './../src/modules/account/account.service';
 
 const SEMESTER = `e2e-${randomUUID()}`;
 const STEPS = Object.values(EtapaProjeto);
@@ -605,6 +610,29 @@ describe('Exclusão de conta (Postgres real)', () => {
       );
 
       expect(responses.map(({ status }) => status)).toEqual([204, 404]);
+    });
+
+    it('responde 404 quando a conta some no meio da leitura do cadastro', async () => {
+      const { userId, email } = await createProfessor();
+      const other = new Client({ connectionString: process.env.DATABASE_URL });
+      await other.connect();
+      try {
+        // O Prisma lê o docente e depois o usuário. A trava na tabela segura a
+        // segunda leitura até a exclusão ser confirmada.
+        await other.query('BEGIN');
+        await other.query('DELETE FROM users WHERE id = $1', [userId]);
+        await other.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+        const deletion = app
+          .get(AccountService)
+          .deleteAccount(String(userId), { typedEmail: email });
+        const refused =
+          expect(deletion).rejects.toBeInstanceOf(NotFoundException);
+        await waitForBlocked(1);
+        await other.query('COMMIT');
+        await refused;
+      } finally {
+        await other.end();
+      }
     });
 
     it('impede remover o último co-docente depois que o responsável saiu', async () => {
