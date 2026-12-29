@@ -8,6 +8,16 @@ const NUMBER = /\d+(?:[.,]\d+)*/g;
 // "um" e "uma" ficam de fora: quase sempre são artigo
 const NUMBER_WORD =
   /\b(?:dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzent[oa]s|mil|milhao|milhoes|duzias?|dezenas?|centenas?|milhares)\b/g;
+const NEGATIONS = ['não', 'nunca', 'sem', 'nem', 'nenhum', 'nenhuma', 'ninguém'];
+/** Equivalentes técnicos: "sem conexão" pode virar "ausência de conexão". */
+const NEGATION_EQUIVALENTS = [
+  'ausência',
+  'ausente',
+  'inexistente',
+  'falta',
+  'indisponível',
+];
+const DOUBTS = ['acho', 'talvez', 'às vezes', 'só quando', 'nem sempre'];
 const ACRONYM = /^\p{Lu}{2,}$/u;
 /** Nome próprio no meio da frase, ou com maiúscula no meio da palavra. */
 const PROPER_NAME =
@@ -38,6 +48,13 @@ export function findProblems(
   const { terms } = output;
 
   return [
+    ...(hasAny(source, NEGATIONS) &&
+    !hasAny(text, [...NEGATIONS, ...NEGATION_EQUIVALENTS])
+      ? ['a resposta nega algo e a versão não']
+      : []),
+    ...(hasAny(source, DOUBTS) && !hasAny(text, DOUBTS)
+      ? ['a resposta tem dúvida ou restrição e a versão não']
+      : []),
     ...terms
       .filter(({ plain }) => !includesWords(source, plain))
       .map(({ plain }) => `"${plain}" não está na resposta`),
@@ -61,6 +78,10 @@ export function findProblems(
       ? ['versão com dado pessoal']
       : []),
   ];
+}
+
+function hasAny(text: string, words: string[]): boolean {
+  return words.some((word) => includesWords(text, word));
 }
 
 function numbersOf(text: string): string[] {

@@ -133,6 +133,54 @@ describe('TechnicalTextService', () => {
     });
   });
 
+  describe('sentido da resposta', () => {
+    it.each<[string, string, string, string]>([
+      [
+        'Não temos internet lá.',
+        'Não temos internet',
+        'A sede tem conexão.',
+        'A sede está sem conexão.',
+      ],
+      [
+        'Acho que a sede tem internet.',
+        'Acho que a sede tem internet',
+        'A sede tem conexão.',
+        'Acho que a sede tem conexão.',
+      ],
+      [
+        'A sede tem internet às vezes.',
+        'A sede tem internet às vezes',
+        'A sede tem conexão.',
+        'A sede tem conexão às vezes.',
+      ],
+    ])(
+      'recusa versão que perde a negação ou a dúvida de "%s"',
+      async (answer, plain, bad, good) => {
+        const terms = [{ plain, technical: 'conexão' }];
+        enqueue({ terms, technicalText: bad });
+        enqueue({ terms, technicalText: good });
+
+        expect(await translate(answer)).toMatchObject({
+          technicalText: good,
+          runId: 2,
+        });
+      },
+    );
+
+    it('aceita equivalente técnico de negação na versão', async () => {
+      const technicalText = 'Há ausência de conexão na sede.';
+      enqueue({
+        terms: [{ plain: 'Não temos internet', technical: 'conexão' }],
+        technicalText,
+      });
+
+      expect(await translate('Não temos internet lá.')).toMatchObject({
+        technicalText,
+        runId: 1,
+      });
+    });
+  });
+
   it('aceita sigla de um termo traduzido e número com outra pontuação', async () => {
     const technicalText = 'O envio é por SMS, para 1.400 pessoas.';
     enqueue({
