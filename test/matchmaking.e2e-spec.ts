@@ -1999,6 +1999,53 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       }, 30_000);
     });
 
+    it('demanda que volta ao cardápio não é indicada a quem saiu da turma mantida', async () => {
+      await db.partner.update({
+        where: { id: organization.partnerId },
+        data: { classLimit: 1 },
+      });
+      const demandId = await publishDirect(1);
+      const shared = await createCourse('Dividida');
+      const colleague = await createTeacher();
+      await invite(shared, colleague);
+      await queue.runPending();
+      const other = await createTeacher();
+      const theirs = await createCourse('Outra', {}, other);
+      await deleteTeacher();
+      const projectId = await propose(demandId, theirs, other);
+      await accept(projectId);
+
+      const { status } = await call(
+        'delete',
+        `/projects/${projectId}/withdraw`,
+        other,
+      );
+
+      expect(status).toBe(204);
+      expect(await invitedIds(colleague.id)).toEqual([demandId]);
+      expect(await invitedIds(teacher.id)).toEqual([]);
+    });
+
+    it('turma editada sem IA passa a vaga para o match forte de outra turma', async () => {
+      const ids: number[] = [];
+      for (let age = 1; age <= 4; age++) ids.push(await publishDirect(age));
+      const first = await createCourse('Primeira');
+      const second = await createCourse('Segunda');
+      await queue.runPending();
+      await db.demandMatch.deleteMany({
+        where: { courseId: second, demandId: ids[3] },
+      });
+      expect(await invited()).toEqual(ids.slice(1));
+      const offline = jest
+        .spyOn(app.get(AiService), 'isAvailable', 'get')
+        .mockReturnValue(false);
+
+      await patchCourse(first, { name: 'Outro nome' });
+      offline.mockRestore();
+
+      expect(await invited()).toEqual(ids.slice(0, 3));
+    });
+
     it('match de que a fila desiste libera a vaga para a próxima demanda', async () => {
       const { ids, courseId } = await fourDemands();
       ai.before = (step, raw) => {

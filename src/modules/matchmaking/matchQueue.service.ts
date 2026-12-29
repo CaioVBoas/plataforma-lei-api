@@ -129,6 +129,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     await tx.demandMatch.deleteMany({ where: { courseId } });
     const professorIds = await teachersOf(tx, courseId);
     await this.requestMenuFor(tx, courseId, professorIds);
+    // Sem IA ou fora do semestre não entra pedido, e a vaga fica livre agora
     await this.refill(tx, professorIds);
   }
 
