@@ -159,6 +159,12 @@ describe('MatchService', () => {
       'motivo com a marca de um dado retirado',
       { reason: 'Ciência de dados para [nome removido].' },
     ],
+    [
+      'motivo com endereço http',
+      { reason: 'Ciência de dados em http://exemplo.org/doacoes.' },
+    ],
+    ['motivo com www.', { reason: 'Ciência de dados em www.exemplo.org.' }],
+    ['motivo com domínio', { reason: 'Ciência de dados no site exemplo.org.' }],
   ])('descarta só a turma com %s', async (_name, invented) => {
     enqueue({ ...BY_SKILL, ...invented }, { ...WEB, number: 2 });
 
@@ -195,6 +201,117 @@ describe('MatchService', () => {
     const { matches } = await match([CHARTS, EXTENSION]);
 
     expect(matches.map(({ courseId }) => courseId)).toEqual([31]);
+  });
+
+  describe('conferência do motivo', () => {
+    const DEMAND_SKILL = DEMAND.skills[0];
+
+    it.each(['strong', 'good'] as const)(
+      'em %s, não conta competência que só a demanda cita',
+      async (strength) => {
+        enqueue(
+          {
+            ...WEB,
+            number: 1,
+            strength,
+            reason: `Com desenvolvimento web, a turma faz ${DEMAND_SKILL} da demanda.`,
+          },
+          { ...BY_SKILL, number: 2 },
+        );
+
+        const { matches, discarded } = await match([EXTENSION, CHARTS]);
+
+        expect(matches.map(({ courseId }) => courseId)).toEqual([31]);
+        expect(discarded).toEqual([
+          expect.stringMatching(/^turma 32: /) as string,
+        ]);
+      },
+    );
+
+    it('em weak, o motivo pode citar a descrição e as competências da demanda', async () => {
+      enqueue({
+        ...WEB,
+        strength: 'weak',
+        reason: `Com desenvolvimento web, a turma não cobre ${DEMAND_SKILL}, que a demanda pede e banco de dados também.`,
+      });
+
+      const { matches } = await match([EXTENSION], {
+        description: 'A organização quer banco de dados para os cadernos.',
+      });
+
+      expect(matches).toMatchObject([{ courseId: 32, strength: 'weak' }]);
+    });
+
+    it('aceita competência que só a descrição da turma cita', async () => {
+      enqueue({
+        ...WEB,
+        strength: 'good',
+        reason:
+          'Com desenvolvimento web, a turma também trabalha com banco de dados.',
+      });
+
+      const { matches } = await match([
+        { ...EXTENSION, description: 'A turma trabalha com banco de dados.' },
+      ]);
+
+      expect(matches).toMatchObject([{ courseId: 32, strength: 'good' }]);
+    });
+
+    it('aceita falar em ementa quando a turma tem ementa', async () => {
+      const [passage] = findSyllabus(catalog, CHARTS.name);
+      const quote = passage.split(' ').slice(0, 4).join(' ');
+      const reason = `A ementa traz ${quote}, o centro desta demanda.`;
+      enqueue({ number: 1, quote, strength: 'good', reason });
+
+      expect(await match([CHARTS])).toMatchObject({
+        matches: [{ courseId: 31, reason }],
+      });
+    });
+
+    it('não manda o id interno de turma ou demanda à IA', async () => {
+      enqueue(BY_SKILL);
+
+      await match([CHARTS]);
+
+      const input = JSON.parse(provider.requests[0].input) as {
+        demand: object;
+        courses: object[];
+      };
+      expect(input.demand).not.toHaveProperty('id');
+      expect(input.courses[0]).not.toHaveProperty('id');
+    });
+
+    it('no sucesso, a turma sem ementa e sem competências vai a discarded', async () => {
+      enqueue(BY_SKILL);
+
+      const { matches, discarded } = await match([
+        CHARTS,
+        { ...EXTENSION, skills: [] },
+      ]);
+
+      expect(matches.map(({ courseId }) => courseId)).toEqual([31]);
+      expect(discarded).toEqual(['turma 32: sem ementa e sem competências']);
+    });
+
+    it('limpa pontuação solta da citação e corrige a dobrada do motivo', async () => {
+      enqueue({
+        ...BY_SKILL,
+        quote: 'Ciência de dados;',
+        reason:
+          'Ciência de dados;, é o que transforma os cadernos em um painel.',
+      });
+
+      expect(await match([CHARTS])).toMatchObject({
+        matches: [
+          {
+            courseId: 31,
+            reason:
+              'Ciência de dados, é o que transforma os cadernos em um painel.',
+            evidence: { quote: 'Ciência de dados' },
+          },
+        ],
+      });
+    });
   });
 
   describe('sem ementa no catálogo', () => {
