@@ -227,7 +227,7 @@ Existe a partir do aceite e é o mesmo para os dois lados. Os dois editam em `ne
 - **Sem cópia de dados.** `deliverables` é o `agreedDeliverable` do projeto e as datas são o `dueAt` das etapas. Só o `scope` é novo: nasce do `scopeNote` da demanda. O prazo do SIGAA não é editável, e a data de uma etapa concluída não muda.
 - **Duas pessoas editando.** O `PATCH` manda a `version` que a pessoa leu e só os campos alterados. Versão velha responde `409` com `code: "PANEL_OUTDATED"` e não grava nada. Pedidos de ajuste não mudam a `version`.
 - **Histórico.** Cada campo alterado gera uma linha, na mesma transação. Ela guarda o lado (`teacher` ou `organization`), nunca o nome.
-- **Conta excluída.** O escopo, os entregáveis e o histórico (que não tem nomes) ficam com o projeto. Os pedidos de ajuste são apagados quando a organização sai (`PanelRequest.authorPartnerId`) ou quando a turma fica sem nenhum docente.
+- **Conta excluída.** O escopo, os entregáveis e o histórico (que não tem nomes) ficam com o projeto. Os pedidos de ajuste são texto da organização: somem quando ela exclui a conta e ficam quando quem sai é o docente.
 
 As regras de datas estão em [`panel.rules.ts`](src/modules/panel/panel.rules.ts), e a edição usa a mesma trava das propostas.
 

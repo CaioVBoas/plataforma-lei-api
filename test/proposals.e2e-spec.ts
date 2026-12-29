@@ -906,7 +906,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
       );
       expect(kept.body).toMatchObject({
         scope: 'Combinado',
-        requests: [],
+        requests: [{ text: 'Ajuste' }],
         history: [{ side: 'teacher', field: 'scope' }],
       });
     });
