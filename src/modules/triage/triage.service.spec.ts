@@ -228,6 +228,19 @@ describe('TriageService', () => {
     expect(JSON.stringify(update.mock.calls)).not.toContain('Josefa');
   });
 
+  it('tira da decisão o nome que só a primeira busca apontou', async () => {
+    enqueueSearch(['cadeira-inventada'], [{ kind: 'NOME', excerpt: 'Josefa' }]);
+    enqueueSearch(['desenvolvimento-de-software']);
+    enqueueDecision({});
+
+    await run({
+      answers: { ...REQUEST.answers, today: 'Josefa anota tudo no caderno.' },
+    });
+
+    expect(provider.requests).toHaveLength(3);
+    expect(JSON.stringify(provider.requests[2])).not.toContain('Josefa');
+  });
+
   it('calcula a altura das cadeiras, mesmo que o modelo dê outra', async () => {
     enqueueSearch(['desenvolvimento-de-software']);
     enqueueDecision({ level: 'AVANCADO' } as Partial<DecisionOutput>);

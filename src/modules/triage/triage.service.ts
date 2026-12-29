@@ -176,6 +176,8 @@ export class TriageService {
         retryAfterMs?: number;
       }
   > {
+    // Soma as tentativas: um nome visto numa delas pode faltar na seguinte
+    const people: SearchOutput['people'] = [];
     for (let round = 1; ; round++) {
       const search = await this.ai.run({
         kind: 'TRIAGEM',
@@ -186,14 +188,19 @@ export class TriageService {
       });
       if (!search.ok) return { ...search, step: 'BUSCA' };
 
-      const { people, candidates } = search.data;
+      const { candidates } = search.data;
+      people.push(...search.data.people);
       if (people.length && request.demandId !== null) {
         await this.ai.redactRuns(request.demandId, (text) =>
           replacePeople(text, people),
         );
       }
       if (!candidates.length || pickCourses(catalog, candidates).length > 0) {
-        return { ok: true, runId: search.runId, data: search.data };
+        return {
+          ok: true,
+          runId: search.runId,
+          data: { ...search.data, people },
+        };
       }
       if (round === MAX_SEARCH_ROUNDS) {
         return { ok: false, step: 'BUSCA', reason: 'SAIDA_INVALIDA' };
