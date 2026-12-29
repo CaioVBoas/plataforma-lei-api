@@ -42,6 +42,7 @@ describe('AccountService', () => {
     },
     course: { findMany: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
     courseProfessor: { deleteMany: jest.fn() },
+    professorCatalogCourse: { deleteMany: jest.fn() },
     demand: { updateMany: jest.fn() },
     triageAnswer: { deleteMany: jest.fn() },
     demandInvitation: { deleteMany: jest.fn() },
@@ -68,6 +69,8 @@ describe('AccountService', () => {
     phone: '(81) 99876-1234',
     photo: null,
     tutorialSeen: false,
+    signupStatus: 'APROVADO',
+    catalogCourses: [],
     user: { email: 'paola.accioly@ufpe.br' },
     ...overrides,
   });
@@ -114,6 +117,8 @@ describe('AccountService', () => {
         department: 'Centro de Informática',
         phone: '(81) 99876-1234',
         tutorialSeen: false,
+        signupStatus: 'APPROVED',
+        courses: [],
       });
     });
 

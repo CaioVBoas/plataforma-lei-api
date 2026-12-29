@@ -1,4 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import type { SignupStatus } from '../../../common/mappers/signupStatus.mapper';
+import { CatalogOptionDto } from '../../courseCatalog/dto/catalogOption.dto';
+
+export class AccountCourseDto extends CatalogOptionDto {
+  @ApiProperty({
+    enum: ['PENDING', 'APPROVED', 'REJECTED'],
+    example: 'PENDING',
+  })
+  status: SignupStatus;
+}
 
 export class AccountDto {
   @ApiProperty({ example: 'Paola Accioly' })
@@ -24,4 +34,13 @@ export class AccountDto {
 
   @ApiProperty({ example: false })
   tutorialSeen: boolean;
+
+  @ApiProperty({
+    enum: ['PENDING', 'APPROVED', 'REJECTED'],
+    example: 'PENDING',
+  })
+  signupStatus: SignupStatus;
+
+  @ApiProperty({ type: [AccountCourseDto] })
+  courses: AccountCourseDto[];
 }

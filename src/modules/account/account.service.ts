@@ -3,7 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EstagioProjeto, ParteProjeto, Prisma } from '@prisma/client';
+import {
+  EstagioProjeto,
+  ParteProjeto,
+  Prisma,
+  SituacaoCadastro,
+} from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import {
@@ -14,7 +19,13 @@ import {
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
+import { toSignupStatus } from '../../common/mappers/signupStatus.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  catalogIdsOf,
+  toCatalogOption,
+} from '../courseCatalog/courseCatalog.options';
+import { MAX_COURSE_KEYS } from '../courseCatalog/dto/courseKeys.decorator';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
@@ -31,6 +42,7 @@ import {
 } from '../projects/projects.workflow';
 import { AccountDto } from './dto/account.dto';
 import { UpdateAccountDto } from './dto/updateAccount.dto';
+import { UpdateCoursesDto } from './dto/updateCourses.dto';
 
 const ACCOUNT_SELECT = {
   name: true,
@@ -38,7 +50,17 @@ const ACCOUNT_SELECT = {
   phone: true,
   photo: true,
   tutorialSeen: true,
+  signupStatus: true,
   user: { select: { email: true } },
+  catalogCourses: {
+    select: {
+      status: true,
+      catalogCourse: {
+        select: { key: true, code: true, name: true, programs: true },
+      },
+    },
+    orderBy: { catalogCourse: { name: 'asc' } },
+  },
 } satisfies Prisma.ProfessorSelect;
 
 type AccountRecord = Prisma.ProfessorGetPayload<{
@@ -95,6 +117,82 @@ export class AccountService {
       return toAccountDto(
         await tx.professor.findUniqueOrThrow({
           where: { userId: id },
+          select: ACCOUNT_SELECT,
+        }),
+      );
+    });
+  }
+
+  /**
+   * A lista é a escolha completa. Cadeira aprovada nunca sai nem muda, e a
+   * conta recusada volta para análise. A trava na linha do docente impede que
+   * uma aprovação gravada ao mesmo tempo seja desfeita por esta escrita.
+   */
+  async updateCourses(
+    userId: string,
+    dto: UpdateCoursesDto,
+  ): Promise<AccountDto> {
+    const id = parseUserId(userId);
+
+    return withActiveAccount(this.prisma, id, async (tx) => {
+      const [locked] = await tx.$queryRaw<{ id: number }[]>`
+        SELECT "id" FROM "professors" WHERE "userId" = ${id} FOR UPDATE`;
+      if (!locked) {
+        throw new NotFoundException(PROFESSOR_NOT_FOUND);
+      }
+      const professorId = locked.id;
+
+      const wantedIds = await catalogIdsOf(tx, dto.courseKeys);
+      const current = await tx.professorCatalogCourse.findMany({
+        where: { professorId },
+        select: { catalogCourseId: true, status: true },
+      });
+      const approvedIds = current
+        .filter((row) => row.status === SituacaoCadastro.APROVADO)
+        .map((row) => row.catalogCourseId);
+      const total = new Set([...wantedIds, ...approvedIds]).size;
+      if (total > MAX_COURSE_KEYS) {
+        throw new BadRequestException(
+          `Com as cadeiras já aprovadas, o total passa de ${MAX_COURSE_KEYS}.`,
+        );
+      }
+
+      await tx.professorCatalogCourse.deleteMany({
+        where: {
+          professorId,
+          status: { not: SituacaoCadastro.APROVADO },
+          catalogCourseId: { notIn: wantedIds },
+        },
+      });
+      await tx.professorCatalogCourse.updateMany({
+        where: {
+          professorId,
+          catalogCourseId: { in: wantedIds },
+          status: SituacaoCadastro.RECUSADO,
+        },
+        data: { status: SituacaoCadastro.EM_ANALISE },
+      });
+      const known = new Set(current.map((row) => row.catalogCourseId));
+      const added = wantedIds.filter(
+        (catalogCourseId) => !known.has(catalogCourseId),
+      );
+      if (added.length > 0) {
+        await tx.professorCatalogCourse.createMany({
+          data: added.map((catalogCourseId) => ({
+            professorId,
+            catalogCourseId,
+          })),
+        });
+      }
+
+      await tx.professor.updateMany({
+        where: { id: professorId, signupStatus: SituacaoCadastro.RECUSADO },
+        data: { signupStatus: SituacaoCadastro.EM_ANALISE },
+      });
+
+      return toAccountDto(
+        await tx.professor.findUniqueOrThrow({
+          where: { id: professorId },
           select: ACCOUNT_SELECT,
         }),
       );
@@ -195,6 +293,7 @@ export class AccountService {
     await lockCourses(tx, courseIds);
     await this.lockRelatedOrganizations(tx, professorId, courseIds);
     await tx.courseProfessor.deleteMany({ where: { professorId } });
+    await tx.professorCatalogCourse.deleteMany({ where: { professorId } });
 
     // Inclui a turma cujo responsável já tinha saído e que perde aqui o último
     // co-docente: sem isso, a proposta ficaria aberta sem ninguém.
@@ -349,6 +448,11 @@ function toAccountDto(professor: AccountRecord): AccountDto {
     department: professor.department,
     phone: professor.phone ?? '',
     tutorialSeen: professor.tutorialSeen,
+    signupStatus: toSignupStatus(professor.signupStatus),
+    courses: professor.catalogCourses.map(({ status, catalogCourse }) => ({
+      ...toCatalogOption(catalogCourse),
+      status: toSignupStatus(status),
+    })),
   };
 
   // Sem foto, o front mostra as iniciais: o campo some em vez de vir vazio.

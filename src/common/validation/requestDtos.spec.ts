@@ -41,6 +41,7 @@ describe('validação dos corpos de requisição', () => {
       password: 'senhaSegura123',
       name: 'Maria Silva',
       department: 'Centro de Informática',
+      courseKeys: ['banco-de-dados'],
     };
 
     it.each(['maria@ufpe.br', 'maria@cin.ufpe.br', 'Maria@CIN.UFPE.BR'])(
@@ -71,6 +72,40 @@ describe('validação dos corpos de requisição', () => {
       await expect(
         errorsOf(RegisterProfessorDto, { ...valid, department: '' }),
       ).resolves.toContain('Informe o departamento.');
+    });
+
+    it.each([
+      ['ausente', undefined],
+      ['vazia', []],
+    ])('exige pelo menos uma cadeira (%s)', async (_, courseKeys) => {
+      await expect(
+        errorsOf(RegisterProfessorDto, { ...valid, courseKeys }),
+      ).resolves.toContain('Escolha pelo menos uma cadeira.');
+    });
+
+    it('recusa a mesma cadeira duas vezes', async () => {
+      await expect(
+        errorsOf(RegisterProfessorDto, {
+          ...valid,
+          courseKeys: ['banco-de-dados', 'banco-de-dados'],
+        }),
+      ).resolves.toContain('Uma cadeira foi escolhida mais de uma vez.');
+    });
+
+    it('recusa mais de 40 cadeiras', async () => {
+      const courseKeys = Array.from({ length: 41 }, (_, i) => `cadeira-${i}`);
+
+      await expect(
+        errorsOf(RegisterProfessorDto, { ...valid, courseKeys }),
+      ).resolves.toContain('Escolha no máximo 40 cadeiras.');
+    });
+
+    it('aceita até 40 cadeiras', async () => {
+      const courseKeys = Array.from({ length: 40 }, (_, i) => `cadeira-${i}`);
+
+      await expect(
+        errorsOf(RegisterProfessorDto, { ...valid, courseKeys }),
+      ).resolves.toEqual([]);
     });
   });
 
