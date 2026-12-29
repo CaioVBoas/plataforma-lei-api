@@ -78,7 +78,7 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
       }
       await this.sendPending();
     } catch (error) {
-      this.logger.error(`Falha na rotina de avisos: ${String(error)}`);
+      this.logger.error(`Falha na rotina de avisos: ${describeError(error)}`);
     } finally {
       this.running = false;
     }
@@ -152,7 +152,7 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
       });
     } catch (error) {
       this.logger.warn(
-        `Aviso ${notice.id} (${notice.kind}) não saiu na tentativa ${notice.attempts}: ${String(error)}`,
+        `Aviso ${notice.id} (${notice.kind}) não saiu na tentativa ${notice.attempts}: ${describeError(error)}`,
       );
       await this.prisma.emailNotice.updateMany({
         where,
@@ -169,4 +169,24 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
     }
     await this.prisma.emailNotice.updateMany({ where, data: { sentAt: now } });
   }
+}
+
+/**
+ * Só o nome e os códigos do erro do SMTP. A mensagem pode trazer o endereço do
+ * destinatário, e ele não vai para o log.
+ */
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const { code, responseCode } = error as {
+    code?: unknown;
+    responseCode?: unknown;
+  };
+  const parts = [error.name];
+  if (typeof code === 'string' || typeof code === 'number') {
+    parts.push(`código ${code}`);
+  }
+  if (typeof responseCode === 'number') {
+    parts.push(`resposta ${responseCode}`);
+  }
+  return parts.join(', ');
 }

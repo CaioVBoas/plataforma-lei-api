@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service';
 import { MAX_ATTEMPTS, NoticeDispatcher } from './noticeDispatcher.service';
@@ -72,6 +73,34 @@ describe('NoticeDispatcher', () => {
     expect(mail.html).not.toContain('<da>');
     expect(mail.text).toContain('https://plei.test/organizacao/demandas/1');
     expectUpdate({ sentAt: NOW });
+  });
+
+  it('registra no log só o nome e os códigos do erro de envio', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+    queue(notice());
+    sender.send.mockRejectedValue(
+      Object.assign(new Error('recusado para olga@ong.org'), {
+        code: 'EENVELOPE',
+        responseCode: 550,
+      }),
+    );
+
+    await run();
+    const logged = warn.mock.calls.map((args) => args.join(' ')).join('\n');
+    warn.mockRestore();
+
+    expect(logged).toContain('Error, código EENVELOPE, resposta 550');
+    expect(logged).not.toContain('olga@ong.org');
+  });
+
+  it('registra no log só o nome do erro da rotina de avisos', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+    notices.purge.mockRejectedValue(new TypeError('olga@ong.org'));
+
+    await dispatcher.tick(NOW);
+
+    expect(error).toHaveBeenCalledWith('Falha na rotina de avisos: TypeError');
+    error.mockRestore();
   });
 
   it.each([
