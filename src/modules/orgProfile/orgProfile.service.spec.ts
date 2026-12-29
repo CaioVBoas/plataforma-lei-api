@@ -12,6 +12,7 @@ import { TipoParceiro } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthService } from '../auth/auth.service';
+import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { OrgProfileService } from './orgProfile.service';
 
 const notices = fakeNotices();
@@ -348,6 +349,24 @@ describe('OrgProfileService', () => {
           endReason: null,
         },
       });
+    });
+
+    it('avisa as turmas que continuam ligadas à organização', async () => {
+      prisma.project.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 41 }]);
+
+      await service.deleteAccount('3', { typedEmail: LOGIN_EMAIL });
+
+      expect(prisma.project.findMany).toHaveBeenLastCalledWith({
+        where: { demand: { partnerId: 7 }, ...COUNTING_PROJECT },
+        select: { id: true },
+      });
+      expect(notices.project).toHaveBeenCalledWith(
+        prisma,
+        41,
+        'organization_left_project',
+      );
     });
 
     it('não mexe em nada quando o e-mail digitado não confere', async () => {

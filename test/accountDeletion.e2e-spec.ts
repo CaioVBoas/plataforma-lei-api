@@ -769,6 +769,133 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
   });
 
+  describe('projeto registrado quando o docente sai', () => {
+    const registered = {
+      registered: true,
+      data: { sigaaCode: 'EXT-123' },
+    };
+    const projectOf = (id: number) =>
+      db.project.findUniqueOrThrow({
+        where: { id },
+        include: { proposalSections: true },
+      });
+    const reachableIn = async (path: string, account: Account) =>
+      (await send('get', path, account)).body as { pausedAt?: string }[];
+
+    it('pausa, mantém o registro e devolve a demanda ao cardápio', async () => {
+      const org = await createOrganization();
+      const leaving = await createProfessor();
+      const reader = await createProfessor();
+      const demandId = await createDemand(org.id, {
+        stage: EtapaSubmissao.PUBLICADA,
+      });
+      const { id } = await createProject(
+        org.id,
+        await createCourse(leaving.id),
+        {
+          ...registered,
+          demandId,
+        },
+      );
+      expect(await inMenu(reader, demandId)).toBe(false);
+
+      expect((await deleteProfessor(leaving)).status).toBe(204);
+
+      expect(await projectOf(id)).toMatchObject({
+        stage: REGISTRADA,
+        pausedAt: expect.any(Date) as Date,
+        sigaaCode: 'EXT-123',
+        endedAt: null,
+        proposalSections: [{ text: 'x' }],
+      });
+      expect(await inMenu(reader, demandId)).toBe(true);
+      const pausedAt = (await projectOf(id)).pausedAt!.toISOString();
+      expect((await reachableIn('/org-portal/projects', org))[0]).toMatchObject(
+        {
+          stage: 'registered',
+          pausedAt,
+        },
+      );
+      const demands = (await send('get', '/org-portal/demands', org)).body as {
+        id: string;
+        stage: string;
+        projects: object[];
+      }[];
+      expect(demands.find((d) => d.id === String(demandId))).toMatchObject({
+        stage: 'open',
+        projects: [{ pausedAt }],
+      });
+
+      const proposal = await propose(
+        reader,
+        demandId,
+        await createCourse(reader.id),
+      );
+      expect(proposal.status).toBe(201);
+      expect(proposal.body).not.toHaveProperty('pausedAt');
+      expect(
+        (await accept(org, (proposal.body as { id: number }).id)).status,
+      ).toBe(200);
+    });
+
+    it('só pausa quando sai o último docente da turma', async () => {
+      const org = await createOrganization();
+      const owner = await createProfessor();
+      const coTeacher = await createProfessor();
+      const course = await createCourse(owner.id, [coTeacher.id]);
+      const { id } = await createProject(org.id, course, registered);
+
+      expect((await deleteProfessor(owner)).status).toBe(204);
+
+      expect((await projectOf(id)).pausedAt).toBeNull();
+      expect(
+        (await send('get', `/projects/${id}`, coTeacher)).body,
+      ).not.toHaveProperty('pausedAt');
+
+      expect((await deleteProfessor(coTeacher)).status).toBe(204);
+
+      expect((await projectOf(id)).pausedAt).toBeInstanceOf(Date);
+    });
+
+    it('não pausa o projeto encerrado', async () => {
+      const org = await createOrganization();
+      const leaving = await createProfessor();
+      const { id } = await createProject(
+        org.id,
+        await createCourse(leaving.id),
+        { ...registered, doneSteps: STEPS.length },
+      );
+
+      expect((await deleteProfessor(leaving)).status).toBe(204);
+
+      expect((await projectOf(id)).pausedAt).toBeNull();
+    });
+
+    it('não devolve ao cardápio a demanda de organização que também saiu', async () => {
+      const org = await createOrganization();
+      const leaving = await createProfessor();
+      const reader = await createProfessor();
+      const demandId = await createDemand(org.id, {
+        stage: EtapaSubmissao.PUBLICADA,
+      });
+      const { id } = await createProject(
+        org.id,
+        await createCourse(leaving.id),
+        {
+          ...registered,
+          demandId,
+        },
+      );
+      expect((await deleteOrganization(org)).status).toBe(204);
+
+      expect((await deleteProfessor(leaving)).status).toBe(204);
+
+      expect((await projectOf(id)).pausedAt).toBeInstanceOf(Date);
+      expect(await stageOf(demandId)).toBe(EtapaSubmissao.RASCUNHO);
+      expect(await inMenu(reader, demandId)).toBe(false);
+    });
+  });
+
   describe('demandas da organização que sai', () => {
     it('tira do cardápio as sem projeto, apaga os avisos e poupa as outras', async () => {
       const org = await createOrganization();

@@ -63,6 +63,20 @@ const COPY = {
       `A organização saiu da plataforma e a sua proposta para a demanda "${title}" foi encerrada.`,
     action: 'Abrir a proposta',
   },
+  organization_left_project: {
+    subject: 'A organização saiu da plataforma',
+    body: ({ title, registered }) =>
+      registered
+        ? `A organização do projeto "${title}" saiu da plataforma. O projeto continua com a sua turma. Se precisar de ajuda, fale com o L.E.I.`
+        : `A organização da demanda "${title}" saiu da plataforma. A proposta continua aberta: você decide se registra o projeto ou desiste.`,
+    action: 'Abrir o projeto',
+  },
+  project_paused: {
+    subject: 'Um projeto de vocês foi pausado',
+    body: ({ title }) =>
+      `O docente do projeto "${title}" saiu da plataforma, e o projeto foi pausado. A demanda voltou ao cardápio para outra turma continuar.`,
+    action: 'Ver a demanda',
+  },
   question_asked: {
     subject: 'Um docente fez uma pergunta sobre uma demanda de vocês',
     body: ({ title }) =>

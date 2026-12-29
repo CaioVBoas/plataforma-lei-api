@@ -21,6 +21,7 @@ import {
   DeleteAccountDto,
 } from '../auth/dto/accessAccount.dto';
 import { lockOrganizations } from '../projects/projects.locks';
+import { COUNTING_PROJECT } from '../projects/projects.rules';
 import {
   endProjectsOnLeave,
   hideDemandsOfDeletedPartners,
@@ -215,6 +216,13 @@ export class OrgProfileService {
       );
       for (const projectId of ended) {
         await this.notices.project(tx, projectId, 'organization_left');
+      }
+      const carriedOn = await tx.project.findMany({
+        where: { ...ownProjects, ...COUNTING_PROJECT },
+        select: { id: true },
+      });
+      for (const { id: projectId } of carriedOn) {
+        await this.notices.project(tx, projectId, 'organization_left_project');
       }
       await tx.demandQuestion.updateMany({
         where: {

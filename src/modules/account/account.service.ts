@@ -27,6 +27,7 @@ import { lockCourses, lockOrganizations } from '../projects/projects.locks';
 import {
   endProjectsOnLeave,
   hideDemandsOfDeletedPartners,
+  pauseProjectsOnLeave,
 } from '../projects/projects.workflow';
 import { AccountDto } from './dto/account.dto';
 import { UpdateAccountDto } from './dto/updateAccount.dto';
@@ -219,6 +220,10 @@ export class AccountService {
     );
     for (const projectId of ended) {
       await this.notices.project(tx, projectId, 'withdrawn_by_teacher');
+    }
+    const paused = await pauseProjectsOnLeave(tx, { course: abandonedCourse });
+    for (const projectId of paused) {
+      await this.notices.project(tx, projectId, 'project_paused');
     }
     await hideDemandsOfDeletedPartners(tx, {
       projects: { some: { course: abandonedCourse } },

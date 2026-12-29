@@ -80,11 +80,14 @@ export type ProjectEvent = Extract<
   | 'withdrawn_by_organization'
   | 'withdrawn_by_teacher'
   | 'organization_left'
+  | 'organization_left_project'
+  | 'project_paused'
 >;
 
 const FOR_ORGANIZATION: ProjectEvent[] = [
   'proposal_received',
   'withdrawn_by_teacher',
+  'project_paused',
 ];
 
 interface Notice {
@@ -114,9 +117,10 @@ export class Notices {
     event: ProjectEvent,
   ): Promise<void> {
     if (!this.enabled) return;
-    const { demand, course, endReason } = await tx.project.findUniqueOrThrow({
+    const project = await tx.project.findUniqueOrThrow({
       where: { id: projectId },
       select: {
+        stage: true,
         endReason: true,
         demand: {
           select: {
@@ -128,6 +132,7 @@ export class Notices {
         course: TEACHERS_OF_COURSE,
       },
     });
+    const { demand, course, endReason } = project;
     const forOrganization = FOR_ORGANIZATION.includes(event);
     const recipients = forOrganization
       ? [demand.partner.userId]
@@ -139,6 +144,9 @@ export class Notices {
         ? organizationPath(demand.id)
         : teacherPath.project(projectId),
       ...(endReason && { reason: endReason }),
+      ...(event === 'organization_left_project' && {
+        registered: isRegistered(project),
+      }),
     };
     await this.add(
       tx,
@@ -445,6 +453,23 @@ export class Notices {
         where: { id: projectId, stage: EstagioProjeto.ENVIADA },
       });
       return waiting === 0;
+    }
+    // Desistência, encerramento ou registro mudam o que o texto afirma.
+    if (kind === 'organization_left_project') {
+      const unchanged = await db.project.count({
+        where: {
+          AND: [
+            COUNTING_PROJECT,
+            {
+              id: projectId,
+              stage: payload.registered
+                ? EstagioProjeto.REGISTRADA
+                : EstagioProjeto.EM_NEGOCIACAO,
+            },
+          ],
+        },
+      });
+      return unchanged === 0;
     }
     if (kind === 'step_overdue') {
       const pending = await db.projectMilestone.count({

@@ -580,45 +580,133 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
       typedEmail: organization.email,
     });
 
-  it('organização sai: só quem esperava resposta é avisado', async () => {
+  /** Uma proposta enviada com co-docente, uma em negociação e uma registrada. */
+  async function linkedScenario() {
     const { professor, organization, demandId } = await scenario(3);
-    const [coTeacher, second, negotiating, registered] = await Promise.all(
-      Array.from({ length: 4 }, createProfessor),
+    const [coTeacher, negotiating, registered] = await Promise.all(
+      Array.from({ length: 3 }, createProfessor),
     );
     const sentId = await propose(professor, demandId);
-    const { courseId } = await db.project.findUniqueOrThrow({
-      where: { id: sentId },
-    });
-    await db.courseProfessor.create({
-      data: { courseId, professorId: coTeacher.id },
-    });
-    await propose(second, demandId);
-    await accept(organization, await propose(negotiating, demandId)).expect(
-      200,
-    );
-    const doneId = await propose(registered, demandId);
-    await accept(organization, doneId).expect(200);
+    const negotiatingId = await propose(negotiating, demandId);
+    await accept(organization, negotiatingId).expect(200);
+    const registeredId = await propose(registered, demandId);
+    await accept(organization, registeredId).expect(200);
     await db.project.update({
-      where: { id: doneId },
+      where: { id: registeredId },
       data: { stage: 'REGISTRADA' },
     });
+    for (const id of [sentId, registeredId]) {
+      const { courseId } = await db.project.findUniqueOrThrow({
+        where: { id },
+      });
+      await db.courseProfessor.create({
+        data: { courseId, professorId: coTeacher.id },
+      });
+    }
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+    return {
+      organization,
+      professor,
+      coTeacher,
+      negotiating,
+      registered,
+      sentId,
+      negotiatingId,
+      registeredId,
+    };
+  }
+
+  const textsTo = (who: Account) => mailsTo(who).map((m) => m.text);
+
+  it('organização sai: cada turma ligada a ela recebe o aviso certo, uma vez', async () => {
+    const s = await linkedScenario();
+
+    await deleteOrganization(s.organization).expect(204);
+
+    expect(await queued(s.organization)).toEqual([]);
+    expect(await queued(s.professor)).toEqual(['organization_left']);
+    expect(await queued(s.coTeacher)).toEqual([
+      'organization_left',
+      'organization_left_project',
+    ]);
+    expect(await queued(s.negotiating)).toEqual(['organization_left_project']);
+    expect(await queued(s.registered)).toEqual(['organization_left_project']);
+
+    await dispatcher().sendPending();
+
+    expect(textsTo(s.negotiating)).toEqual([
+      expect.stringContaining('A proposta continua aberta'),
+    ]);
+    expect(textsTo(s.negotiating)[0]).toContain(
+      `http://plei.invalid/projetos/${s.negotiatingId}`,
+    );
+    expect(textsTo(s.registered)).toEqual([
+      expect.stringContaining('O projeto continua com a sua turma'),
+    ]);
+    expect(textsTo(s.registered)[0]).toContain(
+      `http://plei.invalid/projetos/${s.registeredId}`,
+    );
+    expect(sent).toHaveLength(5);
+  });
+
+  it('não envia o aviso da organização que saiu se o projeto mudou antes do envio', async () => {
+    const s = await linkedScenario();
+    await deleteOrganization(s.organization).expect(204);
+
+    await send(
+      'delete',
+      `/projects/${s.negotiatingId}/withdraw`,
+      s.negotiating,
+    ).expect(204);
+    await db.projectMilestone.updateMany({
+      where: { projectId: s.registeredId, step: EtapaProjeto.ENCERRAMENTO },
+      data: { doneAt: new Date() },
+    });
+    await dispatcher().sendPending();
+
+    expect(mailsTo(s.negotiating)).toEqual([]);
+    expect(mailsTo(s.registered)).toEqual([]);
+  });
+
+  async function registeredScenario() {
+    const { professor, organization, demandId } = await scenario();
+    const id = await propose(professor, demandId);
+    await accept(organization, id).expect(200);
+    await db.project.update({ where: { id }, data: { stage: 'REGISTRADA' } });
+    return { professor, organization, demandId, id };
+  }
+
+  it('docente sai de projeto registrado: avisa a organização e quem pediu "Avise-me"', async () => {
+    const { professor, organization, demandId } = await registeredScenario();
+    const watcher = await createProfessor();
+    await send('post', `/demands/${demandId}/watch`, watcher).expect(201);
     await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
 
-    await deleteOrganization(organization).expect(204);
+    await deleteAccount(professor);
 
-    expect(await queued(organization)).toEqual([]);
-    expect(await queued(negotiating)).toEqual([]);
-    expect(await queued(registered)).toEqual([]);
+    expect(await queued(organization)).toEqual(['project_paused']);
+    expect(await queued(watcher)).toEqual(['seat_opened']);
     await dispatcher().sendPending();
-    for (const teacher of [professor, coTeacher, second]) {
-      expect(mailsTo(teacher).map((m) => m.subject)).toEqual([
-        'A organização saiu da plataforma',
-      ]);
-    }
-    expect(mailsTo(professor)[0].text).toContain(
-      `http://plei.invalid/projetos/${sentId}`,
+    const [mail] = mailsTo(organization);
+    expect(mail.subject).toBe('Um projeto de vocês foi pausado');
+    expect(mail.text).toContain(
+      `http://plei.invalid/organizacao/demandas/${demandId}`,
     );
-    expect(sent).toHaveLength(3);
+  });
+
+  it('docente sai depois da organização: o projeto pausa sem avisar ninguém', async () => {
+    const { professor, organization, id } = await registeredScenario();
+    await deleteOrganization(organization).expect(204);
+    await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
+
+    await deleteAccount(professor);
+
+    expect(await db.project.findUniqueOrThrow({ where: { id } })).toMatchObject(
+      { pausedAt: expect.any(Date) as Date },
+    );
+    expect(
+      await db.emailNotice.count({ where: { userId: { in: userIds } } }),
+    ).toBe(0);
   });
 
   it('exclusão desfeita não deixa aviso nem encerra proposta', async () => {

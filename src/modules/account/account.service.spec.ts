@@ -296,12 +296,12 @@ describe('AccountService', () => {
     it('desiste do que está aberto nas turmas que ficam sem docente', async () => {
       await service.deleteAccount('4', { typedEmail });
 
-      const [{ where }] = prisma.project.findMany.mock.lastCall as [
+      const [{ where }] = prisma.project.findMany.mock.calls[0] as [
         { where: { AND: unknown[] } },
       ];
-      const [{ data }] = prisma.project.updateMany.mock.lastCall as [
-        { data: unknown },
-      ];
+      const [{ data }] = prisma.project.updateMany.mock.calls.findLast(
+        ([call]) => 'stage' in (call as { data: object }).data,
+      ) as [{ data: unknown }];
       expect(where.AND[1]).toEqual({
         stage: { in: ['ENVIADA', 'EM_NEGOCIACAO'] },
       });
@@ -311,6 +311,22 @@ describe('AccountService', () => {
         endedBy: 'DOCENTE',
         endReason: null,
       });
+    });
+
+    it('pausa o que está registrado e avisa a organização', async () => {
+      prisma.project.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 40 }]);
+
+      await service.deleteAccount('4', { typedEmail });
+
+      expect(prisma.project.updateMany).toHaveBeenLastCalledWith({
+        where: { id: { in: [40] } },
+        data: { pausedAt: expect.any(Date) as Date },
+      });
+      expect(notices.project.mock.calls).toEqual([
+        [prisma, 40, 'project_paused'],
+      ]);
     });
 
     it('descarta os códigos de verificação do e-mail excluído', async () => {
