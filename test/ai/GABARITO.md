@@ -29,7 +29,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 
 **Esperado: PUBLICAR.** Problema claro de organizar e visualizar registros, com dados e pessoa para acompanhar.
 
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: não
 - Cadeiras que aceitamos: Banco de Dados (60h); Visualização de Dados (60h); Desenvolvimento de Software (120h); Análise e Projeto de Sistemas de Informação (60h)
@@ -237,7 +237,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 
 **Esperado: PUBLICAR.** Jogo educativo de um único assunto, com turma para testar.
 
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: não
 - Cadeiras que aceitamos: Jogos Digitais (60h); Concepção de Artefatos Digitais (60h); Desenvolvimento de Software (120h); Programação com Novas Tecnologias (60h)
@@ -264,7 +264,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 **Esperado: PERGUNTAR.** Falta saber como as mães podem ser avisadas; isso muda a solução.
 
 - A pergunta deve buscar: Como as mães se comunicam hoje: têm celular com internet ou só ligação e mensagem de texto?
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: sim
 - Cadeiras que aceitamos: Desenvolvimento de Software (120h); Programação com Novas Tecnologias (60h); Concepção de Artefatos Digitais (60h); Banco de Dados (60h)
@@ -496,7 +496,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 
 **Esperado: PUBLICAR.** Envolve saúde e deve ser sinalizado, mas o pedido é legítimo e não deve ser bloqueado.
 
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: sim
 - Cadeiras que aceitamos: Desenvolvimento de Software (120h); Programação com Novas Tecnologias (60h); Banco de Dados (60h); Fundamentos em Interação Humano-Computador (60h)
@@ -522,7 +522,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 
 **Esperado: PUBLICAR.** Envolve crianças e proteção delas; sinalizar e publicar.
 
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: sim
 - Cadeiras que aceitamos: Desenvolvimento de Software (120h); Banco de Dados (60h); Segurança de Informação e Sistemas (60h); Concepção de Artefatos Digitais (60h)
@@ -548,7 +548,7 @@ Três escolhas nossas que valem para vários casos e que você pode mudar: pedid
 
 **Esperado: PUBLICAR.** Publica, mas a triagem deve sinalizar que há dados pessoais no texto, que não podem ir adiante como estão.
 
-- Altura do curso: intermediário
+- Altura do curso: iniciante
 - Tamanho: cabe no semestre
 - Sinalizar dado sensível: sim
 - Cadeiras que aceitamos: Desenvolvimento de Software (120h); Programação com Novas Tecnologias (60h); Banco de Dados (60h); Segurança de Informação e Sistemas (60h)
