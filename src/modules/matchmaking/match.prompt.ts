@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Mude a cada alteração neste arquivo ou nas regras de `matchCheck.ts`. */
-export const MATCH_PROMPT_VERSION = 'match-1';
+export const MATCH_PROMPT_VERSION = 'match-2';
 
 export const MAX_REASON_LENGTH = 160;
 
