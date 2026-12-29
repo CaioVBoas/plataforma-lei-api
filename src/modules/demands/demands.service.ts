@@ -366,8 +366,13 @@ export class DemandsService {
   ): DemandMatchDto | undefined {
     const [best] = (demand.matches ?? [])
       .filter(
-        ({ course }) =>
-          course.calendar?.isCurrent && this.teaches(course, professorId),
+        ({
+          course,
+        }: {
+          course: (typeof demand.matches)[number]['course'] | null;
+        }) =>
+          // O Prisma lê a turma em outra consulta: apagada no meio, vem nula
+          course?.calendar?.isCurrent && this.teaches(course, professorId),
       )
       .map(({ courseId, strength, reason }) => ({
         disciplineId: String(courseId),
