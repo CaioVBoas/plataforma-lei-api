@@ -50,8 +50,10 @@ interface Account {
 describe('E-mails de aviso (Postgres real, remetente falso)', () => {
   const sent: SendMailOptions[] = [];
   let failing = false;
+  let whileSending: (() => Promise<unknown>) | undefined;
   const sender: EmailSender = {
     async send(mail) {
+      await whileSending?.();
       if (failing) throw new Error('SMTP fora do ar');
       await new Promise((resolve) => setTimeout(resolve, 5));
       sent.push(mail);
@@ -113,6 +115,7 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
     sent.length = 0;
     failing = false;
+    whileSending = undefined;
   });
 
   afterAll(async () => {
@@ -771,6 +774,32 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     expect(await queued(professor)).toEqual([]);
     expect(await queued(organization)).toEqual([]);
   });
+
+  it.each([
+    ['o envio dá certo', false],
+    ['o envio falha', true],
+  ])(
+    'conta excluída no meio de um envio em que %s não para a fila',
+    async (_, fails) => {
+      const leaving = await scenario();
+      await propose(leaving.professor, leaving.demandId);
+      const next = await scenario();
+      await propose(next.professor, next.demandId);
+      failing = fails;
+      whileSending = async () => {
+        whileSending = undefined;
+        await deleteOrganization(leaving.organization).expect(204);
+      };
+
+      await dispatcher().sendPending();
+
+      expect(await queued(leaving.organization)).toEqual([]);
+      const [row] = await db.emailNotice.findMany({
+        where: { userId: next.organization.userId },
+      });
+      expect(row.attempts).toBe(1);
+    },
+  );
 
   it('tira os avisos da conta anonimizada', async () => {
     const { professor, organization, demandId } = await scenario();

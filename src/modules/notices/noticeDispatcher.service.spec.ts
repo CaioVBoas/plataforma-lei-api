@@ -21,8 +21,7 @@ describe('NoticeDispatcher', () => {
     $queryRaw: jest.fn(),
     user: { findUnique: jest.fn() },
     emailNotice: {
-      update: jest.fn(),
-      delete: jest.fn(),
+      updateMany: jest.fn(),
       deleteMany: jest.fn(),
     },
   };
@@ -41,7 +40,7 @@ describe('NoticeDispatcher', () => {
   };
   const run = () => dispatcher.sendPending(() => NOW);
   const expectUpdate = (data: object) =>
-    expect(prisma.emailNotice.update.mock.calls).toEqual([
+    expect(prisma.emailNotice.updateMany.mock.calls).toEqual([
       [{ where: { id: 7 }, data }],
     ]);
 
@@ -132,7 +131,7 @@ describe('NoticeDispatcher', () => {
     await run();
 
     expect(sender.send).not.toHaveBeenCalled();
-    expect(prisma.emailNotice.delete).toHaveBeenCalledWith({
+    expect(prisma.emailNotice.deleteMany).toHaveBeenCalledWith({
       where: { id: 7 },
     });
   });

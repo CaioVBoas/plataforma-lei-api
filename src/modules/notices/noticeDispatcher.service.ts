@@ -112,13 +112,15 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
   }
 
   private async deliver(notice: EmailNotice, now: Date): Promise<void> {
+    // As gravações são `...Many`: a conta pode ser excluída durante o envio, e
+    // aí a linha já não existe.
     const where = { id: notice.id };
     // `attempts` passa do limite quando o processo morre no meio do envio.
     if (
       now.getTime() - notice.createdAt.getTime() > VALIDITY_MS ||
       notice.attempts > MAX_ATTEMPTS
     ) {
-      await this.prisma.emailNotice.update({
+      await this.prisma.emailNotice.updateMany({
         where,
         data: { failedAt: now },
       });
@@ -139,7 +141,7 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
 
     const payload = notice.payload as unknown as NoticePayload;
     if (await this.notices.isStale(this.prisma, notice.kind, payload)) {
-      await this.prisma.emailNotice.delete({ where });
+      await this.prisma.emailNotice.deleteMany({ where });
       return;
     }
 
@@ -152,7 +154,7 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `Aviso ${notice.id} (${notice.kind}) não saiu na tentativa ${notice.attempts}: ${String(error)}`,
       );
-      await this.prisma.emailNotice.update({
+      await this.prisma.emailNotice.updateMany({
         where,
         data:
           notice.attempts >= MAX_ATTEMPTS
@@ -165,6 +167,6 @@ export class NoticeDispatcher implements OnModuleInit, OnModuleDestroy {
       });
       return;
     }
-    await this.prisma.emailNotice.update({ where, data: { sentAt: now } });
+    await this.prisma.emailNotice.updateMany({ where, data: { sentAt: now } });
   }
 }
