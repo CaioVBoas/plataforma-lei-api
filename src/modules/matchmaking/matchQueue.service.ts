@@ -55,7 +55,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     if (!this.ai.isAvailable) return;
     await lockRequests(tx);
     const professorIds = await teachersThisSemester(tx);
-    await request(
+    await requestMatchJobs(
       tx,
       professorIds.map((professorId) => ({ demandId, professorId })),
     );
@@ -216,24 +216,28 @@ async function requestMenu(
   const pairs = demands.flatMap(({ id }) =>
     professorIds.map((professorId) => ({ demandId: id, professorId })),
   );
-  await request(tx, pairs);
+  await requestMatchJobs(tx, pairs);
   return pairs.length;
 }
 
-/** Um pedido que já existe troca de id e recomeça a contagem de falhas. */
-async function request(
+/**
+ * Um pedido que já existe troca de id e recomeça a contagem de falhas. Duas
+ * listas e uma data, não um parâmetro por par: o Postgres aceita 65535 deles.
+ * Os ids saem na ordem da lista.
+ */
+export async function requestMatchJobs(
   tx: Prisma.TransactionClient,
   pairs: Pair[],
 ): Promise<void> {
   if (!pairs.length) return;
-  const now = new Date();
-  const rows = pairs.map(
-    ({ demandId, professorId }) =>
-      Prisma.sql`(${demandId}, ${professorId}, ${now})`,
-  );
+  const demandIds = pairs.map(({ demandId }) => demandId);
+  const professorIds = pairs.map(({ professorId }) => professorId);
   await tx.$executeRaw`
     INSERT INTO match_jobs ("demandId", "professorId", "nextAttemptAt")
-    VALUES ${Prisma.join(rows)}
+    SELECT pair."demandId", pair."professorId", ${new Date()}
+    FROM unnest(${demandIds}::int[], ${professorIds}::int[])
+      WITH ORDINALITY AS pair("demandId", "professorId", position)
+    ORDER BY pair.position
     ON CONFLICT ("demandId", "professorId") DO UPDATE
     SET id = excluded.id, failures = 0, "invalidOutputs" = 0,
         "nextAttemptAt" = excluded."nextAttemptAt"`;
