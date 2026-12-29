@@ -270,7 +270,7 @@ describe('OrgPortalService', () => {
     it('recusa depois do prazo do semestre', async () => {
       prisma.academicCalendar.findUnique.mockResolvedValue({
         ...calendar,
-        linkDeadline: days(-1),
+        linkDeadline: days(-2),
       });
 
       await expect(service.accept('2', 1)).rejects.toThrow(/prazo/);

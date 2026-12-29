@@ -90,7 +90,7 @@ describe('Propostas, limite de turmas e registro (Postgres real)', () => {
     await db.academicCalendar.createMany({
       data: [
         { semester: SEMESTER, linkDeadline: days(30), ...dates },
-        { semester: LATE_SEMESTER, linkDeadline: days(-1), ...dates },
+        { semester: LATE_SEMESTER, linkDeadline: days(-2), ...dates },
       ],
     });
   });

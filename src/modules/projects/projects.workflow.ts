@@ -5,6 +5,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import {
   hasSeat,
   nextStage,
@@ -101,7 +102,8 @@ export async function requireOpenSemester(
       'Não há calendário acadêmico para o semestre da disciplina.',
     );
   }
-  if (now > calendar.linkDeadline) {
+  // O dia do prazo ainda vale, até a meia-noite de Recife.
+  if (recifeDay(now) > toDay(calendar.linkDeadline)) {
     throw new BusinessRuleException(
       'O prazo semestral para vincular projetos já encerrou.',
     );

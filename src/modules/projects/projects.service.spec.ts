@@ -240,7 +240,7 @@ describe('ProjectsService', () => {
     it('rejeita proposta após o prazo semestral', async () => {
       prisma.academicCalendar.findUnique.mockResolvedValue({
         ...calendar,
-        linkDeadline: future(-1),
+        linkDeadline: future(-2),
       });
       await expect(service.propose('1', dto)).rejects.toThrow(/prazo/);
     });

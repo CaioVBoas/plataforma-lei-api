@@ -5,6 +5,7 @@ import {
   ParteProjeto,
   Prisma,
 } from '@prisma/client';
+import { recifeDay } from '../../common/utils/recifeDay';
 import { STEP_ORDER, toEtapa } from './projects.steps';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -201,7 +202,7 @@ export function computeMilestoneDates(
   calendar: CalendarDates,
 ): Record<EtapaProjeto, Date> {
   const deadline = calendar.linkDeadline.getTime();
-  const start = now.getTime();
+  const start = Date.parse(recifeDay(now));
   return {
     [EtapaProjeto.PLANO]: new Date(Math.min(start + 7 * DAY_MS, deadline)),
     [EtapaProjeto.KICKOFF]: new Date(start + (deadline - start) / 2),

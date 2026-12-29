@@ -1,6 +1,7 @@
 import { EstagioProjeto, EtapaProjeto, ParteProjeto } from '@prisma/client';
 import {
   buildAcceptedProject,
+  computeMilestoneDates,
   countsTowardLimit,
   hasSeat,
   isClosed,
@@ -127,5 +128,24 @@ describe('buildAcceptedProject', () => {
     expect(scopeOf({ expectedOutcome: 'Ajuda' })).toBe('Ajuda');
     expect(scopeOf({})).toBe('');
     expect(scopeOf({ scopeNote: 'x'.repeat(3000) })).toHaveLength(2000);
+  });
+});
+
+describe('computeMilestoneDates', () => {
+  it.each([
+    ['00h30', '2026-08-24T03:30:00Z'],
+    ['21h30', '2026-08-25T00:30:00Z'],
+  ])('conta os prazos a partir do dia de Recife, às %s', (_, now) => {
+    const day = (date: string) => new Date(`${date}T00:00:00Z`);
+    const dates = computeMilestoneDates(new Date(now), {
+      linkDeadline: day('2026-09-13'),
+      midtermAt: day('2026-10-09'),
+      finalAt: day('2026-11-27'),
+      endsAt: day('2026-12-04'),
+    });
+
+    expect(dates.PLANO).toEqual(day('2026-08-31'));
+    expect(dates.KICKOFF).toEqual(day('2026-09-03'));
+    expect(dates.SIGAA).toEqual(day('2026-09-13'));
   });
 });
