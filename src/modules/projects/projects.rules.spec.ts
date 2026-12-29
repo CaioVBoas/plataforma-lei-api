@@ -54,8 +54,13 @@ describe('nextStage', () => {
 });
 
 describe('estágios', () => {
-  const project = (stage: EstagioProjeto, closed = false) => ({
+  const project = (
+    stage: EstagioProjeto,
+    closed = false,
+    pausedAt: Date | null = null,
+  ) => ({
     stage,
+    pausedAt,
     milestones: [
       { step: EtapaProjeto.ENCERRAMENTO, doneAt: closed ? new Date() : null },
     ],
@@ -74,6 +79,14 @@ describe('estágios', () => {
     expect(isLinked({ stage })).toBe(linked);
     expect(isRegistered({ stage })).toBe(registered);
     expect(isClosed(project(stage, closed))).toBe(closed);
+  });
+
+  it('projeto pausado não ocupa lugar, mas continua registrado e com vínculo', () => {
+    const paused = project(EstagioProjeto.REGISTRADA, false, new Date());
+
+    expect(countsTowardLimit(paused)).toBe(false);
+    expect(isLinked(paused)).toBe(true);
+    expect(isRegistered(paused)).toBe(true);
   });
 });
 

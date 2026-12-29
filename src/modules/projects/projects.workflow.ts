@@ -130,6 +130,28 @@ export async function endProjectsOnLeave(
 }
 
 /**
+ * Pausa os projetos registrados de turmas que ficaram sem docente. Chame com as
+ * organizações deles travadas. Devolve os ids do que pausou.
+ */
+export async function pauseProjectsOnLeave(
+  tx: Prisma.TransactionClient,
+  where: Prisma.ProjectWhereInput,
+): Promise<number[]> {
+  const running = await tx.project.findMany({
+    where: {
+      AND: [where, COUNTING_PROJECT, { stage: EstagioProjeto.REGISTRADA }],
+    },
+    select: { id: true },
+  });
+  const ids = running.map(({ id }) => id);
+  await tx.project.updateMany({
+    where: { id: { in: ids } },
+    data: { pausedAt: new Date() },
+  });
+  return ids;
+}
+
+/**
  * Demanda de organização que excluiu a conta nunca volta ao cardápio: quando
  * nenhuma turma a ocupa mais, vira rascunho. Chame depois de qualquer mudança
  * que possa liberar o lugar, com a organização travada. Sem turma nenhuma, as

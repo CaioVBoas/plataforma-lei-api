@@ -38,6 +38,7 @@ export function toProjectResponse(project: ProjectDetail): ProjectDto {
     endReason,
     deliveryConfirmedAt,
     deliveryComment,
+    pausedAt,
     ...rest
   } = project;
   return {
@@ -50,6 +51,7 @@ export function toProjectResponse(project: ProjectDetail): ProjectDto {
       endReason,
       deliveryConfirmedAt,
       deliveryComment,
+      pausedAt,
     }),
     ...(partner.accountDeletedAt && { organizationDeparted: true }),
     demand,

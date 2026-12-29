@@ -573,6 +573,8 @@ model Project {
   endedAt             DateTime?
   endedBy             ParteProjeto?
   endReason           String?          @db.VarChar(500)
+  // Turma sem docente: o registro no SIGAA fica, mas o lugar é liberado
+  pausedAt            DateTime?
   // Docente que escreveu cada texto, para a exclusão de conta apagar só os dele
   messageAuthorId     Int?
   endReasonAuthorId   Int?

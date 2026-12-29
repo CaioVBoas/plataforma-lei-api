@@ -36,7 +36,7 @@ export class OrgPortalController {
   @ApiOperation({
     summary: 'Projetos das demandas da organização',
     description:
-      'Só turmas aceitas (`stage`: `negotiating` ou `registered`). As propostas esperando resposta ficam em `proposals`, em `GET /org-portal/demands`.',
+      'Só turmas aceitas (`stage`: `negotiating` ou `registered`). As propostas esperando resposta ficam em `proposals`, em `GET /org-portal/demands`. `pausedAt` marca o projeto cuja turma ficou sem docente.',
   })
   findAll(@CurrentUser() user: { userId: string }) {
     return this.orgPortalService.findAll(user.userId);

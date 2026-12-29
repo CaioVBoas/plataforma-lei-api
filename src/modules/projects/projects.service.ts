@@ -142,6 +142,7 @@ export class ProjectsService {
       where: { demandId, courseId },
       select: {
         stage: true,
+        pausedAt: true,
         milestones: { select: { step: true, doneAt: true } },
       },
     });
@@ -155,7 +156,7 @@ export class ProjectsService {
         'Esta turma já tem uma proposta esperando resposta nesta demanda.',
       );
     }
-    if (previous.some(countsTowardLimit)) {
+    if (previous.some((project) => countsTowardLimit(project))) {
       throw new BusinessRuleException('Esta turma já está nesta demanda.');
     }
   }

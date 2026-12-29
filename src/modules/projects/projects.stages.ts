@@ -39,6 +39,8 @@ export interface StageFields {
   deliveryConfirmedAt?: string;
   /** Só para a organização e os docentes da turma. */
   deliveryComment?: string;
+  /** Registrado no SIGAA, mas sem docente na turma. */
+  pausedAt?: string;
 }
 
 /** Campos de proposta comuns a toda resposta de projeto. */
@@ -50,6 +52,7 @@ export function toStageFields(project: {
   endReason: string | null;
   deliveryConfirmedAt: Date | null;
   deliveryComment: string | null;
+  pausedAt: Date | null;
 }): StageFields {
   return {
     stage: toProjectStage(project.stage),
@@ -63,5 +66,6 @@ export function toStageFields(project: {
     ...(project.deliveryComment && {
       deliveryComment: project.deliveryComment,
     }),
+    ...(project.pausedAt && { pausedAt: project.pausedAt.toISOString() }),
   };
 }

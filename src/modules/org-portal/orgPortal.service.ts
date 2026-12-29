@@ -52,6 +52,7 @@ const orgProjectSelect = {
   outcomeAdoption: true,
   deliveryConfirmedAt: true,
   deliveryComment: true,
+  pausedAt: true,
   milestones: {
     select: { step: true, dueAt: true, doneAt: true },
     orderBy: { id: 'asc' },
@@ -96,6 +97,7 @@ function toOrgResponse(project: OrgProject) {
     endReason,
     deliveryConfirmedAt,
     deliveryComment,
+    pausedAt,
     ...rest
   } = project;
   const { name, code, semester } = course;
@@ -111,6 +113,7 @@ function toOrgResponse(project: OrgProject) {
       endReason,
       deliveryConfirmedAt,
       deliveryComment,
+      pausedAt,
     }),
     course: { name, code, semester },
     professor: {

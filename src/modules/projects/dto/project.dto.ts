@@ -85,6 +85,12 @@ export class ProjectDto {
   endedBy?: ProjectSide;
   @ApiPropertyOptional() endReason?: string;
   @ApiPropertyOptional({
+    format: 'date-time',
+    description:
+      'Presente quando a turma ficou sem docente. O `stage` continua `registered`.',
+  })
+  pausedAt?: string;
+  @ApiPropertyOptional({
     enum: [true],
     description:
       'Presente só quando a organização excluiu a conta, em qualquer estágio.',

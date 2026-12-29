@@ -104,11 +104,13 @@ export const CLOSED_PROJECT = {
 /** Projetos que ocupam uma turma no limite da organização. */
 export const COUNTING_PROJECT = {
   ...LINKED_PROJECT,
+  pausedAt: null,
   NOT: CLOSED_PROJECT,
 } satisfies Prisma.ProjectWhereInput;
 
 interface ProjectProgress {
   stage: EstagioProjeto;
+  pausedAt: Date | null;
   milestones: { step: EtapaProjeto; doneAt: Date | null }[];
 }
 
@@ -123,7 +125,7 @@ export function isClosed(project: ProjectProgress): boolean {
 
 /** Mesma regra de `COUNTING_PROJECT`, para projetos já carregados. */
 export function countsTowardLimit(project: ProjectProgress): boolean {
-  return isLinked(project) && !isClosed(project);
+  return isLinked(project) && !project.pausedAt && !isClosed(project);
 }
 
 /** O que `hasSeat` precisa saber da organização. */
