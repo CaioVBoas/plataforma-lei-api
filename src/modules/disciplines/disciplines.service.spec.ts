@@ -20,16 +20,16 @@ describe('DisciplinesService', () => {
 
   const tx = {
     skill: { upsert: fn() },
-    course: { create: fn(), update: fn(), count: fn() },
+    course: { create: fn(), update: fn(), count: fn(), delete: fn() },
+    project: { count: fn() },
     courseProfessor: { deleteMany: fn(), create: fn() },
     $queryRaw: fn(),
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
   const prisma = {
     professor: { findUnique: fn(), findFirst: fn() },
-    course: { findFirst: fn(), findMany: fn(), findUnique: fn(), delete: fn() },
+    course: { findFirst: fn(), findMany: fn(), findUnique: fn() },
     academicCalendar: { findFirst: fn() },
-    project: { count: fn() },
     courseProfessor: { count: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
   };
@@ -72,6 +72,7 @@ describe('DisciplinesService', () => {
     prisma.professor.findUnique.mockResolvedValue({ id: 1 });
     prisma.course.findFirst.mockResolvedValue(course());
     prisma.academicCalendar.findFirst.mockResolvedValue({ semester: '2026.2' });
+    tx.$queryRaw.mockResolvedValue([{ email: 'docente@ufpe.br' }]);
     tx.skill.upsert.mockImplementation(({ where }) =>
       Promise.resolve({ id: where.name.length }),
     );
@@ -232,20 +233,20 @@ describe('DisciplinesService', () => {
 
   describe('remove', () => {
     it('recusa com 409 quando há qualquer projeto, inclusive encerrado', async () => {
-      prisma.project.count.mockResolvedValue(1);
+      tx.project.count.mockResolvedValue(1);
       await expect(service.remove('7', 10)).rejects.toBeInstanceOf(
         ConflictException,
       );
-      expect(prisma.course.delete).not.toHaveBeenCalled();
-      expect(prisma.project.count).toHaveBeenCalledWith({
+      expect(tx.course.delete).not.toHaveBeenCalled();
+      expect(tx.project.count).toHaveBeenCalledWith({
         where: { courseId: 10 },
       });
     });
 
     it('exclui quando não há projeto', async () => {
-      prisma.project.count.mockResolvedValue(0);
+      tx.project.count.mockResolvedValue(0);
       await service.remove('7', 10);
-      expect(prisma.course.delete).toHaveBeenCalledWith({ where: { id: 10 } });
+      expect(tx.course.delete).toHaveBeenCalledWith({ where: { id: 10 } });
     });
   });
 

@@ -11,6 +11,7 @@ import {
 } from '../../common/mappers/courseLevel.mapper';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
 import { lockCourses } from '../projects/projects.locks';
 import { COUNTING_PROJECT } from '../projects/projects.rules';
@@ -82,22 +83,27 @@ export class DisciplinesService {
     const skillNames = this.uniqueSkills(dto.skills);
 
     try {
-      const created = await this.prisma.$transaction(async (tx) => {
-        const skillIds = await this.upsertSkills(tx, skillNames);
-        return tx.course.create({
-          data: {
-            professorId,
-            name: dto.name,
-            code: dto.code,
-            semester: calendar.semester,
-            expectedLevel: toNivelCurso(dto.level),
-            enrolledStudents: dto.students,
-            teamSize: dto.teamSize,
-            skills: { create: skillIds.map((skillId) => ({ skillId })) },
-          },
-          select: COURSE_SELECT,
-        });
-      });
+      const owner = parseUserId(userId);
+      const created = await withActiveAccount(
+        this.prisma,
+        owner,
+        async (tx) => {
+          const skillIds = await this.upsertSkills(tx, skillNames);
+          return tx.course.create({
+            data: {
+              professorId,
+              name: dto.name,
+              code: dto.code,
+              semester: calendar.semester,
+              expectedLevel: toNivelCurso(dto.level),
+              enrolledStudents: dto.students,
+              teamSize: dto.teamSize,
+              skills: { create: skillIds.map((skillId) => ({ skillId })) },
+            },
+            select: COURSE_SELECT,
+          });
+        },
+      );
       return this.toDto(created);
     } catch (error) {
       this.rethrowDuplicateCode(error);
@@ -122,26 +128,32 @@ export class DisciplinesService {
     const skillNames = dto.skills ? this.uniqueSkills(dto.skills) : undefined;
 
     try {
-      const updated = await this.prisma.$transaction(async (tx) => {
-        if (skillNames) {
-          const skillIds = await this.upsertSkills(tx, skillNames);
-          await tx.courseSkill.deleteMany({ where: { courseId: id } });
-          await tx.courseSkill.createMany({
-            data: skillIds.map((skillId) => ({ courseId: id, skillId })),
+      const editor = parseUserId(userId);
+      const updated = await withActiveAccount(
+        this.prisma,
+        editor,
+        async (tx) => {
+          await lockCourses(tx, [id]);
+          if (skillNames) {
+            const skillIds = await this.upsertSkills(tx, skillNames);
+            await tx.courseSkill.deleteMany({ where: { courseId: id } });
+            await tx.courseSkill.createMany({
+              data: skillIds.map((skillId) => ({ courseId: id, skillId })),
+            });
+          }
+          return tx.course.update({
+            where: { id },
+            data: {
+              name: dto.name,
+              code: dto.code,
+              expectedLevel: dto.level ? toNivelCurso(dto.level) : undefined,
+              enrolledStudents: dto.students,
+              teamSize: dto.teamSize,
+            },
+            select: COURSE_SELECT,
           });
-        }
-        return tx.course.update({
-          where: { id },
-          data: {
-            name: dto.name,
-            code: dto.code,
-            expectedLevel: dto.level ? toNivelCurso(dto.level) : undefined,
-            enrolledStudents: dto.students,
-            teamSize: dto.teamSize,
-          },
-          select: COURSE_SELECT,
-        });
-      });
+        },
+      );
       return this.toDto(updated);
     } catch (error) {
       this.rethrowDuplicateCode(error);
@@ -158,16 +170,18 @@ export class DisciplinesService {
       );
     }
 
-    // Conta tudo, até proposta recusada e projeto encerrado: são o histórico.
-    const projects = await this.prisma.project.count({
-      where: { courseId: id },
+    await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
+      // Uma proposta pode estar chegando agora.
+      await lockCourses(tx, [id]);
+      // Conta tudo, até proposta recusada e projeto encerrado: são o histórico.
+      const projects = await tx.project.count({ where: { courseId: id } });
+      if (projects > 0) {
+        throw new ConflictException(
+          'Esta disciplina tem propostas ou projetos. Ela fica guardada com o histórico deles.',
+        );
+      }
+      await tx.course.delete({ where: { id } });
     });
-    if (projects > 0) {
-      throw new ConflictException(
-        'Esta disciplina tem propostas ou projetos. Ela fica guardada com o histórico deles.',
-      );
-    }
-    await this.prisma.course.delete({ where: { id } });
   }
 
   async inviteCoTeacher(
@@ -340,13 +354,14 @@ export class DisciplinesService {
     return unique;
   }
 
-  // O catálogo cresce com o uso: nome desconhecido vira competência nova.
+  // O catálogo cresce com o uso: nome desconhecido vira competência nova. Em
+  // ordem alfabética, para duas turmas salvas juntas não se travarem.
   private async upsertSkills(
     tx: Prisma.TransactionClient,
     names: string[],
   ): Promise<number[]> {
     const skills = await Promise.all(
-      names.map((name) =>
+      [...names].sort().map((name) =>
         tx.skill.upsert({
           where: { name },
           update: {},
