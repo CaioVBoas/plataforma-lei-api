@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { PrismaClient, PapelUsuario, NivelCurso, TipoParceiro, ViabilidadeEscopo, EtapaSubmissao, EstagioProjeto, EtapaProjeto } from '@prisma/client';
+import { PrismaClient, PapelUsuario, SituacaoCadastro, NivelCurso, TipoParceiro, ViabilidadeEscopo, EtapaSubmissao, EstagioProjeto, EtapaProjeto } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import * as bcrypt from 'bcryptjs';
 import { toDay } from '../src/common/utils/recifeDay';
@@ -55,6 +55,7 @@ async function main() {
           department: 'Centro de Informática',
           phone: '(81) 99876-1234',
           tutorialSeen: false,
+          signupStatus: SituacaoCadastro.APROVADO,
         },
       },
     },

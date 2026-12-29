@@ -16,6 +16,12 @@ enum PapelUsuario {
   PARCEIRO
 }
 
+enum SituacaoCadastro {
+  EM_ANALISE
+  APROVADO
+  RECUSADO
+}
+
 enum NivelCurso {
   INICIANTE
   INTERMEDIARIO
@@ -177,12 +183,14 @@ model Professor {
   academicRole        String   @default("Docente")
   paused              Boolean  @default(false)
   projectsPerSemester Int      @default(2)
+  signupStatus        SituacaoCadastro @default(EM_ANALISE)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   courses         Course[]           @relation("MainProfessor")
   coTaughtCourses CourseProfessor[]
+  catalogCourses  ProfessorCatalogCourse[]
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
@@ -728,7 +736,20 @@ model CatalogCourse {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  demands DemandCatalogCourse[]
+  demands    DemandCatalogCourse[]
+  professors ProfessorCatalogCourse[]
 
   @@map("catalog_courses")
+}
+
+model ProfessorCatalogCourse {
+  professorId     Int
+  catalogCourseId Int
+  status          SituacaoCadastro @default(EM_ANALISE)
+
+  professor     Professor     @relation(fields: [professorId], references: [id], onDelete: Cascade)
+  catalogCourse CatalogCourse @relation(fields: [catalogCourseId], references: [id])
+
+  @@id([professorId, catalogCourseId])
+  @@map("professor_catalog_courses")
 }
