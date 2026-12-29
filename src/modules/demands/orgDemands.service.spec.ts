@@ -14,6 +14,7 @@ import {
   TipoRevisao,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { TechnicalTextQueue } from '../technicalText/technicalTextQueue.service';
 import { TriageQueue } from '../triage/triageQueue.service';
 import { CONSENT_VERSION } from './consent';
 import { OrgDemandsService } from './orgDemands.service';
@@ -68,6 +69,7 @@ describe('OrgDemandsService', () => {
   };
 
   const queue = { enqueue: jest.fn(), wake: jest.fn() };
+  const technicalTexts = { answerSaved: jest.fn(), wake: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -80,6 +82,7 @@ describe('OrgDemandsService', () => {
         OrgDemandsService,
         { provide: PrismaService, useValue: prismaMock },
         { provide: TriageQueue, useValue: queue },
+        { provide: TechnicalTextQueue, useValue: technicalTexts },
       ],
     }).compile();
 
@@ -926,6 +929,7 @@ describe('OrgDemandsService', () => {
             answerText: 'Serão semanais via Google Meet.',
             answeredAt: new Date('2026-09-02T11:00:00Z'),
             answeredBy: 'Renata Vasconcelos, Hospital das Clínicas',
+            technicalText: 'Reuniões remotas com periodicidade semanal.',
             teacher: { name: 'Prof. Ana' },
           },
         ],
@@ -945,8 +949,14 @@ describe('OrgDemandsService', () => {
         data: expect.objectContaining({
           answerText: 'Serão semanais via Google Meet.',
           answeredBy: 'Renata Vasconcelos, Hospital das Clínicas',
+          technicalText: null,
         }) as Record<string, unknown>,
       });
+      expect(technicalTexts.answerSaved).toHaveBeenCalledWith(prismaMock, 10);
+      // A versão técnica é só do docente
+      expect(result.questions[0].replies[0]).not.toHaveProperty(
+        'technicalText',
+      );
 
       expect(result.questions[0].replies).toHaveLength(1);
       expect(result.questions[0].replies[0].text).toBe(

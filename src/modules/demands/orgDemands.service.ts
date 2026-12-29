@@ -27,6 +27,7 @@ import {
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
 import { isDemandAvailable, isProjectOpen } from '../projects/projects.rules';
+import { TechnicalTextQueue } from '../technicalText/technicalTextQueue.service';
 import { TriageQueue } from '../triage/triageQueue.service';
 import { CLARIFICATIONS, toClarifications } from './clarifications';
 import { CONSENT_VERSION } from './consent';
@@ -222,6 +223,7 @@ export class OrgDemandsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly triageQueue: TriageQueue,
+    private readonly technicalTextQueue: TechnicalTextQueue,
   ) {}
 
   async getPartner(userId: string | number): Promise<Partner> {
@@ -506,14 +508,19 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.demandQuestion.update({
-      where: { id: questionId },
-      data: {
-        answerText: answer,
-        answeredBy,
-        answeredAt: new Date(),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.demandQuestion.update({
+        where: { id: questionId },
+        data: {
+          answerText: answer,
+          answeredBy,
+          answeredAt: new Date(),
+          technicalText: null,
+        },
+      });
+      await this.technicalTextQueue.answerSaved(tx, questionId);
     });
+    this.technicalTextQueue.wake();
 
     const updatedDemand = await this.prisma.demand.findUnique({
       where: { id: demandId },

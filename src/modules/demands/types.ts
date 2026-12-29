@@ -34,6 +34,8 @@ export interface QuestionReplyDto {
   at: string;
   time: string;
   by: string;
+  /** Feita por IA. Só para o docente; o original é `text`. */
+  technicalText?: string;
 }
 
 export interface DemandQuestionDto {

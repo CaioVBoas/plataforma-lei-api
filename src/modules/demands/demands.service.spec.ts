@@ -680,6 +680,31 @@ describe('DemandsService', () => {
     });
   });
 
+  it('mostra ao docente a versão técnica da resposta', async () => {
+    prisma.professor.findUnique.mockResolvedValue(mockProfessor);
+    prisma.demand.findMany.mockResolvedValue([
+      createMockDemand({
+        questions: [
+          {
+            id: 4,
+            teacherId: mockProfessor.id,
+            text: 'Há internet?',
+            askedAt: new Date('2026-08-19T10:00:00Z'),
+            answerText: 'Só no celular.',
+            technicalText: 'Conexão apenas por rede móvel.',
+          },
+        ],
+      }),
+    ]);
+
+    const [demand] = await service.getMenu('1');
+
+    expect(demand.questions[0].replies[0]).toMatchObject({
+      text: 'Só no celular.',
+      technicalText: 'Conexão apenas por rede móvel.',
+    });
+  });
+
   describe('match', () => {
     const match = (
       courseId: number,

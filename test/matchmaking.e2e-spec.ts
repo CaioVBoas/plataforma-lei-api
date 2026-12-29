@@ -29,6 +29,9 @@ import { MATCH_PROMPT } from './../src/modules/matchmaking/match.prompt';
 import { MatchService } from './../src/modules/matchmaking/match.service';
 import { MatchStrength } from './../src/modules/matchmaking/match.types';
 import { MatchQueue } from './../src/modules/matchmaking/matchQueue.service';
+import { TECHNICAL_TEXT_PROMPT } from './../src/modules/technicalText/technicalText.prompt';
+import { TechnicalTextQueue } from './../src/modules/technicalText/technicalTextQueue.service';
+import { TechnicalTextService } from './../src/modules/technicalText/technicalText.service';
 import { TriageQueue } from './../src/modules/triage/triageQueue.service';
 
 /** Só as demandas com a marca no título combinam; as do seed saem fracas. */
@@ -37,7 +40,7 @@ const MINUTE = 60_000;
 const SKILL = 'Desenvolvimento web';
 const COURSE_KEY = 'desenvolvimento-de-software';
 
-type Step = 'search' | 'decision' | 'match';
+type Step = 'search' | 'decision' | 'match' | 'translation';
 
 interface MatchInput {
   demand: { title: string; description: string };
@@ -76,6 +79,16 @@ class ScriptedProvider {
   }
 
   private answer(step: Step, input: string): object {
+    if (step === 'translation') {
+      const { answer } = JSON.parse(input) as { answer: string };
+      return {
+        people: this.people,
+        terms: [{ plain: 'no celular', technical: 'rede móvel' }],
+        technicalText: answer.includes('MySQL')
+          ? 'A base usa rede móvel e Oracle.'
+          : 'A conexão é por rede móvel.',
+      };
+    }
     if (step === 'search') {
       return {
         people: this.people,
@@ -125,6 +138,7 @@ class ScriptedProvider {
 
 function stepOf(system: string): Step {
   if (system === MATCH_PROMPT) return 'match';
+  if (system === TECHNICAL_TEXT_PROMPT) return 'translation';
   return system.includes('<catalogo>') ? 'search' : 'decision';
 }
 
@@ -183,6 +197,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     // Cada teste decide quando as filas andam
     jest.spyOn(app.get(MatchQueue), 'wake').mockReturnValue();
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
+    jest.spyOn(app.get(TechnicalTextQueue), 'wake').mockReturnValue();
     await app.init();
     db = app.get(PrismaService);
     triageQueue = app.get(TriageQueue);
@@ -694,4 +709,159 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     expect(await matchesOf(demandId)).toEqual([]);
     expect(await jobsOfTeacher()).toEqual([]);
   }, 30_000);
+
+  describe('versão técnica', () => {
+    const ORIGINAL = 'Só no celular.';
+    const TECHNICAL = 'A conexão é por rede móvel.';
+
+    async function ask(): Promise<{ demandId: number; questionId: number }> {
+      const demandId = await publishDirect(1);
+      const { body } = await call(
+        'post',
+        `/demands/${demandId}/questions`,
+        teacher,
+        { text: 'Há internet?' },
+      );
+      const [question] = (body as { questions: { id: string }[] }).questions;
+      return { demandId, questionId: Number(question.id) };
+    }
+
+    const reply = (demandId: number, questionId: number, text: string) =>
+      call(
+        'post',
+        `/org-portal/demands/${demandId}/questions/${questionId}/answer`,
+        organization,
+        { text },
+      );
+
+    const teacherSees = async (demandId: number) => {
+      const { body } = await call('get', `/demands/${demandId}`, teacher);
+      return (
+        body as {
+          demand: { questions: { replies: Record<string, string>[] }[] };
+        }
+      ).demand.questions[0].replies[0];
+    };
+
+    const technicalQueue = () => app.get(TechnicalTextQueue);
+    const newTechnicalQueue = () =>
+      new TechnicalTextQueue(
+        db,
+        app.get(TechnicalTextService),
+        app.get(AiService),
+      );
+
+    afterEach(async () => {
+      await db.technicalTextJob.deleteMany();
+    });
+
+    it('chega depois da resposta, só para o docente', async () => {
+      const { demandId, questionId } = await ask();
+
+      const answered = await reply(demandId, questionId, ORIGINAL);
+      expect(await teacherSees(demandId)).not.toHaveProperty('technicalText');
+      await technicalQueue().runPending();
+
+      expect(await teacherSees(demandId)).toMatchObject({
+        text: ORIGINAL,
+        technicalText: TECHNICAL,
+      });
+      const organizationSees = [answered];
+      for (const path of ['', '/questions', `/${demandId}`]) {
+        organizationSees.push(
+          await call('get', `/org-portal/demands${path}`, organization),
+        );
+      }
+      expect(organizationSees.map(({ status }) => status)).toEqual([
+        201, 200, 200, 200,
+      ]);
+      const seen = JSON.stringify(organizationSees);
+      expect(seen).toContain(ORIGINAL);
+      expect(seen).not.toMatch(/technicalText|rede móvel/);
+    });
+
+    it('resposta editada perde a versão antiga na hora', async () => {
+      const { demandId, questionId } = await ask();
+      await reply(demandId, questionId, ORIGINAL);
+      await technicalQueue().runPending();
+
+      await reply(demandId, questionId, 'Agora só no celular da sede.');
+
+      expect(await teacherSees(demandId)).not.toHaveProperty('technicalText');
+      expect(await db.technicalTextJob.count()).toBe(1);
+    });
+
+    it('a versão de uma resposta já trocada é descartada', async () => {
+      const { demandId, questionId } = await ask();
+      await reply(demandId, questionId, ORIGINAL);
+      let release = () => {};
+      let arrived = () => {};
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const reached = new Promise<void>((resolve) => (arrived = resolve));
+      ai.before = async () => {
+        ai.before = () => {};
+        arrived();
+        await released;
+      };
+      const translation = technicalQueue().runPending();
+      await reached;
+
+      await reply(demandId, questionId, 'Só no celular da sede.');
+      await db.technicalTextJob.updateMany({
+        data: { nextAttemptAt: new Date(Date.now() + MINUTE) },
+      });
+      release();
+      await translation;
+
+      expect(await teacherSees(demandId)).not.toHaveProperty('technicalText');
+      expect(await db.technicalTextJob.count()).toBe(1);
+    });
+
+    it('dois processos traduzem cada resposta uma vez', async () => {
+      const { demandId, questionId } = await ask();
+      await reply(demandId, questionId, ORIGINAL);
+
+      await Promise.all([
+        newTechnicalQueue().runPending(),
+        newTechnicalQueue().runPending(),
+      ]);
+
+      expect(ai.sent).toHaveLength(1);
+      expect(await db.technicalTextJob.count()).toBe(0);
+    });
+
+    it.each([
+      ['no sucesso', ORIGINAL],
+      ['na falha', 'No celular e no MySQL.'],
+    ])(
+      'nome citado sai dos registros da IA %s',
+      async (_name, text) => {
+        const { demandId, questionId } = await ask();
+        ai.people = [{ kind: 'NOME', excerpt: 'Josefa Exemplo' }];
+        await reply(demandId, questionId, `${text} Josefa Exemplo cuida.`);
+
+        await technicalQueue().runPending();
+
+        const runs = await db.aiRun.findMany({ where: { demandId } });
+        expect(runs.length).toBeGreaterThan(0);
+        expect(JSON.stringify(runs)).not.toContain('Josefa');
+      },
+      30_000,
+    );
+
+    it('IA fora do ar: responder funciona e o docente vê o original', async () => {
+      const { demandId, questionId } = await ask();
+      ai.before = () => {
+        throw new AiProviderError('rejected', 'HTTP 400');
+      };
+
+      expect((await reply(demandId, questionId, ORIGINAL)).status).toBe(201);
+      await technicalQueue().runPending();
+
+      expect(await teacherSees(demandId)).toMatchObject({ text: ORIGINAL });
+      expect(await db.technicalTextJob.findMany()).toMatchObject([
+        { failures: 1 },
+      ]);
+    });
+  });
 });

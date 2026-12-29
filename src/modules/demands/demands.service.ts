@@ -432,6 +432,7 @@ export class DemandsService {
               text: q.answerText,
               at: toIsoDate(q.answeredAt || q.askedAt),
               time: toClockTime(q.answeredAt || q.askedAt),
+              ...(q.technicalText ? { technicalText: q.technicalText } : {}),
               by:
                 q.answeredBy ||
                 (demand.partner?.name
