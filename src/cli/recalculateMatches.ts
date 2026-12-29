@@ -1,0 +1,34 @@
+import 'dotenv/config';
+import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../database/prisma.service';
+import { AiService } from '../modules/ai/ai.service';
+import { createAiRuntime } from '../modules/ai/aiRuntime';
+import { CourseCatalogService } from '../modules/courseCatalog/courseCatalog.service';
+import { MatchService } from '../modules/matchmaking/match.service';
+import { MatchQueue } from '../modules/matchmaking/matchQueue.service';
+
+async function main() {
+  const prisma = new PrismaService();
+  try {
+    const ai = new AiService(prisma, createAiRuntime(new ConfigService()));
+    const matchService = new MatchService(ai, new CourseCatalogService(prisma));
+    const queued = await new MatchQueue(
+      prisma,
+      matchService,
+      ai,
+    ).recalculateAll();
+    if (queued === null) {
+      throw new Error('IA não configurada (AI_PROVIDER): nada entrou na fila.');
+    }
+    console.log(
+      `${queued} chamadas na fila do match. A API as processa uma a uma.`,
+    );
+  } finally {
+    await prisma.onModuleDestroy();
+  }
+}
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

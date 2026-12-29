@@ -14,6 +14,7 @@
     "start:prod": "node dist/src/main.js",
     "ai:runs": "ts-node src/cli/aiRuns.ts",
     "triage:queue": "ts-node src/cli/triageQueue.ts",
+    "match:recalculate": "ts-node src/cli/recalculateMatches.ts",
     "catalog:import": "ts-node prisma/importCourseCatalog.ts",
     "ai:review": "ts-node test/ai/renderReview.ts",
     "ai:eval": "ts-node test/ai/evaluate.ts",

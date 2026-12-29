@@ -211,8 +211,8 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
 | `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
 | `triage` | nenhum | Avalia com IA as demandas enviadas, em segundo plano | Só outros módulos |
-| `matchmaking` | nenhum | Diz com IA quanto cada turma combina com uma demanda. Nenhuma rota o chama ainda | Só outros módulos |
-| `technicalText` | nenhum | Escreve com IA a versão técnica de uma resposta da organização. Nenhuma rota o chama ainda | Só outros módulos |
+| `matchmaking` | nenhum | Compara com IA demandas e turmas, em segundo plano, e indica demandas | Só outros módulos |
+| `technicalText` | nenhum | Escreve com IA, em segundo plano, a versão técnica de uma resposta da organização | Só outros módulos |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
@@ -271,7 +271,28 @@ Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as 
 
 ### Match
 
-`MatchService.match` recebe uma demanda e as turmas de um docente e devolve, por turma, `strength` (`strong`, `good` ou `weak`) e `reason`, uma frase de até 160 caracteres. Ele só avalia: não lê nem grava demanda ou turma.
+`MatchService.match` recebe uma demanda e as turmas de um docente e devolve, por turma, `strength` (`strong`, `good` ou `weak`) e `reason`, uma frase de até 160 caracteres. Ele só avalia: não lê nem grava demanda ou turma. Quem lê e grava é `MatchQueue`, com uma chamada por demanda e docente, das turmas do semestre atual:
+
+- Publicar uma demanda põe na fila todos os docentes com turma. Criar uma turma, ou mudar nome, nível ou competências, apaga o match dela e põe na fila o cardápio inteiro.
+- O resultado fica em `demand_matches`. Só é gravado se a demanda segue publicada e a turma não mudou desde o pedido.
+- `GET /demands/menu` e `GET /demands/:id` devolvem em `match` a melhor turma do docente. O cardápio vem na ordem forte, bom, sem cálculo e fraco; no empate, a publicação mais recente. Nenhuma rota chama a IA.
+- À IA vão título, frase, competências e "O que acontece hoje" sem as pessoas que a triagem encontrou (`anonymousDescription`). O nome da organização e o do ponto focal são trocados por `[organização]`.
+- Demanda sem competências não entra: não passou pela triagem.
+
+**Indicação automática.** Match `strong` cria uma indicação com `invitation.automatic: true`, uma vez por demanda e docente, e nunca onde já há indicação do L.E.I. Cada docente vê no máximo três, das demandas mais recentes. Ela some enquanto o match não for forte, a demanda sair do cardápio ou o docente a levar para a turma. Os valores estão em [`automaticInvitations.ts`](src/modules/matchmaking/automaticInvitations.ts). Ainda não há e-mail de aviso.
+
+**Quando dá errado**, ninguém vê erro: sem `match`, o site usa a contagem de competências. Cota e provedor fora do ar tentam de novo como na triagem. Depois de três respostas sem uso, o pedido é descartado com erro no log. Sem `AI_PROVIDER`, nada entra na fila.
+
+**Para recalcular** o cardápio inteiro, depois de ligar a IA ou de mudar o prompt:
+
+```bash
+npm run match:recalculate                                  # na sua máquina
+docker compose exec api node dist/src/cli/recalculateMatches.js  # no container
+```
+
+É uma chamada à IA por demanda do cardápio e docente com turma. Confira a cota antes.
+
+Como o match funciona por dentro:
 
 - A ementa vem do catálogo, pela cadeira com o mesmo nome da turma, sem diferença de acento nem caixa. Quando o texto muda de um curso para outro, só entram os trechos comuns a todos. Sem cadeira ou sem trecho comum, valem as competências e a descrição da turma, e o motivo não pode falar em ementa.
 - A IA copia o assunto em que se baseou, e a API confere se ele está na ementa ou nas competências daquela turma e no motivo. Turma que não passa fica sem match.
@@ -281,10 +302,13 @@ Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as 
 
 ### Versão técnica
 
-`TechnicalTextService.translate` recebe a pergunta do docente e a resposta da organização e devolve a resposta em linguagem técnica, ou `null` quando não há o que traduzir.
+`TechnicalTextService.translate` recebe a pergunta do docente e a resposta da organização e devolve a resposta em linguagem técnica, ou `null` quando não há o que traduzir. Responder põe a pergunta na fila de `TechnicalTextQueue`, que grava a versão em `technicalText`.
 
+- `replies[].technicalText` só sai nas rotas do docente. O original vem sempre.
+- Responder de novo apaga a versão anterior na mesma transação.
+- Falha da IA segue as regras do match. Sem `AI_PROVIDER`, nada entra na fila, e respostas dadas nesse período ficam só com o original.
 - Cada termo técnico aponta o trecho da resposta que ele traduz. Número, nome próprio ou termo sem origem na resposta faz a versão ser recusada. A conferência não percebe um sentido trocado: por isso o original aparece sempre, e primeiro.
-- CPF, telefone e e-mail saem antes da chamada. As pessoas citadas só são conhecidas depois dela: voltam em `people`, para quem chama tirá-las do que ficou em `ai_runs`.
+- CPF, telefone e e-mail saem antes da chamada. As pessoas citadas só são conhecidas depois dela: o serviço as tira do que ficou em `ai_runs`.
 
 ## Glossário do domínio
 
@@ -294,7 +318,7 @@ Com `AI_PROVIDER=fake`, as respostas simuladas não passam na conferência e as 
 | **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Por enquanto só é guardado: a API ainda não o aplica | `Partner.classLimit` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. A organização responde quatro perguntas (o que acontece, quem sofre, o que ajudaria, o que oferece). O envio e a resposta exigem consentimento, gravado com data e versão do texto. O envio passa pela [triagem](#triagem), que escreve título, frase, competências, altura, recorte, riscos e limites. Ela faz no máximo duas perguntas. Demanda devolvida com pergunta é respondida em `POST /org-portal/demands/:id/triage-answer`; pergunta e resposta saem em `clarifications`, para a organização e para o docente | `Demand`, `EtapaSubmissao` |
 | **Cardápio** | Demandas publicadas sem projeto em aberto | `GET /demands/menu` |
-| **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
+| **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. A tela e a contagem ficam em `src/domain/matching.ts`, no plataforma-lei-web; a API manda o [match](#match) calculado com IA | (frontend) |
 | **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
 | **Projeto** | Demanda publicada que o docente levou para uma disciplina. Uma demanda pode gerar vários projetos ao longo do tempo, mas só um em aberto por vez; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA ou encerrar o projeto devolve a demanda ao cardápio. A disciplina não tem limite de projetos | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
