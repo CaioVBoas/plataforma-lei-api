@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, SituacaoCadastro } from '@prisma/client';
 import {
   toCourseLevel,
   toNivelCurso,
@@ -243,8 +243,10 @@ export class DisciplinesService {
     }
 
     // Sem modelo de convite pendente no schema: só entra quem já é docente.
+    // Quem não foi aprovado é tratado como quem não tem conta: a resposta não
+    // revela a situação do cadastro.
     const colleague = await this.prisma.professor.findFirst({
-      where: { user: { email } },
+      where: { user: { email }, signupStatus: SituacaoCadastro.APROVADO },
       select: { id: true, userId: true },
     });
     if (!colleague) {

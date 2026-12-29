@@ -31,6 +31,9 @@ describe('AuthService', () => {
     user: { create: createMock() },
     student: { create: createMock() },
     professor: { create: createMock() },
+    catalogCourse: {
+      findMany: jest.fn<Promise<{ id: number }[]>, [object]>(),
+    },
     partner: {
       create: createMock(),
       findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
@@ -45,6 +48,9 @@ describe('AuthService', () => {
     },
     partner: {
       findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
+    },
+    catalogCourse: {
+      findMany: jest.fn<Promise<{ id: number }[]>, [object]>(),
     },
     $transaction: jest.fn<unknown, [(client: typeof tx) => unknown]>(),
   };
@@ -92,6 +98,8 @@ describe('AuthService', () => {
     jest.clearAllMocks();
 
     prisma.$transaction.mockImplementation((callback) => callback(tx));
+    prisma.catalogCourse.findMany.mockResolvedValue([{ id: 7 }]);
+    tx.catalogCourse.findMany.mockResolvedValue([{ id: 7 }]);
     jwt.sign.mockReturnValue('token-assinado');
     emailSender.send.mockResolvedValue(undefined);
     env = {};
@@ -220,6 +228,7 @@ describe('AuthService', () => {
       password: 'senhaSegura123',
       name: 'João Pereira',
       department: 'Centro de Informática',
+      courseKeys: ['banco-de-dados'],
       code: '123456',
     };
 
@@ -260,6 +269,36 @@ describe('AuthService', () => {
 
       expect(result.user.role).toBe(Role.PROFESSOR);
       expect(result.user.name).toBe(dto.name);
+    });
+
+    it('cria o docente em análise e grava as cadeiras escolhidas', async () => {
+      await service.registerProfessor(dto);
+
+      expect(tx.professor.create.mock.calls[0][0].data).toMatchObject({
+        signupStatus: 'EM_ANALISE',
+        catalogCourses: { create: [{ catalogCourseId: 7 }] },
+      });
+    });
+
+    it('devolve a situação do cadastro, que nasce em análise', async () => {
+      tx.professor.create.mockResolvedValue({
+        name: dto.name,
+        signupStatus: 'EM_ANALISE',
+      });
+
+      const result = await service.registerProfessor(dto);
+
+      expect(result.user.signupStatus).toBe('PENDING');
+    });
+
+    it('recusa cadeira que saiu do catálogo e não cria o docente', async () => {
+      tx.catalogCourse.findMany.mockResolvedValueOnce([]);
+
+      await expect(service.registerProfessor(dto)).rejects.toThrow(
+        'Uma das cadeiras escolhidas não está mais no catálogo. Escolha de novo.',
+      );
+
+      expect(tx.professor.create).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -675,6 +714,7 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
       };
 
       const sent = await service.requestProfessorSignupCode(dto);
@@ -733,6 +773,7 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
       };
 
       beforeEach(() => {
@@ -839,6 +880,7 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
       };
 
       const partnerDto = {
@@ -920,6 +962,16 @@ describe('AuthService', () => {
         expect(emailSender.send.mock.calls[0][0].subject).not.toContain(
           codeSentByEmail(),
         );
+      });
+
+      it('não envia e-mail quando uma cadeira saiu do catálogo', async () => {
+        prisma.catalogCourse.findMany.mockResolvedValueOnce([]);
+
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow(BadRequestException);
+
+        expect(emailSender.send).not.toHaveBeenCalled();
       });
 
       it('não envia e-mail quando o cadastro é recusado', async () => {

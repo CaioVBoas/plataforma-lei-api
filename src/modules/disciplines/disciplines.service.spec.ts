@@ -316,6 +316,7 @@ describe('DisciplinesService', () => {
 
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
         user: { email: 'colega@cin.ufpe.br' },
+        signupStatus: 'APROVADO',
       });
       expect(tx.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },

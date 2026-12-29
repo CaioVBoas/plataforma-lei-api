@@ -1,5 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEmail, IsNotEmpty, IsString, Matches } from 'class-validator';
+import {
+  IsCourseKeys,
+  MAX_COURSE_KEYS,
+} from '../../courseCatalog/dto/courseKeys.decorator';
 import { BaseRegisterDto } from './baseRegister.dto';
 
 /** Docente só entra com e-mail institucional da UFPE ou do CIn. */
@@ -29,4 +33,14 @@ export class RegisterProfessorDto extends BaseRegisterDto {
   @IsString()
   @IsNotEmpty({ message: 'Informe o departamento.' })
   department: string;
+
+  @ApiProperty({
+    example: ['banco-de-dados', 'engenharia-de-software'],
+    description: 'Chaves das cadeiras do catálogo que o docente ensina',
+    type: [String],
+    minItems: 1,
+    maxItems: MAX_COURSE_KEYS,
+  })
+  @IsCourseKeys()
+  courseKeys: string[];
 }

@@ -6,14 +6,16 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { PapelUsuario, Prisma } from '@prisma/client';
+import { PapelUsuario, Prisma, SituacaoCadastro } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomInt } from 'node:crypto';
 import { Role } from '../../common/enums/role.enum';
 import { toPapelUsuario, toRole } from '../../common/mappers/role.mapper';
+import { toSignupStatus } from '../../common/mappers/signupStatus.mapper';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { PrismaService } from '../../database/prisma.service';
+import { catalogIdsOf } from '../courseCatalog/courseCatalog.options';
 import { EmailSender } from '../notifications/emailSender';
 import { renderVerificationCode } from '../notifications/templates/verificationCode';
 import { AuthResponseDto, UserResponseDto } from './dto/authResponse.dto';
@@ -67,7 +69,7 @@ const USER_SELECT = {
   id: true,
   email: true,
   role: true,
-  professor: { select: { name: true } },
+  professor: { select: { name: true, signupStatus: true } },
   student: { select: { name: true } },
   partner: { select: { name: true } },
 } satisfies Prisma.UserSelect;
@@ -76,7 +78,7 @@ type UserWithProfiles = {
   id: number;
   email: string;
   role: PapelUsuario;
-  professor: { name: string } | null;
+  professor: { name: string; signupStatus: SituacaoCadastro } | null;
   student: { name: string } | null;
   partner: { name: string } | null;
 };
@@ -106,6 +108,7 @@ export class AuthService {
         'Este e-mail já tem conta. Entre com ele ou use "Esqueci minha senha".',
       );
     }
+    await catalogIdsOf(this.prisma, dto.courseKeys);
     return this.sendCode('cadastro', 'docente', dto.email);
   }
 
@@ -148,12 +151,23 @@ export class AuthService {
       dto.email,
       this.requireCode(dto.code),
     );
-    return this.register(dto, Role.PROFESSOR, (tx, userId) =>
-      tx.professor.create({
-        data: { userId, name: dto.name, department: dto.department },
-        select: { name: true },
-      }),
-    );
+    return this.register(dto, Role.PROFESSOR, async (tx, userId) => {
+      const catalogCourseIds = await catalogIdsOf(tx, dto.courseKeys);
+      return tx.professor.create({
+        data: {
+          userId,
+          name: dto.name,
+          department: dto.department,
+          signupStatus: SituacaoCadastro.EM_ANALISE,
+          catalogCourses: {
+            create: catalogCourseIds.map((catalogCourseId) => ({
+              catalogCourseId,
+            })),
+          },
+        },
+        select: { name: true, signupStatus: true },
+      });
+    });
   }
 
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
@@ -426,7 +440,7 @@ export class AuthService {
     createProfile: (
       tx: Prisma.TransactionClient,
       userId: number,
-    ) => Promise<{ name: string }>,
+    ) => Promise<{ name: string; signupStatus?: SituacaoCadastro }>,
   ): Promise<AuthResponseDto> {
     const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
 
@@ -446,7 +460,11 @@ export class AuthService {
 
         const profile = await createProfile(tx, created.id);
 
-        return { ...created, name: profile.name };
+        return {
+          ...created,
+          name: profile.name,
+          signupStatus: profile.signupStatus,
+        };
       });
 
       return this.buildAuthResponse(user);
@@ -492,7 +510,8 @@ export class AuthService {
   private buildAuthResponse(
     user: Omit<UserWithProfiles, 'professor' | 'student' | 'partner'> & {
       name?: string;
-      professor?: { name: string } | null;
+      signupStatus?: SituacaoCadastro;
+      professor?: UserWithProfiles['professor'];
       student?: { name: string } | null;
       partner?: { name: string } | null;
     },
@@ -516,7 +535,8 @@ export class AuthService {
     email: string;
     role: PapelUsuario;
     name?: string;
-    professor?: { name: string } | null;
+    signupStatus?: SituacaoCadastro;
+    professor?: UserWithProfiles['professor'];
     student?: { name: string } | null;
     partner?: { name: string } | null;
   }): UserResponseDto {
@@ -535,6 +555,11 @@ export class AuthService {
 
     if (name !== undefined) {
       response.name = name;
+    }
+
+    const situacao = user.signupStatus ?? user.professor?.signupStatus;
+    if (user.role === PapelUsuario.DOCENTE && situacao) {
+      response.signupStatus = toSignupStatus(situacao);
     }
 
     return response;
