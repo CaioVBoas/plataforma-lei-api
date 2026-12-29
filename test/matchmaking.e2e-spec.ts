@@ -55,12 +55,12 @@ class ScriptedProvider {
   people: { kind: 'NOME'; excerpt: string }[] = [];
   /** Pelo nome da turma; sem entrada, `strong`. */
   strengths: Record<string, MatchStrength> = {};
-  before: (step: Step) => Promise<void> | void = () => {};
+  before: (step: Step, raw: string) => Promise<void> | void = () => {};
 
   async generate({ system, input }: AiGenerateRequest): Promise<AiGeneration> {
     const step = stepOf(system);
     this.sent.push({ step, raw: input });
-    await this.before(step);
+    await this.before(step, input);
     return {
       text: JSON.stringify(this.answer(step, input)),
       model: this.model,
@@ -389,22 +389,26 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       orderBy: { courseId: 'asc' },
     });
 
+  /** Só os das demandas deste teste: o banco pode ter as do seed. */
   const jobsOfTeacher = () =>
     db.matchJob.findMany({
-      where: { professorId: teacher.id },
+      where: {
+        professorId: teacher.id,
+        demand: { partnerId: organization.partnerId },
+      },
       orderBy: { id: 'asc' },
     });
 
   const at = (ms: number) => () => new Date(Date.now() + ms);
 
-  /** Para na chamada do match até o teste liberar. */
+  /** Para na chamada sobre uma demanda deste arquivo até o teste liberar. */
   function pauseAtMatch() {
     let release = () => {};
     let arrived = () => {};
     const released = new Promise<void>((resolve) => (release = resolve));
     const reached = new Promise<void>((resolve) => (arrived = resolve));
-    ai.before = async (step) => {
-      if (step !== 'match') return;
+    ai.before = async (step, raw) => {
+      if (step !== 'match' || !raw.includes(MARK)) return;
       ai.before = () => {};
       arrived();
       await released;
