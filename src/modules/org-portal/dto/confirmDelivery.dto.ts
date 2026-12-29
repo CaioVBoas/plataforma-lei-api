@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsOptional, IsString } from 'class-validator';
+import { MaxCharacters } from '../../../common/validation/maxCharacters';
 
 export class ConfirmDeliveryDto {
   @ApiProperty({
@@ -8,7 +9,7 @@ export class ConfirmDeliveryDto {
     description: 'Comentário para os docentes da turma',
   })
   @IsString()
-  @MaxLength(1000, { message: 'O comentário passa de 1000 caracteres.' })
+  @MaxCharacters(1000, { message: 'O comentário passa de 1000 caracteres.' })
   @IsOptional()
   comment?: string;
 }
