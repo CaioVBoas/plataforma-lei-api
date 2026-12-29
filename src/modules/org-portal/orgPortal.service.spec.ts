@@ -1,3 +1,5 @@
+import { fakeSeats } from '../matchmaking/matchmaking.fake-spec';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
@@ -71,6 +73,7 @@ describe('OrgPortalService', () => {
       providers: [
         OrgPortalService,
         { provide: Notices, useValue: notices },
+        { provide: SeatTracker, useValue: fakeSeats() },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();

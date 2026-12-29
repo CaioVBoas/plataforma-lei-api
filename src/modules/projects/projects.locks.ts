@@ -8,6 +8,8 @@ import { Prisma } from '@prisma/client';
  *   2. turmas, por id            lockCourses ou holdCourse
  *   3. organizações, por id      lockOrganization ou lockOrganizations
  *   4. o resto                   demandas, projetos, etapas, perguntas, avisos
+ *   5. fila do match             lockMatchRequests
+ *   6. indicações automáticas    lockInvitations
  *
  * A linha da organização protege tudo o que é das demandas dela: estágio dos
  * projetos, lugares no limite e a volta ao cardápio. Por isso as linhas do
@@ -54,4 +56,25 @@ export async function lockOrganizations(
   await tx.$queryRaw`
     SELECT "id" FROM "partners" WHERE "id" = ANY(${partnerIds}::int[])
     ORDER BY "id" FOR UPDATE`;
+}
+
+const MATCH_REQUESTS_LOCK = 89;
+const INVITATIONS_LOCK = 90;
+
+/** Sem a trava, publicar e criar turma ao mesmo tempo perderia um par. */
+export async function lockMatchRequests(
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MATCH_REQUESTS_LOCK})`;
+}
+
+/**
+ * Para quem cria indicação automática ou apaga o que a alimenta: sem a trava,
+ * duas transações passariam do limite de um docente. É uma só para todos, o que
+ * evita travar docentes em ordens diferentes.
+ */
+export async function lockInvitations(
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVITATIONS_LOCK})`;
 }

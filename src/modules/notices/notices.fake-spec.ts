@@ -6,5 +6,6 @@ export const fakeNotices = () => ({
   triageQuestion: jest.fn(),
   demandPublished: jest.fn(),
   demandReturned: jest.fn(),
-  trackSeats: () => Promise.resolve(() => Promise.resolve()),
+  seatsOpened: jest.fn(),
+  invited: jest.fn(),
 });

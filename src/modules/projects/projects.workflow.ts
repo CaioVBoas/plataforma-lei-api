@@ -64,6 +64,31 @@ export async function demandHasSeat(
   return ids.has(demandId);
 }
 
+/**
+ * Compare o cardápio de antes e depois de uma mudança: chame antes, na mesma
+ * transação, e o que ela devolve depois.
+ */
+export async function trackSeats(
+  tx: Prisma.TransactionClient,
+  partners: Prisma.PartnerWhereInput,
+): Promise<() => Promise<{ opened: number[]; closed: number[] }>> {
+  // A mudança pode apagar o que o filtro usa; os ids são lidos antes.
+  const found = await tx.partner.findMany({
+    where: partners,
+    select: { id: true },
+  });
+  const where = { id: { in: found.map(({ id }) => id) } };
+  const before = await findDemandIdsWithSeat(tx, where);
+
+  return async () => {
+    const after = await findDemandIdsWithSeat(tx, where);
+    return {
+      opened: [...after].filter((id) => !before.has(id)),
+      closed: [...before].filter((id) => !after.has(id)),
+    };
+  };
+}
+
 /** Dados de quem encerra a proposta. */
 export function endingData(
   stage: EstagioProjeto,

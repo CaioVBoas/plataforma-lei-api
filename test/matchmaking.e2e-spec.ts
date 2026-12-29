@@ -29,6 +29,7 @@ import {
 } from './../src/modules/courseCatalog/courseCatalog.import';
 import { MATCH_PROMPT } from './../src/modules/matchmaking/match.prompt';
 import { MatchService } from './../src/modules/matchmaking/match.service';
+import { Notices } from './../src/modules/notices/notices.service';
 import { MatchStrength } from './../src/modules/matchmaking/match.types';
 import { visibleAutomaticInvitations } from './../src/modules/matchmaking/automaticInvitations';
 import {
@@ -260,7 +261,13 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
   });
 
   const newQueue = (service = app.get(AiService)) =>
-    new MatchQueue(db, app.get(MatchService), service, new AiQuota());
+    new MatchQueue(
+      db,
+      app.get(MatchService),
+      service,
+      app.get(Notices),
+      new AiQuota(),
+    );
 
   async function ensureCurrentSemester() {
     const current = await db.academicCalendar.findFirst({
@@ -845,13 +852,12 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     });
     expect(await db.matchJob.count({ where: { demandId: y } })).toBe(1);
 
-    // Outro processo grava a terceira indicação e segura a trava do docente
+    // Outro processo grava a terceira indicação e segura a trava das indicações
     await raceAgainst(
-      `WITH locked AS (
-         SELECT id FROM professors WHERE id = $1 FOR NO KEY UPDATE)
+      `WITH locked AS (SELECT pg_advisory_xact_lock(90))
        INSERT INTO demand_invitations
          ("demandId", "professorId", "fromName", message, automatic)
-       SELECT $2, locked.id, 'Indicação automática', 'Motivo do ensaio.', true
+       SELECT $2, $1, 'Indicação automática', 'Motivo do ensaio.', true
        FROM locked`,
       [teacher.id, x],
       [() => otherQueue.runPending()],

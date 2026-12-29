@@ -15,6 +15,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
 import {
@@ -52,6 +53,7 @@ export class AccountService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly seats: SeatTracker,
     private readonly authService: AuthService,
   ) {}
 
@@ -152,7 +154,7 @@ export class AccountService {
           'Digite o e-mail da conta exatamente como aparece acima.',
         );
       }
-      await this.deleteOwnRecords(tx, professor.id);
+      const announce = await this.deleteOwnRecords(tx, professor.id);
 
       const sharedRecords =
         (await tx.course.count({ where: { professorId: professor.id } })) +
@@ -163,6 +165,8 @@ export class AccountService {
       } else {
         await tx.user.delete({ where: { id: professor.userId } });
       }
+      // Depois da anonimização: quem saiu não entra na fila nem é indicado.
+      await announce(`account-${professor.id}`);
       return professor.user.email;
     });
 
@@ -172,11 +176,12 @@ export class AccountService {
   /**
    * Apaga o que só interessa a quem saiu. Turma com co-docente, proposta feita
    * a uma organização e pergunta respondida também são de outra pessoa.
+   * Devolve o que falta anunciar sobre os lugares que abriram.
    */
   private async deleteOwnRecords(
     tx: Prisma.TransactionClient,
     professorId: number,
-  ): Promise<void> {
+  ): Promise<(cause: string) => Promise<void>> {
     const taught = await tx.course.findMany({
       where: {
         OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
@@ -200,7 +205,7 @@ export class AccountService {
     } satisfies Prisma.CourseWhereInput;
 
     // Encerrar a proposta em negociação libera o lugar dela.
-    const announce = await this.notices.trackSeats(tx, {
+    const announce = await this.seats.track(tx, {
       demands: { some: { projects: { some: { course: abandonedCourse } } } },
     });
     await this.clearTexts(tx, professorId, abandonedCourse);
@@ -223,7 +228,7 @@ export class AccountService {
     });
     await tx.demandInvitation.deleteMany({ where: { professorId } });
     await tx.demandWatcher.deleteMany({ where: { professorId } });
-    await announce(`account-${professorId}`);
+    return announce;
   }
 
   /** Todas com que o docente tem algo que a exclusão vai mudar ou apagar. */

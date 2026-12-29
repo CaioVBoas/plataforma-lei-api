@@ -203,7 +203,15 @@ export class DisciplinesService {
           'Esta disciplina tem propostas ou projetos. Ela fica guardada com o histórico deles.',
         );
       }
+      const teachers = await tx.courseProfessor.findMany({
+        where: { courseId: id },
+        select: { professorId: true },
+      });
       await tx.course.delete({ where: { id } });
+      await this.matchQueue.teachersLeft(tx, [
+        professorId,
+        ...teachers.map((teacher) => teacher.professorId),
+      ]);
     });
   }
 
@@ -256,11 +264,13 @@ export class DisciplinesService {
     }
 
     try {
-      await withActiveAccount(this.prisma, colleague.userId, (tx) =>
-        tx.courseProfessor.create({
+      await withActiveAccount(this.prisma, colleague.userId, async (tx) => {
+        await tx.courseProfessor.create({
           data: { courseId: id, professorId: colleague.id },
-        }),
-      );
+        });
+        await this.matchQueue.teacherJoined(tx, id, colleague.id);
+      });
+      this.matchQueue.wake();
     } catch (error) {
       // Dois convites simultâneos para o mesmo colega.
       if (this.isUniqueViolation(error)) {
@@ -284,6 +294,10 @@ export class DisciplinesService {
       // Dois co-docentes saindo juntos, ou o responsável excluindo a conta
       // agora: sem a trava, cada um veria o outro ainda na turma.
       await lockCourses(tx, [id]);
+      const removed = await tx.professor.findFirst({
+        where: { user: { email } },
+        select: { id: true },
+      });
       const { count } = await tx.courseProfessor.deleteMany({
         where: {
           courseId: id,
@@ -305,6 +319,7 @@ export class DisciplinesService {
           'O docente responsável saiu da plataforma e este é o último da disciplina. Convide outro docente antes de removê-lo.',
         );
       }
+      await this.matchQueue.teachersLeft(tx, [removed!.id]);
     });
 
     // Quem se removeu perde o acesso, então a releitura não filtra por docente.

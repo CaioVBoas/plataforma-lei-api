@@ -9,6 +9,8 @@ import {
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
 import { CompleteMilestoneDto } from './dto/completeMilestone.dto';
 import { CreateProposalDto } from './dto/createProposal.dto';
@@ -47,6 +49,8 @@ export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly seats: SeatTracker,
+    private readonly matchQueue: MatchQueue,
   ) {}
 
   async propose(userId: string, dto: CreateProposalDto) {
@@ -124,6 +128,8 @@ export class ProjectsService {
       where: { demandId: demand.id, professorId },
     });
     await this.notices.project(tx, project.id, 'proposal_received');
+    // A demanda levada deixa de ocupar a vaga de indicação da turma
+    await this.matchQueue.refillCourse(tx, course.id);
     return project;
   }
 
@@ -283,7 +289,7 @@ export class ProjectsService {
       // Encerrar libera o lugar da turma no limite da organização.
       const announce =
         step === MilestoneStep.CLOSING
-          ? await this.notices.trackSeats(tx, {
+          ? await this.seats.track(tx, {
               demands: { some: { projects: { some: { id } } } },
             })
           : undefined;
@@ -307,7 +313,7 @@ export class ProjectsService {
 
   async withdraw(userId: string, id: number, reason?: string): Promise<void> {
     await this.changeProject(userId, id, async (tx, project, professorId) => {
-      const announce = await this.notices.trackSeats(tx, {
+      const announce = await this.seats.track(tx, {
         demands: { some: { projects: { some: { id } } } },
       });
       const updated = await tx.project.update({

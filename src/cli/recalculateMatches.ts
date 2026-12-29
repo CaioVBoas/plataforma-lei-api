@@ -7,16 +7,19 @@ import { createAiRuntime } from '../modules/ai/aiRuntime';
 import { CourseCatalogService } from '../modules/courseCatalog/courseCatalog.service';
 import { MatchService } from '../modules/matchmaking/match.service';
 import { MatchQueue } from '../modules/matchmaking/matchQueue.service';
+import { Notices } from '../modules/notices/notices.service';
 
 async function main() {
   const prisma = new PrismaService();
   try {
-    const ai = new AiService(prisma, createAiRuntime(new ConfigService()));
+    const config = new ConfigService();
+    const ai = new AiService(prisma, createAiRuntime(config));
     const matchService = new MatchService(ai, new CourseCatalogService(prisma));
     const queued = await new MatchQueue(
       prisma,
       matchService,
       ai,
+      new Notices(config),
       new AiQuota(),
     ).recalculateAll();
     if (queued === null) {

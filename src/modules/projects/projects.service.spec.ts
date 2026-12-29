@@ -1,3 +1,9 @@
+import {
+  fakeSeats,
+  fakeMatchQueue,
+} from '../matchmaking/matchmaking.fake-spec';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
 import { NotFoundException } from '@nestjs/common';
@@ -103,6 +109,7 @@ describe('ProjectsService', () => {
     professor: { findUnique: jest.fn() },
     demand: { findUnique: jest.fn(), updateMany: jest.fn() },
     triageAnswer: { deleteMany: jest.fn() },
+    demandQuestion: { updateMany: jest.fn() },
     partner: { findMany: jest.fn() },
     demandWatcher: { deleteMany: jest.fn() },
     course: { findFirst: jest.fn() },
@@ -134,6 +141,8 @@ describe('ProjectsService', () => {
       providers: [
         ProjectsService,
         { provide: Notices, useValue: notices },
+        { provide: SeatTracker, useValue: fakeSeats() },
+        { provide: MatchQueue, useValue: fakeMatchQueue() },
         { provide: PrismaService, useValue: prisma },
       ],
     }).compile();

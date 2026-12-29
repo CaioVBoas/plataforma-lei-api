@@ -5,7 +5,11 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
-import { lockOrganization } from '../projects/projects.locks';
+import { Notices } from '../notices/notices.service';
+import {
+  lockMatchRequests,
+  lockOrganization,
+} from '../projects/projects.locks';
 import { demandHasSeat } from '../projects/projects.workflow';
 import { inviteStrongMatches } from './automaticInvitations';
 import { MatchService } from './match.service';
@@ -18,9 +22,6 @@ import {
   MOST_RECENT_FIRST,
 } from './matchScope';
 import { STORED_STRENGTH } from './matchStrength';
-
-/** Chave da trava que põe em ordem os pedidos de match. */
-const REQUEST_LOCK = 89;
 
 const DEMAND_TO_MATCH = {
   skills: { include: { skill: true } },
@@ -43,6 +44,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     prisma: PrismaService,
     private readonly matchService: MatchService,
     private readonly ai: AiService,
+    private readonly notices: Notices,
     quota: AiQuota,
   ) {
     super(prisma, Prisma.raw('match_jobs'), quota);
@@ -54,13 +56,63 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     demandId: number,
   ): Promise<void> {
     await tx.demandMatch.deleteMany({ where: { demandId } });
-    if (!this.ai.isAvailable) return;
-    await lockRequests(tx);
-    const professorIds = await teachersThisSemester(tx);
-    await requestMatchJobs(
+    await this.requestDemands(tx, [demandId]);
+  }
+
+  /**
+   * Na transação que muda quem está no cardápio. A demanda que voltou é
+   * comparada de novo: turma criada ou editada enquanto ela estava fora ficou
+   * sem match.
+   */
+  async menuChanged(
+    tx: Prisma.TransactionClient,
+    opened: number[],
+    closed: number[],
+  ): Promise<void> {
+    if (!opened.length && !closed.length) return;
+    await this.requestDemands(tx, opened);
+    const openedMatch = {
+      demandId: { in: opened },
+      course: CURRENT_COURSE,
+    } satisfies Prisma.DemandMatchWhereInput;
+    const affected = await tx.professor.findMany({
+      where: {
+        OR: [
+          {
+            invitations: {
+              some: { automatic: true, demandId: { in: closed } },
+            },
+          },
+          { courses: { some: { matches: { some: openedMatch } } } },
+          {
+            coTaughtCourses: {
+              some: { course: { matches: { some: openedMatch } } },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    await this.refill(
       tx,
-      professorIds.map((professorId) => ({ demandId, professorId })),
+      affected.map(({ id }) => id),
     );
+  }
+
+  /** Na transação que abre ou fecha vaga de indicação destes docentes. */
+  async refill(
+    tx: Prisma.TransactionClient,
+    professorIds: number[],
+  ): Promise<void> {
+    await inviteStrongMatches(tx, professorIds, this.notices);
+  }
+
+  /** Na transação que cria a proposta da turma ou apaga a turma. */
+  async refillCourse(
+    tx: Prisma.TransactionClient,
+    courseId: number,
+  ): Promise<void> {
+    await this.refill(tx, await teachersOf(tx, courseId));
   }
 
   /** Na transação que cria a turma ou muda o que o match lê dela. */
@@ -69,20 +121,37 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     courseId: number,
   ): Promise<void> {
     await tx.demandMatch.deleteMany({ where: { courseId } });
-    if (!this.ai.isAvailable) return;
-    await lockRequests(tx);
-    const course = await tx.course.findFirst({
-      where: { id: courseId, ...CURRENT_COURSE },
-      select: {
-        professorId: true,
-        coTeachers: { select: { professorId: true } },
+    const professorIds = await teachersOf(tx, courseId);
+    await this.requestMenuFor(tx, courseId, professorIds);
+    await this.refill(tx, professorIds);
+  }
+
+  /** Na transação que põe o co-docente na turma. */
+  async teacherJoined(
+    tx: Prisma.TransactionClient,
+    courseId: number,
+    professorId: number,
+  ): Promise<void> {
+    await this.requestMenuFor(tx, courseId, [professorId]);
+    await this.refill(tx, [professorId]);
+  }
+
+  /** Na transação que tira destes docentes uma turma, depois de tirar. */
+  async teachersLeft(
+    tx: Prisma.TransactionClient,
+    professorIds: number[],
+  ): Promise<void> {
+    // Sem turma no semestre não há o que comparar, e o pedido guardaria a vaga
+    await tx.matchJob.deleteMany({
+      where: {
+        professorId: { in: professorIds },
+        professor: {
+          courses: { none: CURRENT_COURSE },
+          coTaughtCourses: { none: { course: CURRENT_COURSE } },
+        },
       },
     });
-    if (!course) return;
-    const professorIds = [course, ...course.coTeachers].map(
-      ({ professorId }) => professorId,
-    );
-    await requestMenu(tx, professorIds);
+    await this.refill(tx, professorIds);
   }
 
   /**
@@ -93,9 +162,47 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   async recalculateAll(): Promise<number | null> {
     if (!this.ai.isAvailable) return null;
     return this.prisma.$transaction(async (tx) => {
-      await lockRequests(tx);
+      await lockMatchRequests(tx);
       return requestMenu(tx, await teachersThisSemester(tx));
     });
+  }
+
+  private async requestDemands(
+    tx: Prisma.TransactionClient,
+    demandIds: number[],
+  ): Promise<void> {
+    if (!demandIds.length || !this.ai.isAvailable) return;
+    await lockMatchRequests(tx);
+    const demands = await tx.demand.findMany({
+      where: {
+        id: { in: demandIds },
+        stage: EtapaSubmissao.PUBLICADA,
+        skills: { some: {} },
+      },
+      orderBy: MOST_RECENT_FIRST,
+      select: { id: true },
+    });
+    const professorIds = await teachersThisSemester(tx);
+    await requestMatchJobs(
+      tx,
+      demands.flatMap(({ id }) =>
+        professorIds.map((professorId) => ({ demandId: id, professorId })),
+      ),
+    );
+  }
+
+  /** O cardápio inteiro, se a turma é do semestre atual. */
+  private async requestMenuFor(
+    tx: Prisma.TransactionClient,
+    courseId: number,
+    professorIds: number[],
+  ): Promise<void> {
+    if (!this.ai.isAvailable) return;
+    await lockMatchRequests(tx);
+    const current = await tx.course.count({
+      where: { id: courseId, ...CURRENT_COURSE },
+    });
+    if (current) await requestMenu(tx, professorIds);
   }
 
   protected isPaused(): boolean {
@@ -122,13 +229,13 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 
   protected async handle(job: MatchJob): Promise<JobFailure | undefined> {
-    const demand = await this.prisma.demand.findFirst({
-      where: { id: job.demandId, stage: EtapaSubmissao.PUBLICADA },
+    const demand = await this.prisma.demand.findUnique({
+      where: { id: job.demandId },
       include: DEMAND_TO_MATCH,
     });
     const courses = await currentCourses(this.prisma, job.professorId);
     if (
-      !demand ||
+      demand?.stage !== EtapaSubmissao.PUBLICADA ||
       !courses.length ||
       !(await demandHasSeat(this.prisma, demand.id))
     ) {
@@ -145,8 +252,8 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   }
 
   /**
-   * Grava só o que ainda vale: o pedido não foi trocado, a demanda segue
-   * publicada e a turma está como foi enviada.
+   * Grava só o que ainda vale: o pedido não foi trocado, a demanda segue no
+   * cardápio e a turma está como foi enviada.
    */
   private async write(
     job: MatchJob,
@@ -155,16 +262,14 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
   ): Promise<void> {
     const { demandId, professorId } = job;
     await this.prisma.$transaction(async (tx) => {
-      // A ordem de `projects.locks`: as turmas, depois a organização. O docente
-      // vem travado para duas filas não passarem do limite de indicações.
+      // A ordem de `projects.locks`: as turmas, depois a organização
       await tx.$queryRaw`SELECT id FROM courses WHERE id IN (${Prisma.join(sent.map(({ id }) => id))}) ORDER BY id FOR NO KEY UPDATE`;
       await lockOrganization(tx, demandId);
-      await tx.$queryRaw`SELECT id FROM professors WHERE id = ${professorId} FOR NO KEY UPDATE`;
-      const published = await tx.demand.count({
-        where: { id: demandId, stage: EtapaSubmissao.PUBLICADA },
-      });
       const { count } = await tx.matchJob.deleteMany({
         where: { id: job.id },
+      });
+      const published = await tx.demand.count({
+        where: { id: demandId, stage: EtapaSubmissao.PUBLICADA },
       });
       if (!count || !published || !(await demandHasSeat(tx, demandId))) {
         this.logger.log(`${this.subject(job)}: resultado velho descartado.`);
@@ -173,8 +278,10 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
 
       const now = await currentCourses(tx, professorId);
       const unchanged = new Set(now.map((course) => JSON.stringify(course)));
+      const teachers = new Set([professorId]);
       for (const course of sent) {
         if (!unchanged.has(JSON.stringify(course))) continue;
+        for (const id of await teachersOf(tx, course.id)) teachers.add(id);
         await tx.demandMatch.deleteMany({
           where: { demandId, courseId: course.id },
         });
@@ -190,14 +297,10 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
           },
         });
       }
-      await inviteStrongMatches(tx, professorId);
+      // O match é da turma: vale para todos os docentes dela
+      await this.refill(tx, [...teachers]);
     });
   }
-}
-
-/** Sem a trava, publicar e criar turma ao mesmo tempo perderia o par. */
-async function lockRequests(tx: Prisma.TransactionClient): Promise<void> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${REQUEST_LOCK})`;
 }
 
 async function teachersThisSemester(
@@ -211,6 +314,23 @@ async function teachersThisSemester(
       ],
     },
     orderBy: { id: 'asc' },
+    select: { id: true },
+  });
+  return professors.map(({ id }) => id);
+}
+
+/** Docentes da turma que ainda estão na plataforma. */
+async function teachersOf(
+  tx: Prisma.TransactionClient,
+  courseId: number,
+): Promise<number[]> {
+  const professors = await tx.professor.findMany({
+    where: {
+      OR: [
+        { courses: { some: { id: courseId } } },
+        { coTaughtCourses: { some: { courseId } } },
+      ],
+    },
     select: { id: true },
   });
   return professors.map(({ id }) => id);

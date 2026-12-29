@@ -11,10 +11,7 @@ import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
-import {
-  demandHasSeat,
-  findDemandIdsWithSeat,
-} from '../projects/projects.workflow';
+import { demandHasSeat } from '../projects/projects.workflow';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -276,50 +273,33 @@ export class Notices {
     ]);
   }
 
-  /**
-   * Chame antes da mudança, na mesma transação; o que ela devolve, depois.
-   * Quem pediu "Avise-me" numa demanda que passou a ter lugar é avisado.
-   */
-  async trackSeats(
+  /** Quem pediu "Avise-me" numa demanda que passou a ter lugar é avisado. */
+  async seatsOpened(
     tx: Prisma.TransactionClient,
-    partners: Prisma.PartnerWhereInput,
-  ): Promise<(cause: string) => Promise<void>> {
-    if (!this.enabled) return async () => {};
-
-    // A mudança pode apagar o que o filtro usa; os ids são lidos antes.
-    const found = await tx.partner.findMany({
-      where: partners,
-      select: { id: true },
+    demandIds: number[],
+    cause: string,
+  ): Promise<void> {
+    if (!this.enabled || demandIds.length === 0) return;
+    const watchers = await tx.demandWatcher.findMany({
+      where: {
+        demandId: { in: demandIds },
+        demand: { stage: EtapaSubmissao.PUBLICADA },
+      },
+      select: {
+        demandId: true,
+        demand: { select: { title: true } },
+        professor: { select: { userId: true } },
+      },
     });
-    const where = { id: { in: found.map(({ id }) => id) } };
-    const before = await findDemandIdsWithSeat(tx, where);
-
-    return async (cause) => {
-      const after = await findDemandIdsWithSeat(tx, where);
-      const opened = [...after].filter((id) => !before.has(id));
-      if (opened.length === 0) return;
-
-      const watchers = await tx.demandWatcher.findMany({
-        where: {
-          demandId: { in: opened },
-          demand: { stage: EtapaSubmissao.PUBLICADA },
-        },
-        select: {
-          demandId: true,
-          demand: { select: { title: true } },
-          professor: { select: { userId: true } },
-        },
-      });
-      await this.add(
-        tx,
-        watchers.map(({ demandId, demand, professor }) => ({
-          kind: 'seat_opened',
-          userId: professor.userId,
-          key: `demand-${demandId}-${cause}`,
-          payload: { title: demand.title, path: teacherPath.demand(demandId) },
-        })),
-      );
-    };
+    await this.add(
+      tx,
+      watchers.map(({ demandId, demand, professor }) => ({
+        kind: 'seat_opened',
+        userId: professor.userId,
+        key: `demand-${demandId}-${cause}`,
+        payload: { title: demand.title, path: teacherPath.demand(demandId) },
+      })),
+    );
   }
 
   /** Etapas vencidas há pouco, de propostas aceitas e projetos não encerrados. */

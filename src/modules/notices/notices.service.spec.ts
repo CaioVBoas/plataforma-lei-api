@@ -13,7 +13,6 @@ describe('Notices', () => {
     await notices.questionAnswered(tx, 1);
     await notices.invited(tx, 1);
     await notices.overdueSteps(tx, new Date());
-    const announce = await notices.trackSeats(tx, { id: 1 });
-    await announce('project-1');
+    await notices.seatsOpened(tx, [1], 'project-1');
   });
 });

@@ -1,4 +1,6 @@
 import { ForcaMatch, Prisma } from '@prisma/client';
+import type { Notices } from '../notices/notices.service';
+import { lockInvitations } from '../projects/projects.locks';
 import { taughtBy } from '../projects/projects.rules';
 import {
   currentCoursesOf,
@@ -9,7 +11,7 @@ import {
 export const MAX_OPEN_AUTOMATIC_INVITATIONS = 3;
 const SENDER = 'Indicação automática';
 
-/** No cardápio e sem proposta do próprio docente. */
+/** No cardápio e sem proposta do próprio docente, em qualquer estágio. */
 function openFor(
   professorId: number,
   matchable: Prisma.DemandWhereInput,
@@ -53,15 +55,34 @@ export async function visibleAutomaticInvitations(
 }
 
 /**
- * Cria as indicações que cabem no limite, pelas demandas mais recentes com match
- * forte. Uma demanda é indicada uma vez só a cada docente, e nunca quando já há
- * indicação do L.E.I. A transação precisa ter travado a linha do docente.
+ * Preenche as vagas de indicação de cada docente com os matches fortes já
+ * calculados. Pode ser chamada depois de qualquer mudança que abra ou feche uma
+ * vaga, na mesma transação.
  */
 export async function inviteStrongMatches(
   tx: Prisma.TransactionClient,
-  professorId: number,
+  professorIds: number[],
+  notices: Notices,
 ): Promise<void> {
+  if (!professorIds.length) return;
+  await lockInvitations(tx);
   const matchable = await matchableDemand(tx);
+  for (const id of [...professorIds].sort((a, b) => a - b)) {
+    await inviteTeacher(tx, id, matchable, notices);
+  }
+}
+
+/**
+ * Cria as indicações que cabem no limite, pelas demandas mais recentes com match
+ * forte. Uma demanda é indicada uma vez só a cada docente, e nunca quando já há
+ * indicação do L.E.I.
+ */
+async function inviteTeacher(
+  tx: Prisma.TransactionClient,
+  professorId: number,
+  matchable: Prisma.DemandWhereInput,
+  notices: Notices,
+): Promise<void> {
   // Conta também a que espera um match novo: ela pode continuar forte
   const open = await tx.demandInvitation.count({
     where: {
@@ -102,8 +123,8 @@ export async function inviteStrongMatches(
       },
     },
   });
-  // O e-mail de aviso entra aqui, na junção com a PLEI-98
-  await tx.demandInvitation.createMany({
+  if (!demands.length) return;
+  const created = await tx.demandInvitation.createManyAndReturn({
     data: demands.map((demand) => ({
       demandId: demand.id,
       professorId,
@@ -111,5 +132,9 @@ export async function inviteStrongMatches(
       message: demand.matches[0].reason,
       automatic: true,
     })),
+    select: { id: true },
   });
+  for (const { id } of created) {
+    await notices.invited(tx, id);
+  }
 }

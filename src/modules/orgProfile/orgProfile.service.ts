@@ -12,6 +12,7 @@ import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
 import { PrismaService } from '../../database/prisma.service';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices } from '../notices/notices.service';
 import { AuthService } from '../auth/auth.service';
 import {
@@ -66,6 +67,7 @@ export class OrgProfileService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly seats: SeatTracker,
     private readonly authService: AuthService,
   ) {}
 
@@ -94,7 +96,7 @@ export class OrgProfileService {
     await withActiveAccount(this.prisma, parseUserId(userId), async (tx) => {
       await lockOrganizations(tx, [partner.id]);
       // Sem limite valia uma turma por demanda; definir um pode abrir lugares.
-      const announce = await this.notices.trackSeats(tx, { id: partner.id });
+      const announce = await this.seats.track(tx, { id: partner.id });
       // A condição vai na própria gravação: num clique duplo, só uma passa.
       const { count } = await tx.partner.updateMany({
         where: { id: partner.id, classLimit: null },
@@ -194,6 +196,7 @@ export class OrgProfileService {
 
     await withActiveAccount(this.prisma, id, async (tx) => {
       await lockOrganizations(tx, [partner.id]);
+      const announce = await this.seats.track(tx, { id: partner.id });
       const ownProjects = { demand: { partnerId: partner.id } };
       await tx.project.updateMany({
         where: { ...ownProjects, endedBy: ParteProjeto.ORGANIZACAO },
@@ -249,6 +252,7 @@ export class OrgProfileService {
       });
       await hideDemandsOfDeletedPartners(tx, { partnerId: partner.id });
       await eraseTriageOfPartner(tx, partner.id);
+      await announce(`account-${partner.id}`);
       await tx.user.delete({ where: { id } });
     });
 

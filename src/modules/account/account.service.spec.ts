@@ -1,3 +1,5 @@
+import { fakeSeats } from '../matchmaking/matchmaking.fake-spec';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
 import {
@@ -39,7 +41,11 @@ describe('AccountService', () => {
     demand: { updateMany: jest.fn() },
     triageAnswer: { deleteMany: jest.fn() },
     demandInvitation: { deleteMany: jest.fn() },
-    demandQuestion: { deleteMany: jest.fn(), count: jest.fn() },
+    demandQuestion: {
+      deleteMany: jest.fn(),
+      count: jest.fn(),
+      updateMany: jest.fn(),
+    },
     demandWatcher: { deleteMany: jest.fn() },
     partner: { findMany: jest.fn() },
     project: { findMany: jest.fn(), updateMany: jest.fn() },
@@ -74,6 +80,7 @@ describe('AccountService', () => {
       providers: [
         AccountService,
         { provide: Notices, useValue: notices },
+        { provide: SeatTracker, useValue: fakeSeats() },
         { provide: PrismaService, useValue: prisma },
         { provide: AuthService, useValue: authService },
       ],

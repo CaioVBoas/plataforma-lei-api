@@ -8,6 +8,7 @@ import {
 } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { Notices, ProjectEvent } from '../notices/notices.service';
 import { lockOrganization } from '../projects/projects.locks';
 import {
@@ -134,6 +135,7 @@ export class OrgPortalService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly seats: SeatTracker,
   ) {}
 
   async findAll(userId: string) {
@@ -254,7 +256,7 @@ export class OrgPortalService {
         const { demand } = await this.getOwnProject(tx, partner.id, id);
         await lockOrganization(tx, demand.id);
         const project = await this.getOwnProject(tx, partner.id, id);
-        const announce = await this.notices.trackSeats(tx, { id: partner.id });
+        const announce = await this.seats.track(tx, { id: partner.id });
         const changed = await tx.project.update({
           where: { id },
           data: await change(tx, project),

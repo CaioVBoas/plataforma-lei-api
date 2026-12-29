@@ -609,9 +609,9 @@ describe('E-mails de aviso (Postgres real, remetente falso)', () => {
     await db.emailNotice.deleteMany({ where: { userId: { in: userIds } } });
 
     // Quebra depois de o aviso já ter entrado na transação.
-    const seats = jest.spyOn(notices, 'trackSeats').mockResolvedValue(() => {
-      throw new Error('falha provocada');
-    });
+    const seats = jest
+      .spyOn(notices, 'seatsOpened')
+      .mockRejectedValue(new Error('falha provocada'));
     const original = notices.project.bind(notices);
     const project = jest
       .spyOn(notices, 'project')

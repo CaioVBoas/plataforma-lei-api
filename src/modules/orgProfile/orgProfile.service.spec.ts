@@ -1,3 +1,5 @@
+import { fakeSeats } from '../matchmaking/matchmaking.fake-spec';
+import { SeatTracker } from '../matchmaking/seatTracker.service';
 import { fakeNotices } from '../notices/notices.fake-spec';
 import { Notices } from '../notices/notices.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
@@ -82,6 +84,7 @@ describe('OrgProfileService', () => {
       providers: [
         OrgProfileService,
         { provide: Notices, useValue: notices },
+        { provide: SeatTracker, useValue: fakeSeats() },
         { provide: PrismaService, useValue: prisma },
         { provide: AuthService, useValue: authService },
       ],
