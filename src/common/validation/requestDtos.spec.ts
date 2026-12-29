@@ -6,6 +6,8 @@ import { ConfirmDeliveryDto } from '../../modules/org-portal/dto/confirmDelivery
 import { CreatePanelRequestDto } from '../../modules/panel/dto/createPanelRequest.dto';
 import { UpdatePanelDto } from '../../modules/panel/dto/updatePanel.dto';
 import { CompleteMilestoneDto } from '../../modules/projects/dto/completeMilestone.dto';
+import { CreateProposalDto } from '../../modules/projects/dto/createProposal.dto';
+import { EndReasonDto } from '../../modules/projects/dto/endReason.dto';
 import { RegisterPartnerDto } from '../../modules/auth/dto/registerPartner.dto';
 import { RegisterProfessorDto } from '../../modules/auth/dto/registerProfessor.dto';
 import { SetClassLimitDto } from '../../modules/orgProfile/dto/setClassLimit.dto';
@@ -277,5 +279,35 @@ describe('validação dos corpos de requisição', () => {
         ).resolves.toHaveLength(1);
       },
     );
+  });
+
+  describe('textos da proposta', () => {
+    // Cada coração são dois caracteres para o banco
+    const heart = '\u2764\ufe0f';
+
+    it('conta o recado da proposta como o banco', async () => {
+      const proposal = { demandId: 1, courseId: 1 };
+      await expect(
+        errorsOf(CreateProposalDto, {
+          ...proposal,
+          message: heart.repeat(300),
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        errorsOf(CreateProposalDto, {
+          ...proposal,
+          message: heart.repeat(301),
+        }),
+      ).resolves.toEqual(['O recado passa de 600 caracteres.']);
+    });
+
+    it('conta o motivo do encerramento como o banco', async () => {
+      await expect(
+        errorsOf(EndReasonDto, { reason: heart.repeat(250) }),
+      ).resolves.toEqual([]);
+      await expect(
+        errorsOf(EndReasonDto, { reason: heart.repeat(251) }),
+      ).resolves.toEqual(['O motivo passa de 500 caracteres.']);
+    });
   });
 });

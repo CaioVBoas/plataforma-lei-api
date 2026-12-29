@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { MaxCharacters } from '../../../common/validation/maxCharacters';
 
 export class CreateProposalDto {
   @ApiProperty({
@@ -33,7 +34,7 @@ export class CreateProposalDto {
     description: 'Recado do docente para a organização',
   })
   @IsString()
-  @MaxLength(600, { message: 'O recado passa de 600 caracteres.' })
+  @MaxCharacters(600, { message: 'O recado passa de 600 caracteres.' })
   @IsOptional()
   message?: string;
 }
