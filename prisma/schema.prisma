@@ -76,6 +76,13 @@ enum StatusExecucaoIa {
   SAIDA_INVALIDA
 }
 
+/// Quanto o assunto de uma turma combina com uma demanda.
+enum ForcaMatch {
+  FORTE
+  BOA
+  FRACA
+}
+
 // ---------------------------------------------------------------------------
 // Calendário Semestral Oficial
 // ---------------------------------------------------------------------------
@@ -138,6 +145,7 @@ model Professor {
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
+  matchJobs       MatchJob[]
 
   @@map("professors")
 }
@@ -210,6 +218,7 @@ model Course {
   coTeachers CourseProfessor[]
   skills     CourseSkill[]
   projects   Project[]
+  matches    DemandMatch[]
 
   @@unique([professorId, code, semester])
   @@map("courses")
@@ -305,6 +314,9 @@ model Demand {
   /// Limites que a organização contou, em texto. `constraints` guarda códigos.
   limitations String[]
   triageRunId Int?
+  /// "O que acontece hoje" sem as pessoas que a triagem encontrou. É o que o
+  /// match lê: `description` guarda o texto como a organização escreveu.
+  anonymousDescription String? @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -321,6 +333,8 @@ model Demand {
   triageRun AiRun? @relation("TriageDecision", fields: [triageRunId], references: [id], onDelete: SetNull)
   triageJob TriageJob?
   indicatedCourses DemandCatalogCourse[]
+  matches          DemandMatch[]
+  matchJobs        MatchJob[]
 
   @@map("demands")
 }
@@ -344,6 +358,8 @@ model DemandInvitation {
   fromName    String
   message     String   @db.Text
   sentAt      DateTime @default(now())
+  /// Criada pelo match forte, sem pessoa remetente.
+  automatic   Boolean  @default(false)
 
   demand    Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
   professor Professor @relation(fields: [professorId], references: [id], onDelete: Cascade)
@@ -361,10 +377,14 @@ model DemandQuestion {
   answerText String?   @db.Text
   answeredBy String?
   answeredAt DateTime?
+  /// A resposta em linguagem técnica, só para o docente.
+  technicalText String? @db.Text
 
   demand  Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
   teacher Professor @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   author  User?     @relation("QuestionAuthor", fields: [authorId], references: [id])
+
+  technicalTextJob TechnicalTextJob?
 
   @@map("demand_questions")
 }
@@ -402,6 +422,55 @@ model TriageJob {
   demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
 
   @@map("triage_jobs")
+}
+
+/// Último match calculado de cada turma com cada demanda.
+model DemandMatch {
+  demandId      Int
+  courseId      Int
+  strength      ForcaMatch
+  reason        String     @db.Text
+  promptVersion String
+  computedAt    DateTime   @default(now())
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([demandId, courseId])
+  @@index([courseId])
+  @@map("demand_matches")
+}
+
+/// Fila do match: uma chamada por demanda e docente. Um pedido novo troca o id
+/// da linha, que diz de que pedido é o resultado.
+model MatchJob {
+  id             Int      @id @default(autoincrement())
+  demandId       Int
+  professorId    Int
+  failures       Int      @default(0)
+  invalidOutputs Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  demand    Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  professor Professor @relation(fields: [professorId], references: [id], onDelete: Cascade)
+
+  @@unique([demandId, professorId])
+  @@map("match_jobs")
+}
+
+/// Fila da versão técnica das respostas. O id segue a regra de `MatchJob`.
+model TechnicalTextJob {
+  id             Int      @id @default(autoincrement())
+  questionId     Int      @unique
+  failures       Int      @default(0)
+  invalidOutputs Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  question DemandQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@map("technical_text_jobs")
 }
 
 /// Cadeiras que a triagem indicou para a demanda, da mais para a menos adequada.
