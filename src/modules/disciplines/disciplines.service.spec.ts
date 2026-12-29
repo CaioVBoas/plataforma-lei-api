@@ -21,6 +21,7 @@ describe('DisciplinesService', () => {
 
   const tx = {
     $queryRaw: fn(),
+    $executeRaw: fn(),
     skill: { upsert: fn() },
     course: {
       create: fn(),

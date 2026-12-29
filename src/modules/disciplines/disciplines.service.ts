@@ -14,7 +14,7 @@ import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { PrismaService } from '../../database/prisma.service';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
-import { lockCourses } from '../projects/projects.locks';
+import { lockCourses, lockMatchRequests } from '../projects/projects.locks';
 import { COUNTING_PROJECT, taughtBy } from '../projects/projects.rules';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
@@ -207,6 +207,8 @@ export class DisciplinesService {
         where: { courseId: id },
         select: { professorId: true },
       });
+      // Antes da exclusão, que apaga os matches em cascata
+      await lockMatchRequests(tx);
       await tx.course.delete({ where: { id } });
       await this.matchQueue.teachersLeft(tx, [
         professorId,

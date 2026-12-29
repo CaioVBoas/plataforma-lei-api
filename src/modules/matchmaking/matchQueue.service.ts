@@ -59,6 +59,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     demandId: number,
   ): Promise<void> {
+    await lockMatchRequests(tx);
     await tx.demandMatch.deleteMany({ where: { demandId } });
     await this.requestDemands(tx, [demandId]);
   }
@@ -124,6 +125,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     courseId: number,
   ): Promise<void> {
+    await lockMatchRequests(tx);
     await tx.demandMatch.deleteMany({ where: { courseId } });
     const professorIds = await teachersOf(tx, courseId);
     await this.requestMenuFor(tx, courseId, professorIds);
@@ -145,6 +147,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     professorIds: number[],
   ): Promise<void> {
+    await lockMatchRequests(tx);
     // Sem turma no semestre não há o que comparar, e o pedido guardaria a vaga
     await tx.matchJob.deleteMany({
       where: {

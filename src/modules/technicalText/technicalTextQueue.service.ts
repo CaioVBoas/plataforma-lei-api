@@ -7,6 +7,7 @@ import { AiJobQueue, JobFailure, JobProgress } from '../ai/aiJobQueue';
 import { AiQuota } from '../ai/aiQuota';
 import { AiService } from '../ai/ai.service';
 import { eraseRunTexts } from '../ai/runErasure';
+import { ACTIVE_TEACHER } from '../matchmaking/matchScope';
 import { lockOrganization } from '../projects/projects.locks';
 import { TechnicalTextService } from './technicalText.service';
 
@@ -34,6 +35,10 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
     questionId: number,
   ): Promise<void> {
     if (!this.ai.isAvailable) return;
+    const asked = await tx.demandQuestion.count({
+      where: { id: questionId, teacher: ACTIVE_TEACHER },
+    });
+    if (!asked) return;
     // Resposta editada troca o id do pedido: a versão da anterior não vale
     await tx.$executeRaw`
       INSERT INTO technical_text_jobs ("questionId", "nextAttemptAt")
@@ -148,12 +153,15 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
     });
   }
 
-  /** Resposta editada ou conta excluída tiram o pedido da fila. */
+  /** O pedido segue na fila, a demanda publicada e quem perguntou na plataforma. */
   private async isStillWanted(job: TechnicalTextJob): Promise<boolean> {
     const pending = await this.prisma.technicalTextJob.count({
       where: {
         id: job.id,
-        question: { demand: { stage: EtapaSubmissao.PUBLICADA } },
+        question: {
+          demand: { stage: EtapaSubmissao.PUBLICADA },
+          teacher: ACTIVE_TEACHER,
+        },
       },
     });
     return pending > 0;
