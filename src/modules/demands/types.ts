@@ -58,7 +58,7 @@ export interface DemandInvitationDto {
   from: string;
   message: string;
   sentAt: string;
-  /** Criada pelo match forte, sem pessoa remetente. */
+  /** Criada pelo match, a partir do limiar configurado, sem pessoa remetente. */
   automatic?: boolean;
 }
 

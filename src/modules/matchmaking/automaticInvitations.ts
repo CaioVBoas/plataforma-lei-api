@@ -22,20 +22,21 @@ function openFor(
   };
 }
 
-function strongMatch(professorId: number) {
+function invitableMatch(professorId: number, strengths: ForcaMatch[]) {
   return {
-    strength: ForcaMatch.FORTE,
+    strength: { in: strengths },
     course: currentCoursesOf(professorId),
   } satisfies Prisma.DemandMatchWhereInput;
 }
 
 /**
  * Ids das indicações automáticas que o docente vê: a demanda ainda está aberta
- * para ele e o match continua forte. Nunca mais que o limite.
+ * para ele e o match continua no limiar. Nunca mais que o limite.
  */
 export async function visibleAutomaticInvitations(
   prisma: Prisma.TransactionClient,
   professorId: number,
+  strengths: ForcaMatch[],
   withSeat?: Set<number>,
 ): Promise<Set<number>> {
   const invitations = await prisma.demandInvitation.findMany({
@@ -45,7 +46,7 @@ export async function visibleAutomaticInvitations(
       demand: {
         AND: [
           openFor(professorId, await matchableDemand(prisma, withSeat)),
-          { matches: { some: strongMatch(professorId) } },
+          { matches: { some: invitableMatch(professorId, strengths) } },
         ],
       },
     },
@@ -82,13 +83,14 @@ export async function isAwaitingMatch(
 }
 
 /**
- * Preenche as vagas de indicação de cada docente com os matches fortes já
+ * Preenche as vagas de indicação de cada docente com os matches no limiar já
  * calculados. Pode ser chamada depois de qualquer mudança que abra ou feche uma
  * vaga, na mesma transação.
  */
-export async function inviteStrongMatches(
+export async function inviteMatches(
   tx: Prisma.TransactionClient,
   professorIds: number[],
+  strengths: ForcaMatch[],
   notices: Notices,
 ): Promise<void> {
   if (!professorIds.length) return;
@@ -102,22 +104,23 @@ export async function inviteStrongMatches(
   if (!teachers.length) return;
   const matchable = await matchableDemand(tx);
   for (const { id } of teachers) {
-    await inviteTeacher(tx, id, matchable, notices);
+    await inviteTeacher(tx, id, matchable, strengths, notices);
   }
 }
 
 /**
- * Cria as indicações que cabem no limite, pelas demandas mais recentes com match
- * forte. Uma demanda é indicada uma vez só a cada docente, e nunca quando já há
- * indicação do L.E.I.
+ * Cria as indicações que cabem no limite: primeiro pelos matches mais fortes e,
+ * dentro de cada força, pelas demandas mais recentes. Uma demanda é indicada uma
+ * vez só a cada docente, e nunca quando já há indicação do L.E.I.
  */
 async function inviteTeacher(
   tx: Prisma.TransactionClient,
   professorId: number,
   matchable: Prisma.DemandWhereInput,
+  strengths: ForcaMatch[],
   notices: Notices,
 ): Promise<void> {
-  // Conta também a que espera um match novo: ela pode continuar forte
+  // Conta também a que espera um match novo: ela pode continuar valendo
   const open = await tx.demandInvitation.count({
     where: {
       professorId,
@@ -127,7 +130,7 @@ async function inviteTeacher(
           openFor(professorId, matchable),
           {
             OR: [
-              { matches: { some: strongMatch(professorId) } },
+              { matches: { some: invitableMatch(professorId, strengths) } },
               { matchJobs: { some: { professorId } } },
             ],
           },
@@ -135,35 +138,46 @@ async function inviteTeacher(
       },
     },
   });
-  if (open >= MAX_OPEN_AUTOMATIC_INVITATIONS) return;
-
-  const demands = await tx.demand.findMany({
-    where: {
-      AND: [
-        openFor(professorId, matchable),
-        { matches: { some: strongMatch(professorId) } },
-        { invitations: { none: { professorId } } },
-      ],
-    },
-    orderBy: MOST_RECENT_FIRST,
-    take: MAX_OPEN_AUTOMATIC_INVITATIONS - open,
-    select: {
-      id: true,
-      matches: {
-        where: strongMatch(professorId),
-        orderBy: { courseId: 'asc' },
-        take: 1,
-        select: { reason: true },
+  const free = MAX_OPEN_AUTOMATIC_INVITATIONS - open;
+  const chosen: { demandId: number; reason: string }[] = [];
+  for (const strength of strengths) {
+    if (chosen.length >= free) break;
+    const match = invitableMatch(professorId, [strength]);
+    const demands = await tx.demand.findMany({
+      where: {
+        AND: [
+          openFor(professorId, matchable),
+          { matches: { some: match } },
+          { invitations: { none: { professorId } } },
+          { id: { notIn: chosen.map(({ demandId }) => demandId) } },
+        ],
       },
-    },
-  });
-  if (!demands.length) return;
+      orderBy: MOST_RECENT_FIRST,
+      take: free - chosen.length,
+      select: {
+        id: true,
+        matches: {
+          where: match,
+          orderBy: { courseId: 'asc' },
+          take: 1,
+          select: { reason: true },
+        },
+      },
+    });
+    chosen.push(
+      ...demands.map(({ id, matches }) => ({
+        demandId: id,
+        reason: matches[0].reason,
+      })),
+    );
+  }
+  if (!chosen.length) return;
   const created = await tx.demandInvitation.createManyAndReturn({
-    data: demands.map((demand) => ({
-      demandId: demand.id,
+    data: chosen.map(({ demandId, reason }) => ({
+      demandId,
       professorId,
       fromName: SENDER,
-      message: demand.matches[0].reason,
+      message: reason,
       automatic: true,
     })),
     select: { id: true },

@@ -13,6 +13,7 @@ import {
   isAwaitingMatch,
   visibleAutomaticInvitations,
 } from '../matchmaking/automaticInvitations';
+import { InvitationThreshold } from '../matchmaking/invitationThreshold';
 import { isMailEnabled } from '../notifications/mailEnabled';
 import { NoticeKind, NoticePayload } from '../notifications/templates/notice';
 import { COUNTING_PROJECT, isRegistered } from '../projects/projects.rules';
@@ -107,7 +108,10 @@ interface Notice {
 export class Notices {
   readonly enabled: boolean;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    private readonly threshold: InvitationThreshold,
+  ) {
     this.enabled = isMailEnabled(config);
   }
 
@@ -409,6 +413,7 @@ export class Notices {
       const visible = await visibleAutomaticInvitations(
         db,
         payload.professorId!,
+        this.threshold.strengths,
       );
       return !visible.has(payload.invitationId!);
     }

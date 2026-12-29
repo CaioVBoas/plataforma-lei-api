@@ -18,6 +18,7 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { CLOSED_PROJECT } from '../projects/projects.rules';
 import { DemandsService } from './demands.service';
+import { InvitationThreshold } from '../matchmaking/invitationThreshold';
 
 const notices = fakeNotices();
 
@@ -155,6 +156,10 @@ describe('DemandsService', () => {
       providers: [
         DemandsService,
         { provide: Notices, useValue: notices },
+        {
+          provide: InvitationThreshold,
+          useValue: { strengths: [ForcaMatch.FORTE] },
+        },
         {
           provide: PrismaService,
           useValue: prisma,
