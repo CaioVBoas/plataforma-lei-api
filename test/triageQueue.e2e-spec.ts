@@ -516,6 +516,92 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     expect((await load(id)).stage).toBe(EtapaSubmissao.PUBLICADA);
   }, 60_000);
 
+  describe('textos de organização que saiu, ao subir a API', () => {
+    const run = (demandId: number, text: string) =>
+      db.aiRun.create({
+        data: {
+          demandId,
+          kind: 'TRIAGEM',
+          status: 'OK',
+          provider: 'fake',
+          model: 'fake',
+          promptVersion: 'teste',
+          input: { today: text },
+          output: { decision: 'PUBLICAR' },
+          rawOutput: text,
+          latencyMs: 1,
+          attempt: 1,
+        },
+        select: { id: true },
+      });
+    const runOf = (id: number) =>
+      db.aiRun.findUniqueOrThrow({
+        where: { id },
+        select: { input: true, output: true, rawOutput: true, error: true },
+      });
+    const xmin = async (id: number) =>
+      (
+        await db.$queryRaw<{ xmin: string }[]>`
+          SELECT xmin::text AS xmin FROM ai_runs WHERE id = ${id}`
+      )[0].xmin;
+
+    it('apaga só o texto de quem saiu, e não reescreve o que já está apagado', async () => {
+      const departed = await db.partner.create({
+        data: {
+          name: 'ONG que saiu',
+          type: TipoParceiro.EMPRESA,
+          accountDeletedAt: new Date(),
+        },
+      });
+      partnerIds.push(departed.id);
+      const { partnerId: live } = await createOrganization();
+      const preRegistered = await db.partner.create({
+        data: { name: 'Pré-cadastrada', type: TipoParceiro.EMPRESA },
+      });
+      partnerIds.push(preRegistered.id);
+      const demandOf = (partnerId: number) =>
+        db.demand.create({
+          data: {
+            partnerId,
+            title: 'Fila',
+            problem: 'p',
+            description: 'd',
+            affectedAudience: 'a',
+            stage: EtapaSubmissao.EM_TRIAGEM,
+          },
+          select: { id: true },
+        });
+      const gone = await run(
+        (await demandOf(departed.id)).id,
+        'texto que saiu',
+      );
+      const kept = await run((await demandOf(live)).id, 'texto de conta ativa');
+      const never = await run(
+        (await demandOf(preRegistered.id)).id,
+        'texto de pré-cadastrada',
+      );
+
+      await queue.eraseDepartedPartnersRuns();
+
+      expect(await runOf(gone.id)).toEqual({
+        input: {},
+        output: null,
+        rawOutput: null,
+        error: null,
+      });
+      expect(await runOf(kept.id)).toMatchObject({
+        input: { today: 'texto de conta ativa' },
+      });
+      expect(await runOf(never.id)).toMatchObject({
+        input: { today: 'texto de pré-cadastrada' },
+      });
+
+      const before = await xmin(gone.id);
+      await queue.eraseDepartedPartnersRuns();
+      expect(await xmin(gone.id)).toBe(before);
+    });
+  });
+
   describe('sem AI_PROVIDER', () => {
     const queueIn = (env: string) =>
       newQueue(

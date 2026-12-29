@@ -129,6 +129,20 @@ describe('TriageQueue (timers e falhas)', () => {
       },
     });
   });
+  it('falha ao apagar textos na subida não impede a API e registra só o tipo', async () => {
+    const { queue, prisma } = build();
+    prisma.$transaction.mockRejectedValueOnce(new TypeError('olga@ong.org'));
+    const error = jest.spyOn(Logger.prototype, 'error');
+
+    expect(() => queue.onModuleInit()).not.toThrow();
+    queue.onModuleDestroy();
+    await queue.eraseDepartedPartnersRuns();
+
+    expect(error).toHaveBeenCalledWith(
+      'Não foi possível apagar textos da triagem de organizações que saíram (TypeError).',
+    );
+  });
+
   describe('sem AI_PROVIDER (APP_ENV)', () => {
     const saved = process.env.APP_ENV;
     beforeEach(() => {

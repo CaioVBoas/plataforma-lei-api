@@ -20,13 +20,25 @@ export async function eraseTriageOfPartner(
   await eraseTriageRunTexts(tx, { demand: { partnerId } });
 }
 
-/** Fica o registro da chamada (modelo, tokens, custo), sem o que foi escrito. */
+/**
+ * Organização que saiu: sem conta e com a data da exclusão. A pré-cadastrada
+ * pelo L.E.I. tem conta nula, mas não saiu, então fica de fora.
+ */
+export const DEPARTED_PARTNER = {
+  userId: null,
+  accountDeletedAt: { not: null },
+} satisfies Prisma.PartnerWhereInput;
+
+/**
+ * Fica o registro da chamada (modelo, tokens, custo), sem o que foi escrito.
+ * Execução já apagada (entrada vazia) fica como está.
+ */
 export async function eraseTriageRunTexts(
   tx: Prisma.TransactionClient,
   where: Prisma.AiRunWhereInput,
 ): Promise<void> {
   await tx.aiRun.updateMany({
-    where: { ...where, kind: 'TRIAGEM' },
+    where: { ...where, kind: 'TRIAGEM', NOT: { input: { equals: {} } } },
     data: { input: {}, output: Prisma.DbNull, rawOutput: null, error: null },
   });
 }

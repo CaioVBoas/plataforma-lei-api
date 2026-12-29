@@ -10,7 +10,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { Notices } from '../notices/notices.service';
 import { lockOrganization } from '../projects/projects.locks';
 import { AiService } from '../ai/ai.service';
-import { eraseTriageRunTexts } from './triageErasure';
+import { DEPARTED_PARTNER, eraseTriageRunTexts } from './triageErasure';
 import { publishAsWritten, writeTriage } from './triageOutcome';
 import { TriageService } from './triage.service';
 import { TriageResult } from './triage.types';
@@ -59,10 +59,27 @@ export class TriageQueue implements OnModuleInit, OnModuleDestroy {
   onModuleInit() {
     this.timer = setInterval(() => this.wake(), TICK_MS);
     this.timer.unref();
+    void this.eraseDepartedPartnersRuns();
   }
 
   onModuleDestroy() {
     clearInterval(this.timer);
+  }
+
+  /**
+   * Ao subir: uma análise que a API perdeu no meio pode ter gravado texto de
+   * organização que já saiu. Não impede a API de subir; registra só o tipo do erro.
+   */
+  async eraseDepartedPartnersRuns(): Promise<void> {
+    try {
+      await this.prisma.$transaction((tx) =>
+        eraseTriageRunTexts(tx, { demand: { partner: DEPARTED_PARTNER } }),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Não foi possível apagar textos da triagem de organizações que saíram (${errorName(error)}).`,
+      );
+    }
   }
 
   /** Na transação do envio, com a linha da demanda travada. */
