@@ -176,7 +176,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
     // Cada teste decide quando a fila anda
     jest.spyOn(app.get(TriageQueue), 'wake').mockReturnValue();
     // Os pedidos simultâneos precisam de um servidor já no ar
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     db = app.get(PrismaService);
     const catalog = JSON.parse(
       readFileSync('prisma/data/courseCatalog.json', 'utf-8'),
