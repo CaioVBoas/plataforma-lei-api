@@ -203,7 +203,10 @@ export class DemandsService {
       include: DEMAND_INCLUDE,
       orderBy: MOST_RECENT_FIRST,
     });
-    const invitations = await this.visibleInvitations(currentProfessor);
+    const invitations = await this.visibleInvitations(
+      currentProfessor,
+      withSeat,
+    );
 
     // `sort` é estável: no empate, fica a publicação mais recente
     return demands
@@ -350,9 +353,10 @@ export class DemandsService {
 
   private async visibleInvitations(
     professor: ProfessorWithUser | null,
+    withSeat?: Set<number>,
   ): Promise<Set<number>> {
     if (!professor) return new Set();
-    return visibleAutomaticInvitations(this.prisma, professor.id);
+    return visibleAutomaticInvitations(this.prisma, professor.id, withSeat);
   }
 
   /** A turma do docente, no semestre atual, que melhor combina. */
