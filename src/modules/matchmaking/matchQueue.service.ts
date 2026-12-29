@@ -307,11 +307,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
       include: DEMAND_TO_MATCH,
     });
     const courses = await currentCourses(this.prisma, job.professorId);
-    if (
-      demand?.stage !== EtapaSubmissao.PUBLICADA ||
-      !courses.length ||
-      !(await demandHasSeat(this.prisma, demand.id))
-    ) {
+    if (!demand || !courses.length || !(await this.isStillWanted(job))) {
       await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
       return;
     }
@@ -319,10 +315,30 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     const { matches, failure } = await this.matchService.match(
       toMatchDemand(demand),
       courses,
-      { professorId: job.professorId },
+      {
+        professorId: job.professorId,
+        isStillWanted: () => this.isStillWanted(job),
+      },
     );
+    if (failure?.reason === 'CANCELADA') {
+      await this.prisma.matchJob.deleteMany({ where: { id: job.id } });
+      this.logger.log(`${this.subject(job)}: o pedido perdeu o sentido.`);
+      return;
+    }
     if (failure) return failure;
     await this.write(job, courses, matches);
+  }
+
+  /** O pedido segue na fila, a demanda no cardápio e o docente na plataforma. */
+  private async isStillWanted(job: MatchJob): Promise<boolean> {
+    const pending = await this.prisma.matchJob.count({
+      where: {
+        id: job.id,
+        demand: { stage: EtapaSubmissao.PUBLICADA },
+        professor: ACTIVE_TEACHER,
+      },
+    });
+    return pending > 0 && demandHasSeat(this.prisma, job.demandId);
   }
 
   /**

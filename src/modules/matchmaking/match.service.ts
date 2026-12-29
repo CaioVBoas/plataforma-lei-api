@@ -25,7 +25,10 @@ export class MatchService {
   async match(
     demand: MatchDemand,
     courses: MatchCourse[],
-    caller: { professorId?: number } = {},
+    caller: {
+      professorId?: number;
+      isStillWanted?: () => Promise<boolean>;
+    } = {},
   ): Promise<MatchResult> {
     const catalog = await this.courseCatalog.list();
     const maskedDemand = maskDemand(demand);

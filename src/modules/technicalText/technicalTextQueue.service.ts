@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma, TechnicalTextJob } from '@prisma/client';
+import { EtapaSubmissao, Prisma, TechnicalTextJob } from '@prisma/client';
 import { hasTeacherLeft } from '../../common/utils/activeAccount';
 import { FoundPerson } from '../../common/utils/maskText';
 import { PrismaService } from '../../database/prisma.service';
@@ -118,7 +118,13 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
       question: question.text,
       answer: question.answerText,
       partner: question.demand.partner,
+      isStillWanted: () => this.isStillWanted(job),
     });
+    if (!result.ok && result.reason === 'CANCELADA') {
+      await this.prisma.technicalTextJob.deleteMany({ where: { id: job.id } });
+      this.logger.log(`${this.subject(job)}: o pedido perdeu o sentido.`);
+      return;
+    }
     if (!result.ok) {
       return {
         reason: result.reason,
@@ -140,5 +146,16 @@ export class TechnicalTextQueue extends AiJobQueue<TechnicalTextJob, Failure> {
         data: { technicalText: result.technicalText },
       });
     });
+  }
+
+  /** Resposta editada ou conta excluída tiram o pedido da fila. */
+  private async isStillWanted(job: TechnicalTextJob): Promise<boolean> {
+    const pending = await this.prisma.technicalTextJob.count({
+      where: {
+        id: job.id,
+        question: { demand: { stage: EtapaSubmissao.PUBLICADA } },
+      },
+    });
+    return pending > 0;
   }
 }

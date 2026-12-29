@@ -31,6 +31,8 @@ export interface TechnicalTextRequest {
    * que o docente lê. Sem ele (a avaliação), nada é ocultado.
    */
   partner?: PartnerNames;
+  /** Perguntado antes de cada tentativa, como em `AiService.run`. */
+  isStillWanted?: () => Promise<boolean>;
 }
 
 export type TechnicalTextResult =
@@ -58,6 +60,7 @@ export class TechnicalTextService {
     question,
     answer,
     partner,
+    isStillWanted,
   }: TechnicalTextRequest): Promise<TechnicalTextResult> {
     const names = partner ? namesToHide(partner) : [];
     const sent = {
@@ -68,6 +71,7 @@ export class TechnicalTextService {
     const result = await this.ai.run({
       kind: 'TRADUCAO',
       demandId,
+      isStillWanted,
       prompt: {
         version: TECHNICAL_TEXT_PROMPT_VERSION,
         system: TECHNICAL_TEXT_PROMPT,
