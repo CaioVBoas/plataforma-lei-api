@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { toStoredImage } from '../../common/validation/imageDataUrl';
@@ -15,6 +16,7 @@ import {
 } from '../auth/dto/accessAccount.dto';
 import { OrgAccountDto } from './dto/orgAccount.dto';
 import { OrgProfileDto } from './dto/orgProfile.dto';
+import { SetClassLimitDto } from './dto/setClassLimit.dto';
 import { UpdateOrgAccountDto } from './dto/updateOrgAccount.dto';
 import { UpdateOrgImagesDto } from './dto/updateOrgImages.dto';
 import { UpdateOrgProfileDto } from './dto/updateOrgProfile.dto';
@@ -38,6 +40,7 @@ const ORG_SELECT = {
   phone: true,
   channel: true,
   tutorialSeen: true,
+  classLimit: true,
   user: { select: { email: true } },
 } satisfies Prisma.PartnerSelect;
 
@@ -69,6 +72,19 @@ export class OrgProfileService {
     });
 
     return toAccountDto(updated);
+  }
+
+  async setClassLimit(userId: string, dto: SetClassLimitDto): Promise<void> {
+    const partner = await this.getPartner(userId);
+
+    // A condição vai na própria gravação: num clique duplo, só uma passa.
+    const { count } = await this.prisma.partner.updateMany({
+      where: { id: partner.id, classLimit: null },
+      data: { classLimit: dto.classLimit },
+    });
+    if (count === 0) {
+      throw new BusinessRuleException('O limite de turmas já foi definido.');
+    }
   }
 
   async getProfile(userId: string): Promise<OrgProfileDto> {
@@ -220,6 +236,7 @@ function toAccountDto(partner: OrgRecord): OrgAccountDto {
     position: partner.focalRole ?? '',
     phone: partner.phone ?? '',
     tutorialSeen: partner.tutorialSeen,
+    classLimitDefined: partner.classLimit !== null,
   };
 }
 

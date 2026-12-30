@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { TipoParceiro } from '@prisma/client';
 import { IsEnum, IsNotEmpty, IsString } from 'class-validator';
+import { IsClassLimit } from '../../../common/validation/classLimit';
 import { BaseRegisterDto } from './baseRegister.dto';
 
 export class RegisterPartnerDto extends BaseRegisterDto {
@@ -35,4 +36,7 @@ export class RegisterPartnerDto extends BaseRegisterDto {
   @IsString()
   @IsNotEmpty({ message: 'Informe seu cargo.' })
   focalRole: string;
+
+  @IsClassLimit()
+  classLimit: number;
 }

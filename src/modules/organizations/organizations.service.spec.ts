@@ -18,6 +18,17 @@ describe('OrganizationsService', () => {
     project: { findMany: fn() },
   };
 
+  const closedProject = {
+    title: 'App',
+    outcomeSummary: null,
+    milestones: [{ step: 'ENCERRAMENTO', doneAt: new Date('2026-06-30') }],
+    course: {
+      semester: '2026.1',
+      name: 'Extensão',
+      professor: { name: 'Paola' },
+    },
+  };
+
   const partner = (overrides: Record<string, unknown> = {}) => ({
     id: 3,
     name: 'Prefeitura',
@@ -31,17 +42,10 @@ describe('OrganizationsService', () => {
     meetingCadence: null,
     onSiteVisit: null,
     demands: [
-      {
-        project: {
-          title: 'App',
-          outcomeSummary: null,
-          course: {
-            semester: '2026.1',
-            name: 'Extensão',
-            professor: { name: 'Paola' },
-          },
-        },
-      },
+      { stage: 'PUBLICADA', projects: [closedProject] },
+      { stage: 'PUBLICADA', projects: [] },
+      { stage: 'PUBLICADA', projects: [{ ...closedProject, milestones: [] }] },
+      { stage: 'RASCUNHO', projects: [] },
     ],
     ...overrides,
   });
@@ -56,7 +60,10 @@ describe('OrganizationsService', () => {
     jest.clearAllMocks();
     prisma.professor.findUnique.mockResolvedValue({ id: 1 });
     prisma.partner.findUnique.mockResolvedValue(partner());
-    prisma.demand.findMany.mockResolvedValue([{ id: 4, title: 'Demanda' }]);
+    prisma.demand.findMany.mockResolvedValue([
+      { id: 4, title: 'Demanda', projects: [] },
+      { id: 5, title: 'Levada', projects: [{ milestones: [] }] },
+    ]);
     prisma.project.findMany.mockResolvedValue([]);
 
     const module = await Test.createTestingModule({
@@ -70,9 +77,7 @@ describe('OrganizationsService', () => {
 
   describe('list', () => {
     it('devolve rótulo, strings vazias no lugar de null, histórico e openDemands', async () => {
-      prisma.partner.findMany.mockResolvedValue([
-        { ...partner(), _count: { demands: 2 } },
-      ]);
+      prisma.partner.findMany.mockResolvedValue([partner()]);
 
       const [org] = await service.list();
 
@@ -98,13 +103,39 @@ describe('OrganizationsService', () => {
       });
     });
 
-    it('conta só demandas publicadas e sem projeto', async () => {
-      prisma.partner.findMany.mockResolvedValue([]);
-      await service.list();
-      expect(
-        prisma.partner.findMany.mock.calls[0][0].select._count.select.demands
-          .where,
-      ).toEqual({ stage: 'PUBLICADA', project: null });
+    it('não põe projeto em aberto no histórico', async () => {
+      prisma.partner.findMany.mockResolvedValue([partner()]);
+
+      const [org] = await service.list();
+
+      expect(org.history).toHaveLength(1);
+    });
+
+    it('ordena o histórico do mais recente ao mais antigo', async () => {
+      const taken = (id: number, semester: string) => ({
+        ...closedProject,
+        id,
+        title: semester,
+        createdAt: new Date('2026-01-01'),
+        course: { ...closedProject.course, semester },
+      });
+      prisma.partner.findMany.mockResolvedValue([
+        partner({
+          demands: [
+            { stage: 'PUBLICADA', projects: [taken(1, '2025.2')] },
+            { stage: 'PUBLICADA', projects: [taken(2, '2026.2')] },
+            { stage: 'PUBLICADA', projects: [taken(3, '2026.1')] },
+          ],
+        }),
+      ]);
+
+      const [org] = await service.list();
+
+      expect(org.history.map((entry) => entry.semester)).toEqual([
+        '2026.2',
+        '2026.1',
+        '2025.2',
+      ]);
     });
 
     it('nunca seleciona campo sensível do parceiro', async () => {
@@ -120,6 +151,14 @@ describe('OrganizationsService', () => {
       ]) {
         expect(select).not.toHaveProperty(field);
       }
+    });
+  });
+
+  describe('get — demandas no cardápio', () => {
+    it('lista só as sem projeto em aberto', async () => {
+      const detail = await service.get('7', 3);
+
+      expect(detail.openDemands).toEqual([{ id: '4', title: 'Demanda' }]);
     });
   });
 
