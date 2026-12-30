@@ -1,6 +1,12 @@
-import { EtapaProjeto, NivelCurso } from '@prisma/client';
+import { EtapaProjeto, NivelCurso, Prisma } from '@prisma/client';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const CLOSED_PROJECT = {
+  milestones: {
+    some: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
+  },
+} satisfies Prisma.ProjectWhereInput;
 
 const LEVEL_RANK: Record<NivelCurso, number> = {
   [NivelCurso.INICIANTE]: 0,

@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EtapaProjeto, Prisma } from '@prisma/client';
+import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { AdoptProjectDto } from './dto/adoptProject.dto';
@@ -25,6 +25,19 @@ import {
   toEtapa,
 } from './projects.steps';
 
+const TAKEN_BY_SELECT = {
+  course: {
+    select: {
+      professorId: true,
+      coTeachers: { select: { professorId: true } },
+    },
+  },
+} satisfies Prisma.ProjectSelect;
+
+type TakenProject = Prisma.ProjectGetPayload<{
+  select: typeof TAKEN_BY_SELECT;
+}>;
+
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -34,18 +47,13 @@ export class ProjectsService {
 
     const demand = await this.prisma.demand.findUnique({
       where: { id: dto.demandId },
-      include: { project: { select: { id: true } } },
+      include: { project: { select: TAKEN_BY_SELECT } },
     });
-    if (!demand) {
+    if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
     if (demand.project) {
-      throw new BusinessRuleException('Esta demanda já foi adotada.');
-    }
-    if (demand.reservedByProfessorId !== professor.id) {
-      throw new BusinessRuleException(
-        'A demanda precisa estar reservada por você para ser adotada.',
-      );
+      throw this.alreadyTaken(demand.project, professor.id);
     }
 
     const course = await this.prisma.course.findFirst({
@@ -98,7 +106,7 @@ export class ProjectsService {
 
     const dates = computeMilestoneDates(now, calendar);
 
-    const project = await this.prisma.project.create({
+    const createProject = this.prisma.project.create({
       data: {
         demandId: demand.id,
         courseId: course.id,
@@ -119,6 +127,26 @@ export class ProjectsService {
       },
       include: projectInclude,
     });
+    const stopWatching = this.prisma.demandWatcher.deleteMany({
+      where: { demandId: demand.id, professorId: professor.id },
+    });
+    let project: ProjectDetail;
+    try {
+      [project] = await this.prisma.$transaction([createProject, stopWatching]);
+    } catch (error) {
+      // Outro docente pode criar o projeto entre a consulta e a escrita.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const taken = await this.prisma.project.findUnique({
+          where: { demandId: demand.id },
+          select: TAKEN_BY_SELECT,
+        });
+        throw this.alreadyTaken(taken, professor.id);
+      }
+      throw error;
+    }
     return toProjectResponse(project);
   }
 
@@ -265,13 +293,29 @@ export class ProjectsService {
       );
     }
 
-    await this.prisma.$transaction([
-      this.prisma.project.delete({ where: { id } }),
-      this.prisma.demand.update({
-        where: { id: project.demandId },
-        data: { reservedByProfessorId: null, reservationDeadline: null },
-      }),
-    ]);
+    // deleteMany não falha se um clique duplo já tiver apagado o projeto.
+    const { count } = await this.prisma.project.deleteMany({
+      where: { id: project.id },
+    });
+    if (count === 0) {
+      throw new NotFoundException('Projeto não encontrado.');
+    }
+  }
+
+  /** Sem projeto na releitura, quem venceu a corrida já desistiu dele. */
+  private alreadyTaken(
+    project: TakenProject | null,
+    professorId: number,
+  ): BusinessRuleException {
+    const isMine =
+      project !== null &&
+      (project.course.professorId === professorId ||
+        project.course.coTeachers.some((ct) => ct.professorId === professorId));
+    return new BusinessRuleException(
+      isMine
+        ? 'Você já levou esta demanda para uma disciplina.'
+        : 'Outro docente já levou esta demanda para uma disciplina.',
+    );
   }
 
   private async getProfessor(userId: string) {

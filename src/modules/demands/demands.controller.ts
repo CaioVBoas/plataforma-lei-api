@@ -40,24 +40,6 @@ export class DemandsController {
     return this.demandsService.getDemand(id, user.userId);
   }
 
-  @Post(':id/reserve')
-  @ApiOperation({ summary: 'Reservar demanda no cardápio' })
-  async reserve(
-    @Param('id', ParseIntPipe) id: number,
-    @CurrentUser() user: { userId: string },
-  ): Promise<DemandDto> {
-    return this.demandsService.reserveDemand(id, user.userId);
-  }
-
-  @Post(':id/release')
-  @ApiOperation({ summary: 'Liberar reserva de uma demanda' })
-  async release(
-    @Param('id', ParseIntPipe) id: number,
-    @CurrentUser() user: { userId: string },
-  ): Promise<DemandDto> {
-    return this.demandsService.releaseReservation(id, user.userId);
-  }
-
   @Post(':id/watch')
   @ApiOperation({
     summary: 'Alternar aviso de liberação (avise-me se liberar)',

@@ -121,7 +121,6 @@ export class AccountService {
             projects: {
               select: {
                 id: true,
-                demandId: true,
                 milestones: { select: { step: true, doneAt: true } },
               },
             },
@@ -153,11 +152,6 @@ export class AccountService {
     const hasSigaaProjects = allProjects.length > preSigaaProjects.length;
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.demand.updateMany({
-        where: { reservedByProfessorId: professor.id },
-        data: { reservedByProfessorId: null, reservationDeadline: null },
-      });
-
       await tx.demandQuestion.updateMany({
         where: { authorId: professor.userId },
         data: { authorId: null },
@@ -165,10 +159,6 @@ export class AccountService {
 
       for (const project of preSigaaProjects) {
         await tx.project.delete({ where: { id: project.id } });
-        await tx.demand.update({
-          where: { id: project.demandId },
-          data: { reservedByProfessorId: null, reservationDeadline: null },
-        });
       }
 
       if (hasSigaaProjects) {
