@@ -385,6 +385,18 @@ describe('AuthService', () => {
       });
     });
 
+    it('grava espaços internos simples, com acentos e maiúsculas', async () => {
+      await service.registerPartner({
+        ...dto,
+        name: '  Associação   \t Mar ',
+      });
+
+      expect(tx.$executeRaw.mock.calls[0][1]).toBe('associacao mar');
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        name: 'Associação Mar',
+      });
+    });
+
     it('recusa nome de organização existente, mesmo sem conta, sem criar nada', async () => {
       tx.partner.findMany.mockResolvedValue([{ name: 'ong verde recife ' }]);
 
@@ -486,14 +498,30 @@ describe('AuthService', () => {
       },
     );
 
-    it.each(['%', 'ONG%', 'ONG Verde Recif_'])(
-      'compara "%s" ao pé da letra',
-      async (name) => {
-        await expect(
-          service.requestPartnerSignupCode({ ...dto, name }),
-        ).resolves.toMatchObject({ sentTo: dto.email });
-      },
-    );
+    it.each([
+      ['Associação Mar', 'Associacao  Mar'],
+      ['Associacao Mar', ' ASSOCIAÇÃO MAR '],
+      ['Associação  Mar', 'associação mar'],
+      ['Associação Mar'.normalize('NFD'), 'Associação Mar'.normalize('NFC')],
+    ])('trata "%s" e "%s" como o mesmo nome', async (saved, name) => {
+      prisma.partner.findMany.mockResolvedValue([{ name: saved }]);
+
+      await expect(
+        service.requestPartnerSignupCode({ ...dto, name }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it.each([
+      '%',
+      'ONG%',
+      'ONG Verde Recif_',
+      'ONG Verde-Recife',
+      'O.N.G Verde Recife',
+    ])('compara "%s" ao pé da letra', async (name) => {
+      await expect(
+        service.requestPartnerSignupCode({ ...dto, name }),
+      ).resolves.toMatchObject({ sentTo: dto.email });
+    });
   });
 
   describe('aceite dos termos', () => {
