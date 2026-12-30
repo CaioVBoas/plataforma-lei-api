@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Role } from '../../../common/enums/role.enum';
+import type { SignupStatus } from '../../../common/mappers/signupStatus.mapper';
 
 export class UserResponseDto {
   // String, e não número: o contrato externo trata o identificador como
@@ -17,6 +18,14 @@ export class UserResponseDto {
   // Ausente quando o usuário não tem perfil.
   @ApiPropertyOptional({ example: 'Maria Silva' })
   name?: string;
+
+  // Só o docente tem situação de cadastro.
+  @ApiPropertyOptional({
+    enum: ['PENDING', 'APPROVED', 'REJECTED'],
+    example: 'PENDING',
+    description: 'Situação do cadastro, só para docente',
+  })
+  signupStatus?: SignupStatus;
 }
 
 export class AuthResponseDto {

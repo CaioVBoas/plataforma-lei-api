@@ -12,6 +12,7 @@ import * as bcrypt from 'bcryptjs';
 import { Role } from '../../common/enums/role.enum';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailSender, SendMailOptions } from '../notifications/emailSender';
+import { TERMS_VERSION } from '../terms/terms';
 import { AuthService } from './auth.service';
 
 describe('AuthService', () => {
@@ -31,16 +32,27 @@ describe('AuthService', () => {
     user: { create: createMock() },
     student: { create: createMock() },
     professor: { create: createMock() },
-    partner: { create: createMock() },
+    catalogCourse: {
+      findMany: jest.fn<Promise<{ id: number }[]>, [object]>(),
+    },
+    partner: {
+      create: createMock(),
+      findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
+    },
+    termsAcceptance: { create: createMock() },
+    $executeRaw: jest.fn<Promise<number>, [TemplateStringsArray, string]>(),
   };
 
   const prisma = {
     user: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
-      update: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     },
     partner: {
-      findFirst: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+      findMany: jest.fn<Promise<{ name: string }[]>, [object]>(),
+    },
+    catalogCourse: {
+      findMany: jest.fn<Promise<{ id: number }[]>, [object]>(),
     },
     $transaction: jest.fn<unknown, [(client: typeof tx) => unknown]>(),
   };
@@ -88,6 +100,8 @@ describe('AuthService', () => {
     jest.clearAllMocks();
 
     prisma.$transaction.mockImplementation((callback) => callback(tx));
+    prisma.catalogCourse.findMany.mockResolvedValue([{ id: 7 }]);
+    tx.catalogCourse.findMany.mockResolvedValue([{ id: 7 }]);
     jwt.sign.mockReturnValue('token-assinado');
     emailSender.send.mockResolvedValue(undefined);
     env = {};
@@ -216,6 +230,8 @@ describe('AuthService', () => {
       password: 'senhaSegura123',
       name: 'João Pereira',
       department: 'Centro de Informática',
+      courseKeys: ['banco-de-dados'],
+      acceptedTermsVersion: TERMS_VERSION,
       code: '123456',
     };
 
@@ -256,6 +272,36 @@ describe('AuthService', () => {
 
       expect(result.user.role).toBe(Role.PROFESSOR);
       expect(result.user.name).toBe(dto.name);
+    });
+
+    it('cria o docente em análise e grava as cadeiras escolhidas', async () => {
+      await service.registerProfessor(dto);
+
+      expect(tx.professor.create.mock.calls[0][0].data).toMatchObject({
+        signupStatus: 'EM_ANALISE',
+        catalogCourses: { create: [{ catalogCourseId: 7 }] },
+      });
+    });
+
+    it('devolve a situação do cadastro, que nasce em análise', async () => {
+      tx.professor.create.mockResolvedValue({
+        name: dto.name,
+        signupStatus: 'EM_ANALISE',
+      });
+
+      const result = await service.registerProfessor(dto);
+
+      expect(result.user.signupStatus).toBe('PENDING');
+    });
+
+    it('recusa cadeira que saiu do catálogo e não cria o docente', async () => {
+      tx.catalogCourse.findMany.mockResolvedValueOnce([]);
+
+      await expect(service.registerProfessor(dto)).rejects.toThrow(
+        'Uma das cadeiras escolhidas não está mais no catálogo. Escolha de novo.',
+      );
+
+      expect(tx.professor.create).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -306,6 +352,8 @@ describe('AuthService', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora de projetos',
+      acceptedTermsVersion: TERMS_VERSION,
+      classLimit: 3,
       code: '123456',
     };
 
@@ -317,6 +365,36 @@ describe('AuthService', () => {
         role: PapelUsuario.PARCEIRO,
       });
       tx.partner.create.mockResolvedValue({ name: dto.name });
+      tx.partner.findMany.mockResolvedValue([]);
+    });
+
+    it('trava o nome normalizado antes de conferir se já existe', async () => {
+      await service.registerPartner({ ...dto, name: '  ONG Verde Recife ' });
+
+      expect(tx.$executeRaw.mock.calls[0][1]).toBe('ong verde recife');
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.partner.findMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('grava o nome sem os espaços das pontas', async () => {
+      await service.registerPartner({ ...dto, name: '  ONG Verde Recife ' });
+
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        name: 'ONG Verde Recife',
+      });
+    });
+
+    it('recusa nome de organização existente, mesmo sem conta, sem criar nada', async () => {
+      tx.partner.findMany.mockResolvedValue([{ name: 'ong verde recife ' }]);
+
+      await expect(service.registerPartner(dto)).rejects.toThrow(
+        new ConflictException(
+          'Já existe um cadastro com o nome desta organização. Fale com o L.E.I.',
+        ),
+      );
+      expect(tx.partner.create).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
     });
 
     it('cria User e Partner dentro da mesma transação, sem traduzir o type', async () => {
@@ -337,6 +415,14 @@ describe('AuthService', () => {
         location: dto.location,
         focalName: dto.focalName,
         focalRole: dto.focalRole,
+      });
+    });
+
+    it('grava o limite de turmas informado no cadastro', async () => {
+      await service.registerPartner(dto);
+
+      expect(tx.partner.create.mock.calls[0][0].data).toMatchObject({
+        classLimit: 3,
       });
     });
 
@@ -369,6 +455,107 @@ describe('AuthService', () => {
       ).rejects.toThrow(BadRequestException);
 
       expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('nome da organização ao pedir o código', () => {
+    const dto = {
+      email: 'outra@exemplo.org',
+      password: 'senhaSegura123',
+      name: 'ONG Verde Recife',
+      type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+      location: 'Recife',
+      focalName: 'Ana',
+      focalRole: 'Coordenadora',
+      acceptedTermsVersion: TERMS_VERSION,
+      classLimit: 3,
+    };
+
+    beforeEach(() => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.partner.findMany.mockResolvedValue([{ name: 'ONG Verde Recife' }]);
+    });
+
+    it.each(['ONG Verde Recife', 'ong VERDE recife', '  ONG Verde Recife  '])(
+      'recusa "%s" sem enviar e-mail',
+      async (name) => {
+        await expect(
+          service.requestPartnerSignupCode({ ...dto, name }),
+        ).rejects.toThrow(ConflictException);
+        expect(emailSender.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['%', 'ONG%', 'ONG Verde Recif_'])(
+      'compara "%s" ao pé da letra',
+      async (name) => {
+        await expect(
+          service.requestPartnerSignupCode({ ...dto, name }),
+        ).resolves.toMatchObject({ sentTo: dto.email });
+      },
+    );
+  });
+
+  describe('aceite dos termos', () => {
+    const base = { email: 'novo@cin.ufpe.br', password: 'senhaSegura123' };
+    const accepted = { acceptedTermsVersion: TERMS_VERSION, code: '123456' };
+    const professorDto = {
+      ...base,
+      ...accepted,
+      name: 'Novo Docente',
+      department: 'Centro de Informática',
+      courseKeys: ['banco-de-dados'],
+    };
+    const partnerDto = {
+      ...base,
+      ...accepted,
+      name: 'ONG Verde Recife',
+      type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+      location: 'Recife',
+      focalName: 'Ana',
+      focalRole: 'Coordenadora',
+      classLimit: 3,
+    };
+
+    beforeEach(() => {
+      tx.user.create.mockResolvedValue({
+        id: 7,
+        email: base.email,
+        role: PapelUsuario.DOCENTE,
+      });
+      tx.professor.create.mockResolvedValue({ name: 'Novo Docente' });
+      tx.partner.create.mockResolvedValue({ name: 'ONG Verde Recife' });
+      tx.partner.findMany.mockResolvedValue([]);
+    });
+
+    it.each([
+      ['docente', () => service.registerProfessor(professorDto)],
+      ['organizacao', () => service.registerPartner(partnerDto)],
+    ] as const)(
+      'é gravado junto da conta de %s, na mesma transação',
+      async (role, register) => {
+        seedCode('cadastro', role, base.email);
+
+        await register();
+
+        expect(tx.termsAcceptance.create).toHaveBeenCalledWith({
+          data: { userId: 7, version: TERMS_VERSION },
+        });
+      },
+    );
+
+    it('versão vencida não gasta o código', async () => {
+      seedCode('cadastro', 'docente', base.email);
+
+      await expect(
+        service.registerProfessor({
+          ...professorDto,
+          acceptedTermsVersion: 'antiga',
+        }),
+      ).rejects.toThrow(ConflictException);
+      await expect(
+        service.registerProfessor(professorDto),
+      ).resolves.toBeDefined();
     });
   });
 
@@ -595,6 +782,8 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       const sent = await service.requestProfessorSignupCode(dto);
@@ -617,7 +806,7 @@ describe('AuthService', () => {
         id: 5,
         role: PapelUsuario.DOCENTE,
       });
-      prisma.user.update.mockResolvedValue({ id: 5 });
+      prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       await service.requestPasswordReset({
         role: 'docente',
@@ -632,7 +821,19 @@ describe('AuthService', () => {
         confirm: 'novaSenha123',
       });
 
-      expect(prisma.user.update).toHaveBeenCalledTimes(1);
+      expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('discardCodes apaga só os códigos do e-mail informado', () => {
+      seedCode('senha', 'docente', 'paola.accioly@ufpe.br');
+      seedCode('cadastro', 'organizacao', 'paola.accioly@ufpe.br');
+      seedCode('senha', 'docente', 'outra@ufpe.br');
+
+      service.discardCodes('Paola.Accioly@ufpe.br');
+
+      expect([...service['codes'].keys()]).toEqual([
+        'senha:docente:outra@ufpe.br',
+      ]);
     });
 
     describe('demoCode na resposta', () => {
@@ -641,6 +842,8 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       beforeEach(() => {
@@ -709,7 +912,7 @@ describe('AuthService', () => {
 
       it('vale para os três fluxos', async () => {
         env = { EXPOSE_DEMO_CODE: 'true' };
-        prisma.partner.findFirst.mockResolvedValue(null);
+        prisma.partner.findMany.mockResolvedValue([]);
 
         const partner = await service.requestPartnerSignupCode({
           email: 'contato@ongverde.org',
@@ -719,6 +922,8 @@ describe('AuthService', () => {
           location: 'Recife',
           focalName: 'Ana',
           focalRole: 'Coordenadora',
+          acceptedTermsVersion: TERMS_VERSION,
+          classLimit: 3,
         });
         prisma.user.findUnique.mockResolvedValue({
           id: 5,
@@ -746,6 +951,8 @@ describe('AuthService', () => {
         password: 'senhaSegura123',
         name: 'Novo Docente',
         department: 'Centro de Informática',
+        courseKeys: ['banco-de-dados'],
+        acceptedTermsVersion: TERMS_VERSION,
       };
 
       const partnerDto = {
@@ -756,11 +963,13 @@ describe('AuthService', () => {
         location: 'Boa Viagem, Recife',
         focalName: 'Ana Souza',
         focalRole: 'Coordenadora de projetos',
+        acceptedTermsVersion: TERMS_VERSION,
+        classLimit: 3,
       };
 
       beforeEach(() => {
         prisma.user.findUnique.mockResolvedValue(null);
-        prisma.partner.findFirst.mockResolvedValue(null);
+        prisma.partner.findMany.mockResolvedValue([]);
         tx.user.create.mockResolvedValue({
           id: 10,
           email: 'novo@cin.ufpe.br',
@@ -802,7 +1011,7 @@ describe('AuthService', () => {
           id: 5,
           role: PapelUsuario.DOCENTE,
         });
-        prisma.user.update.mockResolvedValue({ id: 5 });
+        prisma.user.updateMany.mockResolvedValue({ count: 1 });
 
         await service.requestPasswordReset({
           role: 'docente',
@@ -817,7 +1026,7 @@ describe('AuthService', () => {
           password: 'novaSenha123',
           confirm: 'novaSenha123',
         });
-        expect(prisma.user.update).toHaveBeenCalledTimes(1);
+        expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
       });
 
       it('o assunto não carrega o código', async () => {
@@ -826,6 +1035,16 @@ describe('AuthService', () => {
         expect(emailSender.send.mock.calls[0][0].subject).not.toContain(
           codeSentByEmail(),
         );
+      });
+
+      it('não envia e-mail quando uma cadeira saiu do catálogo', async () => {
+        prisma.catalogCourse.findMany.mockResolvedValueOnce([]);
+
+        await expect(
+          service.requestProfessorSignupCode(professorDto),
+        ).rejects.toThrow(BadRequestException);
+
+        expect(emailSender.send).not.toHaveBeenCalled();
       });
 
       it('não envia e-mail quando o cadastro é recusado', async () => {

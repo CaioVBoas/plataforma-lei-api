@@ -6,16 +6,19 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { PapelUsuario, Prisma } from '@prisma/client';
+import { PapelUsuario, Prisma, SituacaoCadastro } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomInt } from 'node:crypto';
 import { Role } from '../../common/enums/role.enum';
 import { toPapelUsuario, toRole } from '../../common/mappers/role.mapper';
+import { toSignupStatus } from '../../common/mappers/signupStatus.mapper';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { checkPasswordRules, SALT_ROUNDS } from '../../common/utils/password';
 import { PrismaService } from '../../database/prisma.service';
+import { catalogIdsOf } from '../courseCatalog/courseCatalog.options';
 import { EmailSender } from '../notifications/emailSender';
 import { renderVerificationCode } from '../notifications/templates/verificationCode';
+import { assertCurrentTerms, TERMS_VERSION } from '../terms/terms';
 import { AuthResponseDto, UserResponseDto } from './dto/authResponse.dto';
 import { CodeSentDto } from './dto/codeSent.dto';
 import { LoginDto } from './dto/login.dto';
@@ -52,6 +55,12 @@ interface PendingCode {
  */
 const INVALID_CREDENTIALS = 'Credenciais inválidas.';
 
+/** Uma mensagem só: não diz se a conta da organização existe ou foi excluída. */
+const PARTNER_NAME_TAKEN =
+  'Já existe um cadastro com o nome desta organização. Fale com o L.E.I.';
+
+const normalizePartnerName = (name: string) => name.trim().toLowerCase();
+
 /**
  * Seleção explícita em toda query de usuário. O `passwordHash` só entra onde é
  * indispensável (verificação de credenciais) e nunca sai deste service — o
@@ -61,7 +70,7 @@ const USER_SELECT = {
   id: true,
   email: true,
   role: true,
-  professor: { select: { name: true } },
+  professor: { select: { name: true, signupStatus: true } },
   student: { select: { name: true } },
   partner: { select: { name: true } },
 } satisfies Prisma.UserSelect;
@@ -70,7 +79,7 @@ type UserWithProfiles = {
   id: number;
   email: string;
   role: PapelUsuario;
-  professor: { name: string } | null;
+  professor: { name: string; signupStatus: SituacaoCadastro } | null;
   student: { name: string } | null;
   partner: { name: string } | null;
 };
@@ -89,6 +98,7 @@ export class AuthService {
   async requestProfessorSignupCode(
     dto: RegisterProfessorDto,
   ): Promise<CodeSentDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({
@@ -100,12 +110,14 @@ export class AuthService {
         'Este e-mail já tem conta. Entre com ele ou use "Esqueci minha senha".',
       );
     }
+    await catalogIdsOf(this.prisma, dto.courseKeys);
     return this.sendCode('cadastro', 'docente', dto.email);
   }
 
   async requestPartnerSignupCode(
     dto: RegisterPartnerDto,
   ): Promise<CodeSentDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({
@@ -117,18 +129,7 @@ export class AuthService {
         'Este e-mail já tem conta. Entre com ele ou use "Esqueci minha senha".',
       );
     }
-    const existingPartner = await this.prisma.partner.findFirst({
-      where: {
-        name: { equals: dto.name.trim(), mode: 'insensitive' },
-        userId: { not: null },
-      },
-      select: { id: true },
-    });
-    if (existingPartner) {
-      throw new ConflictException(
-        'Esta organização já tem cadastro. Peça a quem cadastrou para entrar, ou fale com o L.E.I.',
-      );
-    }
+    await this.ensurePartnerNameAvailable(this.prisma, dto.name);
     return this.sendCode('cadastro', 'organizacao', dto.email);
   }
 
@@ -146,6 +147,7 @@ export class AuthService {
   }
 
   async registerProfessor(dto: RegisterProfessorDto): Promise<AuthResponseDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     this.verifyCode(
       'cadastro',
@@ -153,15 +155,28 @@ export class AuthService {
       dto.email,
       this.requireCode(dto.code),
     );
-    return this.register(dto, Role.PROFESSOR, (tx, userId) =>
-      tx.professor.create({
-        data: { userId, name: dto.name, department: dto.department },
-        select: { name: true },
-      }),
-    );
+    return this.register(dto, Role.PROFESSOR, async (tx, userId) => {
+      await this.recordTerms(tx, userId);
+      const catalogCourseIds = await catalogIdsOf(tx, dto.courseKeys);
+      return tx.professor.create({
+        data: {
+          userId,
+          name: dto.name,
+          department: dto.department,
+          signupStatus: SituacaoCadastro.EM_ANALISE,
+          catalogCourses: {
+            create: catalogCourseIds.map((catalogCourseId) => ({
+              catalogCourseId,
+            })),
+          },
+        },
+        select: { name: true, signupStatus: true },
+      });
+    });
   }
 
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
+    assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
     this.verifyCode(
       'cadastro',
@@ -170,39 +185,33 @@ export class AuthService {
       this.requireCode(dto.code),
     );
     return this.register(dto, Role.ORGANIZATION, async (tx, userId) => {
-      if (tx.partner.findFirst) {
-        const orphaned = await tx.partner.findFirst({
-          where: {
-            name: { equals: dto.name.trim(), mode: 'insensitive' },
-            userId: null,
-          },
-          select: { id: true },
-        });
-        if (orphaned) {
-          return tx.partner.update({
-            where: { id: orphaned.id },
-            data: {
-              userId,
-              type: dto.type,
-              location: dto.location,
-              focalName: dto.focalName,
-              focalRole: dto.focalRole,
-            },
-            select: { name: true },
-          });
-        }
-      }
+      // Cadastros com o mesmo nome esperam uns aos outros até o commit; sem
+      // isso, dois simultâneos passariam pela checagem.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${normalizePartnerName(dto.name)}))`;
+      await this.ensurePartnerNameAvailable(tx, dto.name);
+      await this.recordTerms(tx, userId);
       return tx.partner.create({
         data: {
           userId,
-          name: dto.name,
+          name: dto.name.trim(),
           type: dto.type,
           location: dto.location,
           focalName: dto.focalName,
           focalRole: dto.focalRole,
+          classLimit: dto.classLimit,
         },
         select: { name: true },
       });
+    });
+  }
+
+  /** Na transação da conta: não existe conta nova sem o aceite registrado. */
+  private async recordTerms(
+    tx: Prisma.TransactionClient,
+    userId: number,
+  ): Promise<void> {
+    await tx.termsAcceptance.create({
+      data: { userId, version: TERMS_VERSION },
     });
   }
 
@@ -248,10 +257,41 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
-    await this.prisma.user.update({
-      where: { id: user.id },
+    // O e-mail no filtro: a conta pode ter sido excluída enquanto isso.
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: user.id, email },
       data: { passwordHash },
     });
+    if (count === 0) {
+      throw new BadRequestException(
+        'Nenhuma conta encontrada com este e-mail.',
+      );
+    }
+  }
+
+  /** Conta excluída não deixa o e-mail preso na memória até a API reiniciar. */
+  discardCodes(email: string): void {
+    for (const role of ['docente', 'organizacao'] as const) {
+      this.codes.delete(this.codeKey('cadastro', role, email));
+      this.codes.delete(this.codeKey('senha', role, email));
+    }
+  }
+
+  /**
+   * A comparação é feita aqui porque o filtro `insensitive` do Prisma vira
+   * ILIKE, que trata `%` e `_` do nome digitado como curingas.
+   */
+  private async ensurePartnerNameAvailable(
+    db: Prisma.TransactionClient,
+    name: string,
+  ): Promise<void> {
+    const partners = await db.partner.findMany({ select: { name: true } });
+    const wanted = normalizePartnerName(name);
+    if (
+      partners.some((partner) => normalizePartnerName(partner.name) === wanted)
+    ) {
+      throw new ConflictException(PARTNER_NAME_TAKEN);
+    }
   }
 
   private codeKey(
@@ -417,7 +457,7 @@ export class AuthService {
     createProfile: (
       tx: Prisma.TransactionClient,
       userId: number,
-    ) => Promise<{ name: string }>,
+    ) => Promise<{ name: string; signupStatus?: SituacaoCadastro }>,
   ): Promise<AuthResponseDto> {
     const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
 
@@ -437,7 +477,11 @@ export class AuthService {
 
         const profile = await createProfile(tx, created.id);
 
-        return { ...created, name: profile.name };
+        return {
+          ...created,
+          name: profile.name,
+          signupStatus: profile.signupStatus,
+        };
       });
 
       return this.buildAuthResponse(user);
@@ -483,7 +527,8 @@ export class AuthService {
   private buildAuthResponse(
     user: Omit<UserWithProfiles, 'professor' | 'student' | 'partner'> & {
       name?: string;
-      professor?: { name: string } | null;
+      signupStatus?: SituacaoCadastro;
+      professor?: UserWithProfiles['professor'];
       student?: { name: string } | null;
       partner?: { name: string } | null;
     },
@@ -507,7 +552,8 @@ export class AuthService {
     email: string;
     role: PapelUsuario;
     name?: string;
-    professor?: { name: string } | null;
+    signupStatus?: SituacaoCadastro;
+    professor?: UserWithProfiles['professor'];
     student?: { name: string } | null;
     partner?: { name: string } | null;
   }): UserResponseDto {
@@ -526,6 +572,11 @@ export class AuthService {
 
     if (name !== undefined) {
       response.name = name;
+    }
+
+    const situacao = user.signupStatus ?? user.professor?.signupStatus;
+    if (user.role === PapelUsuario.DOCENTE && situacao) {
+      response.signupStatus = toSignupStatus(situacao);
     }
 
     return response;
