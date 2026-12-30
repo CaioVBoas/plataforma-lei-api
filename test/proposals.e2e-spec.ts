@@ -1,0 +1,738 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import {
+  EstagioProjeto,
+  EtapaProjeto,
+  EtapaSubmissao,
+  PapelUsuario,
+  Prisma,
+  TipoParceiro,
+} from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import request from 'supertest';
+import { App } from 'supertest/types';
+import { AppModule } from './../src/app.module';
+import * as activeAccount from './../src/common/utils/activeAccount';
+import { Role } from './../src/common/enums/role.enum';
+import { PrismaService } from './../src/database/prisma.service';
+import {
+  CLOSED_PROJECT,
+  countsTowardLimit,
+  COUNTING_PROJECT,
+  isClosed,
+} from './../src/modules/projects/projects.rules';
+import * as locks from './../src/modules/projects/projects.locks';
+
+const SEMESTER = `e2e-${randomUUID()}`;
+const LATE_SEMESTER = `e2e-${randomUUID()}`;
+const ROUNDS = 10;
+const LIMIT_REACHED =
+  'O limite de turmas de vocês já foi atingido. Um lugar volta quando um projeto termina ou uma turma desiste.';
+
+interface Account {
+  id: number;
+  token: string;
+  email: string;
+}
+
+interface ProjectBody {
+  id: number;
+  stage: string;
+  milestones: unknown[];
+  professor: { name: string; email: string | null };
+}
+
+interface DemandBody {
+  id: string;
+  status: string;
+  projectId?: string;
+  myProposal?: { id: string; stage: string };
+}
+
+type Call = () => Promise<request.Response>;
+
+describe('Propostas, limite de turmas e registro (Postgres real)', () => {
+  let app: INestApplication<App>;
+  let db: PrismaService;
+  let jwt: JwtService;
+  let blocker: Client;
+  const partnerIds: number[] = [];
+  const userIds: number[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = module.createNestApplication();
+    // Igual ao main.ts.
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    await app.listen(0);
+    db = app.get(PrismaService);
+    jwt = app.get(JwtService);
+    blocker = new Client({ connectionString: process.env.DATABASE_URL });
+    await blocker.connect();
+
+    const days = (n: number) => new Date(Date.now() + n * 86_400_000);
+    const dates = {
+      startsAt: days(-30),
+      endsAt: days(90),
+      midtermAt: days(40),
+      finalAt: days(80),
+    };
+    await db.academicCalendar.createMany({
+      data: [
+        { semester: SEMESTER, linkDeadline: days(30), ...dates },
+        { semester: LATE_SEMESTER, linkDeadline: days(-1), ...dates },
+      ],
+    });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  afterAll(async () => {
+    const demand = { partnerId: { in: partnerIds } };
+    await db.project.deleteMany({ where: { demand } });
+    await db.demand.deleteMany({ where: demand });
+    await db.partner.deleteMany({ where: { id: { in: partnerIds } } });
+    await db.user.deleteMany({ where: { id: { in: userIds } } });
+    await db.academicCalendar.deleteMany({
+      where: { semester: { in: [SEMESTER, LATE_SEMESTER] } },
+    });
+    await blocker.end();
+    await app.close();
+  });
+
+  const tokenOf = (userId: number, email: string, role: Role) =>
+    jwt.sign({ sub: String(userId), email, role });
+
+  async function createProfessor(): Promise<Account> {
+    const email = `${randomUUID()}@ufpe.br`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.DOCENTE,
+        professor: { create: { name: 'Aurora', phone: '8191' } },
+      },
+      include: { professor: true },
+    });
+    userIds.push(user.id);
+    return {
+      id: user.professor!.id,
+      email,
+      token: tokenOf(user.id, email, Role.PROFESSOR),
+    };
+  }
+
+  async function createOrganization(
+    classLimit: number | null,
+  ): Promise<Account> {
+    const email = `${randomUUID()}@ong.org`;
+    const user = await db.user.create({
+      data: {
+        email,
+        passwordHash: 'x',
+        role: PapelUsuario.PARCEIRO,
+        partner: {
+          create: {
+            name: `ONG ${email}`,
+            type: TipoParceiro.EMPRESA,
+            focalName: 'Olga',
+            classLimit,
+          },
+        },
+      },
+      include: { partner: true },
+    });
+    userIds.push(user.id);
+    partnerIds.push(user.partner!.id);
+    return {
+      id: user.partner!.id,
+      email,
+      token: tokenOf(user.id, email, Role.ORGANIZATION),
+    };
+  }
+
+  async function createDemand(organization: Account): Promise<number> {
+    const { id } = await db.demand.create({
+      data: {
+        partnerId: organization.id,
+        title: 'Demanda',
+        problem: 'p',
+        description: 'd',
+        affectedAudience: 'a',
+        stage: EtapaSubmissao.PUBLICADA,
+      },
+    });
+    return id;
+  }
+
+  async function createCourse(professor: Account): Promise<number> {
+    const { id } = await db.course.create({
+      data: {
+        professorId: professor.id,
+        name: 'Turma',
+        code: randomUUID(),
+        semester: SEMESTER,
+        enrolledStudents: 30,
+      },
+    });
+    return id;
+  }
+
+  // `.then` dispara o pedido na hora; o supertest só envia quando alguém espera.
+  const send = (
+    method: 'get' | 'post' | 'patch' | 'delete',
+    path: string,
+    account: Account,
+    body?: object,
+  ) =>
+    request(app.getHttpServer())
+      [method](path)
+      .auth(account.token, { type: 'bearer' })
+      .send(body)
+      .then((response) => response);
+
+  const propose = (professor: Account, demandId: number, courseId: number) =>
+    send('post', '/projects/proposals', professor, { demandId, courseId });
+  const accept = (organization: Account, id: number) =>
+    send('post', `/org-portal/proposals/${id}/accept`, organization);
+  const refuse = (organization: Account, id: number, body?: object) =>
+    send('post', `/org-portal/proposals/${id}/refuse`, organization, body);
+  const organizationWithdraws = (
+    organization: Account,
+    id: number,
+    body?: object,
+  ) => send('post', `/org-portal/projects/${id}/withdraw`, organization, body);
+  const teacherWithdraws = (professor: Account, id: number, body?: object) =>
+    send('delete', `/projects/${id}/withdraw`, professor, body);
+  const complete = (
+    professor: Account,
+    id: number,
+    step: string,
+    body: object = {},
+  ) => send('patch', `/projects/${id}/milestones/${step}`, professor, body);
+  const register = (professor: Account, id: number) =>
+    complete(professor, id, 'sigaa', { sigaaCode: 'PJ-1' });
+
+  async function sentProposal(classLimit: number | null = 1) {
+    const professor = await createProfessor();
+    const organization = await createOrganization(classLimit);
+    const demandId = await createDemand(organization);
+    const courseId = await createCourse(professor);
+    const response = await propose(professor, demandId, courseId);
+    expect(response.status).toBe(201);
+    const { id } = response.body as ProjectBody;
+    return { professor, organization, demandId, courseId, id };
+  }
+
+  async function readyToRegister() {
+    const scenario = await sentProposal();
+    const { professor, organization, id } = scenario;
+    expect((await accept(organization, id)).status).toBe(200);
+    expect((await complete(professor, id, 'plan')).status).toBe(200);
+    expect((await complete(professor, id, 'kickoff')).status).toBe(200);
+    return scenario;
+  }
+
+  /** As demandas da organização que o docente vê no cardápio. */
+  async function menuOf(professor: Account, organization: Account) {
+    const body = (await send('get', '/demands/menu', professor))
+      .body as unknown;
+    const own = await db.demand.findMany({
+      where: { partnerId: organization.id },
+      select: { id: true },
+    });
+    const ids = own.map(({ id }) => String(id));
+    return (body as DemandBody[]).filter(({ id }) => ids.includes(id));
+  }
+
+  const stageOf = async (id: number) =>
+    (await db.project.findUniqueOrThrow({ where: { id } })).stage;
+
+  describe('fluxo', () => {
+    it('vai da proposta ao encerramento, com contato só depois do aceite', async () => {
+      const { professor, organization, demandId, courseId, id } =
+        await sentProposal();
+      const organizationContact = async () => {
+        const path = `/organizations/${organization.id}`;
+        const body = (await send('get', path, professor)).body as unknown;
+        return (body as { contact?: object }).contact;
+      };
+
+      const sent = await send('get', `/projects/${id}`, professor);
+      expect(sent.body).toMatchObject({
+        stage: 'sent',
+        milestones: [],
+        proposalSections: [],
+        workloads: [],
+        startDate: null,
+      });
+      expect(await organizationContact()).toBeUndefined();
+      expect(await menuOf(professor, organization)).toMatchObject([
+        { status: 'open', myProposal: { id: String(id), stage: 'sent' } },
+      ]);
+
+      const orgProject = `/org-portal/projects/${id}`;
+      expect((await send('get', orgProject, organization)).status).toBe(404);
+      const demand = await send(
+        'get',
+        `/org-portal/demands/${demandId}`,
+        organization,
+      );
+      expect(demand.body).toMatchObject({
+        onMenu: true,
+        stage: 'open',
+        projects: [],
+        proposals: [
+          { id: String(id), teacherName: 'Aurora', teams: 1, slotsLeft: 1 },
+        ],
+      });
+      expect(JSON.stringify(demand.body)).not.toContain(professor.email);
+
+      const accepted = await accept(organization, id);
+      expect(accepted.status).toBe(200);
+      const project = accepted.body as ProjectBody;
+      expect(project.stage).toBe('negotiating');
+      expect(project.milestones).toHaveLength(6);
+      expect(project.professor.email).toBe(professor.email);
+      expect((await send('get', orgProject, organization)).status).toBe(200);
+      expect(await organizationContact()).toMatchObject({ focalName: 'Olga' });
+      expect((await propose(professor, demandId, courseId)).status).toBe(422);
+
+      expect((await complete(professor, id, 'plan')).status).toBe(200);
+      expect((await complete(professor, id, 'kickoff')).status).toBe(200);
+      expect((await register(professor, id)).body).toMatchObject({
+        stage: 'registered',
+        sigaaCode: 'PJ-1',
+      });
+      const plan = { sections: [{ order: 1, text: 'novo' }] };
+      expect(
+        (await send('patch', `/projects/${id}/plan`, professor, plan)).status,
+      ).toBe(422);
+      expect((await teacherWithdraws(professor, id)).status).toBe(422);
+      expect((await organizationWithdraws(organization, id)).status).toBe(422);
+      expect(await menuOf(professor, organization)).toEqual([]);
+
+      await complete(professor, id, 'midterm');
+      await complete(professor, id, 'final');
+      const closed = await complete(professor, id, 'closing', {
+        outcome: { summary: 'Em uso', adoption: 'in_use' },
+      });
+      expect(closed.status).toBe(200);
+      const [backOnMenu] = await menuOf(professor, organization);
+      expect(backOnMenu).toMatchObject({
+        id: String(demandId),
+        status: 'open',
+        projectId: String(id),
+        myProposal: { id: String(id), stage: 'registered' },
+      });
+    });
+
+    it('turma recusada não propõe de novo; outra turma pode', async () => {
+      const { professor, organization, demandId, courseId, id } =
+        await sentProposal();
+
+      const refused = await refuse(organization, id, {
+        reason: 'Horário não bate.',
+      });
+
+      expect(refused.status).toBe(200);
+      expect(refused.body).toMatchObject({
+        stage: 'refused',
+        endedBy: 'organization',
+        endReason: 'Horário não bate.',
+      });
+      expect((await send('get', '/projects', professor)).body).toMatchObject([
+        { id, stage: 'refused', endedBy: 'organization' },
+      ]);
+      expect((await propose(professor, demandId, courseId)).status).toBe(422);
+      const other = await createCourse(professor);
+      expect((await propose(professor, demandId, other)).status).toBe(201);
+    });
+
+    it('desistência guarda autor e motivo, e o corpo é opcional', async () => {
+      const first = await sentProposal();
+      const withReason = await teacherWithdraws(first.professor, first.id, {
+        reason: 'Turma fechou.',
+      });
+      expect(withReason.status).toBe(204);
+      expect(
+        (await send('get', `/projects/${first.id}`, first.professor)).body,
+      ).toMatchObject({
+        stage: 'withdrawn',
+        endedBy: 'teacher',
+        endReason: 'Turma fechou.',
+      });
+
+      const second = await sentProposal();
+      const { organization, professor, id } = second;
+      expect((await organizationWithdraws(organization, id)).status).toBe(422);
+      expect((await teacherWithdraws(professor, id)).status).toBe(204);
+    });
+
+    it('recusa texto longo demais e pedido de terceiros', async () => {
+      const { professor, organization, demandId, id } = await sentProposal();
+      const long = await send('post', '/projects/proposals', professor, {
+        demandId,
+        courseId: await createCourse(professor),
+        message: 'x'.repeat(601),
+      });
+      expect(long.status).toBe(400);
+      const body = { reason: 'x'.repeat(501) };
+      expect((await refuse(organization, id, body)).status).toBe(400);
+      expect((await teacherWithdraws(professor, id, body)).status).toBe(400);
+      expect((await organizationWithdraws(organization, id, body)).status).toBe(
+        400,
+      );
+
+      const otherOrganization = await createOrganization(1);
+      const otherProfessor = await createProfessor();
+      expect((await accept(otherOrganization, id)).status).toBe(404);
+      expect((await refuse(otherOrganization, id)).status).toBe(404);
+      expect((await teacherWithdraws(otherProfessor, id)).status).toBe(404);
+      expect(await stageOf(id)).toBe(EstagioProjeto.ENVIADA);
+    });
+
+    it('não aceita depois do prazo do semestre', async () => {
+      const { organization, courseId, id } = await sentProposal();
+      await db.course.update({
+        where: { id: courseId },
+        data: { semester: LATE_SEMESTER },
+      });
+
+      expect((await accept(organization, id)).status).toBe(422);
+      expect(await stageOf(id)).toBe(EstagioProjeto.ENVIADA);
+    });
+  });
+
+  describe('limite', () => {
+    it('soma demandas diferentes, tira todas do cardápio e devolve quando abre lugar', async () => {
+      const professor = await createProfessor();
+      const organization = await createOrganization(2);
+      const demands: number[] = [];
+      const proposals: number[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        demands.push(await createDemand(organization));
+        const body = (
+          await propose(professor, demands[i], await createCourse(professor))
+        ).body as unknown;
+        proposals.push((body as ProjectBody).id);
+      }
+      // Proposta sem resposta não ocupa lugar.
+      expect(await menuOf(professor, organization)).toHaveLength(3);
+
+      expect((await accept(organization, proposals[0])).status).toBe(200);
+      expect(await menuOf(professor, organization)).toHaveLength(3);
+      expect((await accept(organization, proposals[1])).status).toBe(200);
+      expect(await menuOf(professor, organization)).toEqual([]);
+
+      const refused = await accept(organization, proposals[2]);
+      expect(refused.status).toBe(422);
+      expect(refused.body).toMatchObject({ message: LIMIT_REACHED });
+      expect(await stageOf(proposals[2])).toBe(EstagioProjeto.ENVIADA);
+
+      const watcher = await createProfessor();
+      const detail = (await send('get', `/demands/${demands[2]}`, watcher))
+        .body as unknown;
+      expect(detail).toMatchObject({ demand: { status: 'full' } });
+      expect((detail as { demand: DemandBody }).demand).not.toHaveProperty(
+        'myProposal',
+      );
+      expect(
+        (await send('post', `/demands/${demands[2]}/watch`, watcher)).body,
+      ).toMatchObject({ watching: true });
+      expect(
+        (await propose(watcher, demands[2], await createCourse(watcher)))
+          .status,
+      ).toBe(422);
+
+      const list = await send('get', '/org-portal/demands', organization);
+      expect(list.body).toContainEqual(
+        expect.objectContaining({
+          id: String(demands[2]),
+          stage: 'open',
+          onMenu: false,
+          proposals: [
+            expect.objectContaining({
+              id: String(proposals[2]),
+              slotsLeft: 0,
+            }),
+          ],
+        }),
+      );
+
+      expect(
+        (await organizationWithdraws(organization, proposals[0])).status,
+      ).toBe(200);
+      expect(await menuOf(professor, organization)).toHaveLength(3);
+      expect((await accept(organization, proposals[2])).status).toBe(200);
+    });
+
+    it('sem limite definido, vale uma turma por demanda', async () => {
+      const { professor, organization, demandId, id } =
+        await sentProposal(null);
+      const other = await createDemand(organization);
+      const rival = (
+        await propose(professor, demandId, await createCourse(professor))
+      ).body as unknown;
+
+      expect((await accept(organization, id)).status).toBe(200);
+
+      expect(await menuOf(professor, organization)).toMatchObject([
+        { id: String(other) },
+      ]);
+      expect(
+        (await accept(organization, (rival as ProjectBody).id)).status,
+      ).toBe(422);
+    });
+
+    it('a regra em função e o filtro do banco decidem igual', async () => {
+      const professor = await createProfessor();
+      const demandId = await createDemand(await createOrganization(1));
+      const courseId = await createCourse(professor);
+      for (const stage of Object.values(EstagioProjeto)) {
+        for (const doneAt of [null, new Date()]) {
+          const step = EtapaProjeto.ENCERRAMENTO;
+          await db.project.create({
+            data: {
+              demandId,
+              courseId,
+              title: 't',
+              stage,
+              milestones: { create: { step, dueAt: new Date(), doneAt } },
+            },
+          });
+        }
+      }
+      const all = await db.project.findMany({
+        where: { demandId },
+        include: { milestones: true },
+        orderBy: { id: 'asc' },
+      });
+      const filteredBy = async (where: Prisma.ProjectWhereInput) => {
+        const rows = await db.project.findMany({
+          where: { AND: [{ demandId }, where] },
+          orderBy: { id: 'asc' },
+        });
+        return rows.map(({ id }) => id);
+      };
+
+      expect(all).toHaveLength(10);
+      const counting = all.filter(countsTowardLimit).map(({ id }) => id);
+      const closed = all.filter(isClosed).map(({ id }) => id);
+      expect(counting).toHaveLength(3);
+      expect(closed).toHaveLength(1);
+      expect(await filteredBy(COUNTING_PROJECT)).toEqual(counting);
+      expect(await filteredBy(CLOSED_PROJECT)).toEqual(closed);
+    });
+  });
+
+  describe('corridas', () => {
+    async function waitForBlocked(count: number) {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const { rows } = await blocker.query<{ blocked: number }>(
+          `SELECT count(*)::int AS blocked FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if (rows[0].blocked >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`Não vi ${count} pedidos parados na trava.`);
+    }
+
+    /** Para os dois pedidos na trava da organização, na ordem dada, e solta. */
+    async function race(partnerId: number, first: Call, second: Call) {
+      await blocker.query('BEGIN');
+      try {
+        await blocker.query(
+          'SELECT id FROM partners WHERE id = $1 FOR UPDATE',
+          [partnerId],
+        );
+        const one = first();
+        await waitForBlocked(1);
+        const two = second();
+        await waitForBlocked(2);
+        await blocker.query('COMMIT');
+        return (await Promise.all([one, two])).map(({ status }) => status);
+      } catch (error) {
+        await blocker.query('ROLLBACK');
+        throw error;
+      }
+    }
+
+    /**
+     * Sem as travas da conta e da organização: os dois pedidos seguem juntos e
+     * leem o mesmo estado.
+     */
+    async function raceWithoutLock(_: number, first: Call, second: Call) {
+      let arrived = 0;
+      let release = () => {};
+      const both = new Promise<void>((resolve) => (release = resolve));
+      jest
+        .spyOn(activeAccount, 'withActiveAccount')
+        .mockImplementation((prisma, _userId, write) =>
+          prisma.$transaction(write),
+        );
+      jest.spyOn(locks, 'lockOrganization').mockImplementation(() => {
+        arrived += 1;
+        if (arrived === 2) release();
+        return both;
+      });
+      const responses = await Promise.all([first(), second()]);
+      jest.restoreAllMocks();
+      expect(arrived).toBe(2);
+      return responses.map(({ status }) => status);
+    }
+
+    interface Scenario {
+      partnerId: number;
+      calls: [Call, Call];
+      /** Confere o estado final. `statuses` vem na ordem de `calls`. */
+      isCoherent: (
+        statuses: number[],
+        secondCallFirst: boolean,
+      ) => Promise<boolean>;
+    }
+
+    const oneWins = (statuses: number[], success = 200) =>
+      [...statuses].sort().join() === [success, 422].join();
+
+    const SCENARIOS: Record<string, () => Promise<Scenario>> = {
+      'dois aceites no último lugar, em demandas diferentes': async () => {
+        const { professor, organization, id } = await sentProposal(1);
+        const rival = (
+          await propose(
+            professor,
+            await createDemand(organization),
+            await createCourse(professor),
+          )
+        ).body as unknown;
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => accept(organization, id),
+            () => accept(organization, (rival as ProjectBody).id),
+          ],
+          isCoherent: async (statuses) => {
+            const taken = await db.project.count({
+              where: {
+                demand: { partnerId: organization.id },
+                ...COUNTING_PROJECT,
+              },
+            });
+            return taken === 1 && oneWins(statuses);
+          },
+        };
+      },
+
+      'aceite contra desistência do docente': async () => {
+        const { professor, organization, id } = await sentProposal();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => accept(organization, id),
+            () => teacherWithdraws(professor, id),
+          ],
+          // Desistir vale antes e depois do aceite: o fim é sempre desistência,
+          // e quem chega depois dela não consegue mais aceitar.
+          isCoherent: async ([accepted, withdrawn], withdrewFirst) =>
+            withdrawn === 204 &&
+            accepted === (withdrewFirst ? 422 : 200) &&
+            (await stageOf(id)) === EstagioProjeto.DESISTIDA,
+        };
+      },
+
+      'aceite contra recusa': async () => {
+        const { organization, id } = await sentProposal();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => accept(organization, id),
+            () => refuse(organization, id),
+          ],
+          isCoherent: async (statuses) =>
+            oneWins(statuses) &&
+            (await stageOf(id)) ===
+              (statuses[0] === 200
+                ? EstagioProjeto.EM_NEGOCIACAO
+                : EstagioProjeto.RECUSADA),
+        };
+      },
+
+      'registro no SIGAA contra desistência da organização': async () => {
+        const { professor, organization, id } = await readyToRegister();
+        return {
+          partnerId: organization.id,
+          calls: [
+            () => register(professor, id),
+            () => organizationWithdraws(organization, id),
+          ],
+          isCoherent: async (statuses) =>
+            oneWins(statuses) &&
+            (await stageOf(id)) ===
+              (statuses[0] === 200
+                ? EstagioProjeto.REGISTRADA
+                : EstagioProjeto.DESISTIDA),
+        };
+      },
+
+      'clique duplo na proposta': async () => {
+        const { professor, organization, demandId } = await sentProposal();
+        const courseId = await createCourse(professor);
+        const call = () => propose(professor, demandId, courseId);
+        return {
+          partnerId: organization.id,
+          calls: [call, call],
+          isCoherent: async (statuses) =>
+            oneWins(statuses, 201) &&
+            (await db.project.count({ where: { demandId, courseId } })) === 1,
+        };
+      },
+    };
+
+    async function play(
+      runner: typeof race,
+      prepare: () => Promise<Scenario>,
+      secondCallFirst: boolean,
+    ): Promise<boolean> {
+      const { partnerId, calls, isCoherent } = await prepare();
+      const [a, b] = calls;
+      const statuses = secondCallFirst
+        ? (await runner(partnerId, b, a)).reverse()
+        : await runner(partnerId, a, b);
+      return isCoherent(statuses, secondCallFirst);
+    }
+
+    it.each(Object.entries(SCENARIOS))(
+      `%s: ${ROUNDS} rodadas, cada lado chegando primeiro em metade`,
+      async (_, prepare) => {
+        for (let round = 0; round < ROUNDS; round += 1) {
+          expect(await play(race, prepare, round % 2 === 1)).toBe(true);
+        }
+      },
+      60_000,
+    );
+
+    it.each(Object.entries(SCENARIOS))(
+      'controle, sem as travas: %s dá errado',
+      async (_, prepare) => {
+        const results: boolean[] = [];
+        for (let round = 0; round < ROUNDS; round += 1) {
+          results.push(await play(raceWithoutLock, prepare, false));
+        }
+        expect(results).toContain(false);
+      },
+      60_000,
+    );
+  });
+});

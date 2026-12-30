@@ -5,6 +5,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { TipoParceiro } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CLOSED_PROJECT } from '../projects/projects.rules';
 import { OrganizationsService } from './organizations.service';
 
 describe('OrganizationsService', () => {
@@ -16,6 +17,16 @@ describe('OrganizationsService', () => {
     partner: { findMany: fn(), findUnique: fn() },
     demand: { findMany: fn() },
     project: { findMany: fn() },
+  };
+
+  const closedProject = {
+    title: 'App',
+    outcomeSummary: null,
+    course: {
+      semester: '2026.1',
+      name: 'Extensão',
+      professor: { name: 'Paola' },
+    },
   };
 
   const partner = (overrides: Record<string, unknown> = {}) => ({
@@ -31,17 +42,10 @@ describe('OrganizationsService', () => {
     meetingCadence: null,
     onSiteVisit: null,
     demands: [
-      {
-        project: {
-          title: 'App',
-          outcomeSummary: null,
-          course: {
-            semester: '2026.1',
-            name: 'Extensão',
-            professor: { name: 'Paola' },
-          },
-        },
-      },
+      { id: 1, stage: 'PUBLICADA', projects: [closedProject] },
+      { id: 4, stage: 'PUBLICADA', projects: [] },
+      { id: 5, stage: 'PUBLICADA', projects: [] },
+      { id: 6, stage: 'RASCUNHO', projects: [] },
     ],
     ...overrides,
   });
@@ -52,11 +56,30 @@ describe('OrganizationsService', () => {
     course: { semester: '2026.2', name: 'Extensão' },
   };
 
+  // A demanda 5 já tem turma; sem limite definido, é uma por demanda.
+  const load = {
+    classLimit: null,
+    demands: [1, 4, 5, 6].map((id) => ({
+      id,
+      _count: { projects: id === 5 ? 1 : 0 },
+    })),
+  };
+
+  /** `list` lê os parceiros e depois as vagas, com `findMany` nos dois. */
+  const mockPartners = (rows: unknown[]) =>
+    prisma.partner.findMany
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce([load]);
+
   beforeEach(async () => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    prisma.partner.findMany.mockResolvedValue([load]);
     prisma.professor.findUnique.mockResolvedValue({ id: 1 });
     prisma.partner.findUnique.mockResolvedValue(partner());
-    prisma.demand.findMany.mockResolvedValue([{ id: 4, title: 'Demanda' }]);
+    prisma.demand.findMany.mockResolvedValue([
+      { id: 4, title: 'Demanda' },
+      { id: 5, title: 'Levada' },
+    ]);
     prisma.project.findMany.mockResolvedValue([]);
 
     const module = await Test.createTestingModule({
@@ -70,9 +93,7 @@ describe('OrganizationsService', () => {
 
   describe('list', () => {
     it('devolve rótulo, strings vazias no lugar de null, histórico e openDemands', async () => {
-      prisma.partner.findMany.mockResolvedValue([
-        { ...partner(), _count: { demands: 2 } },
-      ]);
+      mockPartners([partner()]);
 
       const [org] = await service.list();
 
@@ -98,17 +119,44 @@ describe('OrganizationsService', () => {
       });
     });
 
-    it('conta só demandas publicadas e sem projeto', async () => {
-      prisma.partner.findMany.mockResolvedValue([]);
+    it('pede ao banco só projeto encerrado para o histórico', async () => {
+      mockPartners([]);
+
       await service.list();
-      expect(
-        prisma.partner.findMany.mock.calls[0][0].select._count.select.demands
-          .where,
-      ).toEqual({ stage: 'PUBLICADA', project: null });
+
+      const { select } = prisma.partner.findMany.mock.calls[0][0];
+      expect(select.demands.select.projects.where).toEqual(CLOSED_PROJECT);
+    });
+
+    it('ordena o histórico do mais recente ao mais antigo', async () => {
+      const taken = (id: number, semester: string) => ({
+        ...closedProject,
+        id,
+        title: semester,
+        createdAt: new Date('2026-01-01'),
+        course: { ...closedProject.course, semester },
+      });
+      mockPartners([
+        partner({
+          demands: [
+            { stage: 'PUBLICADA', projects: [taken(1, '2025.2')] },
+            { stage: 'PUBLICADA', projects: [taken(2, '2026.2')] },
+            { stage: 'PUBLICADA', projects: [taken(3, '2026.1')] },
+          ],
+        }),
+      ]);
+
+      const [org] = await service.list();
+
+      expect(org.history.map((entry) => entry.semester)).toEqual([
+        '2026.2',
+        '2026.1',
+        '2025.2',
+      ]);
     });
 
     it('nunca seleciona campo sensível do parceiro', async () => {
-      prisma.partner.findMany.mockResolvedValue([]);
+      mockPartners([]);
       await service.list();
       const select = prisma.partner.findMany.mock.calls[0][0].select;
       for (const field of [
@@ -120,6 +168,14 @@ describe('OrganizationsService', () => {
       ]) {
         expect(select).not.toHaveProperty(field);
       }
+    });
+  });
+
+  describe('get — demandas no cardápio', () => {
+    it('lista só as que têm lugar', async () => {
+      const detail = await service.get('7', 3);
+
+      expect(detail.openDemands).toEqual([{ id: '4', title: 'Demanda' }]);
     });
   });
 
@@ -170,9 +226,10 @@ describe('OrganizationsService', () => {
       ]);
     });
 
-    it('considera principal ou co-docente da disciplina do projeto', async () => {
+    it('considera só turma aceita, do principal ou do co-docente', async () => {
       await service.get('7', 3);
       expect(prisma.project.findMany.mock.calls[0][0].where).toEqual({
+        stage: { in: ['EM_NEGOCIACAO', 'REGISTRADA'] },
         demand: { partnerId: 3 },
         course: {
           OR: [

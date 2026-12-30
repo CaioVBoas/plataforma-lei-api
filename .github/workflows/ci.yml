@@ -12,7 +12,7 @@ jobs:
     name: Lint, Test & Build (Node 22)
     runs-on: ubuntu-latest
 
-    # Postgres descartável só para testar as migrations (ver scripts/ci-migrations.sh).
+    # Postgres descartável para as migrations (scripts/ci-migrations.sh) e o e2e.
     services:
       postgres:
         image: postgres:16-alpine
@@ -65,6 +65,13 @@ jobs:
 
       - name: Migrations do zero, drift e seed
         run: bash scripts/ci-migrations.sh zero
+
+      # Usa o banco que o passo anterior acabou de migrar.
+      - name: Testes e2e
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/cimig_zero
+          JWT_SECRET: segredo-so-do-ci
+        run: npm run test:e2e
 
       - name: Migrations em upgrade sobre dados existentes
         run: bash scripts/ci-migrations.sh upgrade
