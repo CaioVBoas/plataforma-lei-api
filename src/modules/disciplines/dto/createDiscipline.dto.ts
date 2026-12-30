@@ -1,66 +1,36 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
-  ArrayMinSize,
-  IsArray,
-  IsIn,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsString,
   Min,
+  ValidateNested,
 } from 'class-validator';
-import { COURSE_LEVELS } from '../../../common/mappers/courseLevel.mapper';
-import type { CourseLevel } from '../../../common/mappers/courseLevel.mapper';
-import { trimText } from '../../../common/utils/trimText';
+import { CourseDatesDto } from './courseDates.dto';
 
 /**
- * `semester` e `coTeachers` não entram: o semestre vem do calendário corrente
- * no servidor e os co-docentes têm endpoints próprios.
+ * Nome, código e nível vêm do catálogo; o semestre, do calendário corrente; os
+ * co-docentes têm endpoints próprios.
  */
 export class CreateDisciplineDto {
-  @ApiProperty({ example: 'Projeto de Extensão em Software' })
-  @Transform(({ value }: { value: unknown }) => trimText(value))
+  @ApiProperty({
+    example: 'desenvolvimento-de-software',
+    description: 'Chave de uma cadeira aprovada para o docente.',
+  })
   @IsString()
-  @IsNotEmpty({ message: 'Informe o nome da turma.' })
-  name: string;
-
-  @ApiProperty({ example: 'IF1234' })
-  @Transform(({ value }: { value: unknown }) => trimText(value))
-  @IsString()
-  @IsNotEmpty({ message: 'Informe o código da cadeira.' })
-  code: string;
-
-  @ApiProperty({ enum: COURSE_LEVELS, example: 'intermediate' })
-  @IsIn(COURSE_LEVELS, { message: 'Nível inválido.' })
-  level: CourseLevel;
+  @IsNotEmpty({ message: 'Escolha uma cadeira.' })
+  courseKey: string;
 
   @ApiProperty({ minimum: 1, example: 40 })
   @IsInt()
   @Min(1, { message: 'A turma precisa ter ao menos um estudante.' })
   students: number;
 
-  @ApiProperty({
-    minimum: 1,
-    example: 5,
-    description: 'Não pode exceder `students`.',
-  })
-  @IsInt()
-  @Min(1, { message: 'O tamanho da equipe precisa ser de ao menos 1.' })
-  teamSize: number;
-
-  @ApiProperty({
-    type: [String],
-    minItems: 1,
-    example: ['React', 'Design de interfaces'],
-    description:
-      'Obrigatório: alimenta a compatibilidade com as demandas. Nomes fora do catálogo são criados.',
-  })
-  @IsArray()
-  @ArrayMinSize(1, { message: 'Informe ao menos uma competência.' })
-  @Transform(({ value }: { value: unknown }) =>
-    Array.isArray(value) ? value.map((item) => trimText(item)) : value,
-  )
-  @IsString({ each: true })
-  @IsNotEmpty({ each: true, message: 'Competência não pode ser vazia.' })
-  skills: string[];
+  @ApiProperty({ type: CourseDatesDto })
+  @IsObject({ message: 'Informe as datas da turma.' })
+  @ValidateNested()
+  @Type(() => CourseDatesDto)
+  dates: CourseDatesDto;
 }

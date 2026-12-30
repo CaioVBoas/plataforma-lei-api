@@ -2,12 +2,36 @@ import 'dotenv/config';
 import { PrismaClient, PapelUsuario, SituacaoCadastro, NivelCurso, TipoParceiro, ViabilidadeEscopo, EtapaSubmissao, EstagioProjeto, EtapaProjeto } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import * as bcrypt from 'bcryptjs';
-import { toDay } from '../src/common/utils/recifeDay';
+import { recifeDay } from '../src/common/utils/recifeDay';
+import { effectiveDates } from '../src/modules/calendar/courseDates';
 import { buildAcceptedProject } from '../src/modules/projects/projects.rules';
 import {
   importCalendars,
   readCalendars,
 } from '../src/modules/calendar/calendarImport';
+
+const DEMO_COURSE_NAME = 'Desenvolvimento de Software';
+// A primeira é a da turma de demonstração
+const DEMO_CATALOG_KEYS = [
+  'desenvolvimento-de-software',
+  'banco-de-dados',
+  'visualizacao-de-dados',
+];
+
+/**
+ * Datas da turma de demonstração, contadas de hoje ou do início do semestre, o
+ * que vier depois: propor e aceitar funcionam sem depender do calendário.
+ */
+function demoCourseDates(startsAt: Date) {
+  const base = Math.max(startsAt.getTime(), Date.parse(recifeDay(new Date())));
+  const after = (days: number) => new Date(base + days * 86_400_000);
+  return {
+    linkDeadline: after(40),
+    midtermAt: after(70),
+    finalAt: after(110),
+    endsAt: after(120),
+  };
+}
 
 // Prisma 7 exige driver adapter, igual ao PrismaService da aplicação.
 const prisma = new PrismaClient({
@@ -130,27 +154,62 @@ async function main() {
   }
   console.log('Competências cadastradas:', skillNames.length);
 
-  // 6. Disciplina lecionada por Paola no semestre vigente
+  // 6. Cadeiras aprovadas e turma de Paola no semestre vigente. Sem o catálogo
+  // importado, a turma nasce sem cadeira; rodar o seed depois faz o vínculo.
   if (teacherUser.professor) {
-    const course = await prisma.course.upsert({
-      where: {
-        professorId_code_semester: {
-          professorId: teacherUser.professor.id,
-          code: 'IF682',
-          semester: calendar.semester,
+    const professorId = teacherUser.professor.id;
+    const catalog = await prisma.catalogCourse.findMany({
+      where: { key: { in: DEMO_CATALOG_KEYS } },
+      select: { id: true, key: true, code: true },
+    });
+    for (const { id: catalogCourseId } of catalog) {
+      await prisma.professorCatalogCourse.upsert({
+        where: {
+          professorId_catalogCourseId: { professorId, catalogCourseId },
         },
-      },
-      update: {},
-      create: {
-        professorId: teacherUser.professor.id,
-        name: 'Desenvolvimento de Software',
-        code: 'IF682',
+        update: { status: SituacaoCadastro.APROVADO },
+        create: {
+          professorId,
+          catalogCourseId,
+          status: SituacaoCadastro.APROVADO,
+        },
+      });
+    }
+
+    const demo = catalog.find(({ key }) => key === DEMO_CATALOG_KEYS[0]);
+    const catalogData = demo && { catalogCourseId: demo.id, code: demo.code };
+    const existing = await prisma.course.findFirst({
+      where: {
+        professorId,
         semester: calendar.semester,
-        enrolledStudents: 35,
-        teamSize: 5,
-        expectedLevel: NivelCurso.INTERMEDIARIO,
+        OR: [
+          { name: DEMO_COURSE_NAME },
+          ...(demo ? [{ catalogCourseId: demo.id }] : []),
+        ],
       },
     });
+    const dates = demoCourseDates(calendar.startsAt);
+    const course = existing
+      ? await prisma.course.update({
+          where: { id: existing.id },
+          data: {
+            ...(!existing.catalogCourseId && catalogData),
+            ...(!effectiveDates(existing, calendar) && dates),
+          },
+        })
+      : await prisma.course.create({
+          data: {
+            professorId,
+            name: DEMO_COURSE_NAME,
+            code: 'IF682',
+            ...catalogData,
+            ...dates,
+            semester: calendar.semester,
+            enrolledStudents: 35,
+            teamSize: 5,
+            expectedLevel: NivelCurso.INTERMEDIARIO,
+          },
+        });
     const courseSkillNames = [
       'React',
       'TypeScript',
@@ -219,9 +278,14 @@ async function main() {
   // 8. Uma proposta esperando resposta, uma em negociação e um projeto registrado.
   // Com as duas últimas, o Hospital (limite de 3 turmas) ainda tem um lugar.
   const course = await prisma.course.findFirst({
-    where: { code: 'IF682', semester: '2026.2', professorId: teacherUser.professor?.id },
+    where: {
+      professorId: teacherUser.professor?.id,
+      semester: calendar.semester,
+      name: DEMO_COURSE_NAME,
+    },
   });
-  if (partnerUser.partner && course) {
+  const courseDates = course && effectiveDates(course, calendar);
+  if (partnerUser.partner && course && courseDates) {
     const examples = [
       {
         title: 'Aviso de vagas remanescentes de consulta',
@@ -242,7 +306,7 @@ async function main() {
         done: [EtapaProjeto.PLANO, EtapaProjeto.KICKOFF, EtapaProjeto.SIGAA],
       },
     ];
-    const acceptedAt = new Date('2026-08-24T12:00:00Z');
+    const acceptedAt = new Date();
 
     for (const { title, problem, stage, done } of examples) {
       const existing = await prisma.demand.findFirst({
@@ -260,7 +324,13 @@ async function main() {
         meetingCadence: 'Quinzenal, por vídeo',
       };
       const teams = 2;
-      const accepted = buildAcceptedProject(acceptedAt, calendar, demand, course, teams);
+      const accepted = buildAcceptedProject(
+        acceptedAt,
+        { startsAt: calendar.startsAt, ...courseDates },
+        demand,
+        course,
+        teams,
+      );
       await prisma.demand.create({
         data: {
           ...demand,
@@ -279,15 +349,15 @@ async function main() {
               stage,
               message: 'A turma já fez um painel parecido e pode começar pelo levantamento.',
               messageAuthorId: course.professorId,
-              createdAt: new Date('2026-08-20T12:00:00Z'),
+              createdAt: acceptedAt,
               ...(stage === EstagioProjeto.REGISTRADA && { sigaaCode: 'PJ-DEMO-001' }),
               ...(stage !== EstagioProjeto.ENVIADA && {
                 ...accepted,
                 milestones: {
                   create: accepted.milestones.create.map((milestone) => ({
                     ...milestone,
-                    doneAt: done.some((step) => step === milestone.step) 
-                      ? new Date(`${toDay(milestone.dueAt)}T12:00:00Z`)
+                    doneAt: done.some((step) => step === milestone.step)
+                      ? acceptedAt
                       : null,
                   })),
                 },

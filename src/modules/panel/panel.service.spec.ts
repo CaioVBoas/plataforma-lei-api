@@ -26,8 +26,15 @@ describe('PanelService', () => {
             doneAt: null,
           })),
           course: {
+            linkDeadline: null,
+            midtermAt: null,
+            finalAt: null,
+            endsAt: null,
             calendar: {
               startsAt: new Date('2026-08-03'),
+              linkDeadline: new Date('2026-09-12'),
+              midtermAt: new Date('2026-10-09'),
+              finalAt: new Date('2026-11-27'),
               endsAt: new Date('2026-12-04'),
             },
           },

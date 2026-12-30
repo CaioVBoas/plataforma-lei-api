@@ -115,7 +115,7 @@ function toOrgResponse(project: OrgProject) {
       deliveryComment,
       pausedAt,
     }),
-    course: { name, code, semester },
+    course: { name, code: code ?? '', semester },
     professor: {
       name: teacher.name,
       ...(linked && {
@@ -175,19 +175,15 @@ export class OrgPortalService {
           'O limite de turmas de vocês já foi atingido. Um lugar volta quando um projeto termina ou uma turma desiste.',
         );
       }
-      const now = new Date();
-      const calendar = await requireOpenSemester(
-        tx,
-        project.course.semester,
-        now,
-      );
       const { demand, course } = await tx.project.findUniqueOrThrow({
         where: { id },
         select: { demand: true, course: true },
       });
+      const now = new Date();
+      const dates = await requireOpenSemester(tx, course, now);
       return {
         stage,
-        ...buildAcceptedProject(now, calendar, demand, course, project.teams),
+        ...buildAcceptedProject(now, dates, demand, course, project.teams),
       };
     };
     return this.changeProject(userId, id, accept, 'proposal_accepted');

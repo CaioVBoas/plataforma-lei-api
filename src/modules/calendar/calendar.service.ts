@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { recifeDay } from '../../common/utils/recifeDay';
+import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { SemesterCalendarDto } from './dto/semesterCalendar.dto';
 
@@ -33,16 +33,11 @@ export class CalendarService {
     return {
       id: calendar.semester,
       startsAt: toDay(calendar.startsAt),
-      endsAt: toDay(calendar.endsAt),
-      linkDeadline: toDay(calendar.linkDeadline),
-      midtermAt: toDay(calendar.midtermAt),
-      finalAt: toDay(calendar.finalAt),
+      endsAt: calendar.endsAt && toDay(calendar.endsAt),
+      linkDeadline: calendar.linkDeadline && toDay(calendar.linkDeadline),
+      midtermAt: calendar.midtermAt && toDay(calendar.midtermAt),
+      finalAt: calendar.finalAt && toDay(calendar.finalAt),
       today: recifeDay(new Date()),
     };
   }
-}
-
-/** As datas do calendário são gravadas à meia-noite UTC: o dia é o da data UTC. */
-function toDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
 }

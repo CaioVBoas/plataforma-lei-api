@@ -10,6 +10,7 @@ import { withActiveAccount } from '../../common/utils/activeAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
 import { toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
+import { requireCourseDates } from '../calendar/courseDates';
 import { isLinked, isRegistered } from '../projects/projects.rules';
 import { lockOrganization } from '../projects/projects.locks';
 import { PanelDto } from './dto/panel.dto';
@@ -165,9 +166,10 @@ export class PanelService {
         'Não há calendário acadêmico para o semestre da turma.',
       );
     }
+    const { endsAt } = requireCourseDates(project.course, calendar);
     const problem = calendarProblem(
       dates,
-      { start: toDay(calendar.startsAt), end: toDay(calendar.endsAt) },
+      { start: toDay(calendar.startsAt), end: toDay(endsAt) },
       changed,
     );
     if (problem) throw new BusinessRuleException(problem);

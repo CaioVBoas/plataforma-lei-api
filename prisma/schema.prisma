@@ -118,10 +118,11 @@ model AcademicCalendar {
   id           Int      @id @default(autoincrement())
   semester     String   @unique
   startsAt     DateTime
-  endsAt       DateTime
-  linkDeadline DateTime
-  midtermAt    DateTime
-  finalAt      DateTime
+  // Nulas quando cada turma define as suas; vêm as quatro ou nenhuma
+  endsAt       DateTime?
+  linkDeadline DateTime?
+  midtermAt    DateTime?
+  finalAt      DateTime?
   isCurrent    Boolean  @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -270,7 +271,15 @@ model Course {
   id               Int        @id @default(autoincrement())
   professorId      Int
   name             String
-  code             String
+  // Nem toda cadeira do catálogo tem código
+  code             String?
+  // Nulo nas turmas anteriores ao cadastro pelo catálogo
+  catalogCourseId  Int?
+  // Datas da turma; nulas, valem as do calendário
+  linkDeadline     DateTime?
+  midtermAt        DateTime?
+  finalAt          DateTime?
+  endsAt           DateTime?
   semester         String
   enrolledStudents Int
   teamSize         Int        @default(5)
@@ -282,12 +291,14 @@ model Course {
 
   professor  Professor         @relation("MainProfessor", fields: [professorId], references: [id], onDelete: Cascade)
   calendar   AcademicCalendar? @relation(fields: [semester], references: [semester])
+  catalogCourse CatalogCourse? @relation(fields: [catalogCourseId], references: [id], onDelete: Restrict)
   coTeachers CourseProfessor[]
   skills     CourseSkill[]
   projects   Project[]
   matches    DemandMatch[]
 
   @@unique([professorId, code, semester])
+  @@unique([professorId, catalogCourseId, semester])
   @@map("courses")
 }
 
@@ -729,7 +740,7 @@ model AiRun {
 // Catálogo de Cadeiras (PPCs dos cursos do CIn)
 // ---------------------------------------------------------------------------
 
-// Carregado de prisma/data/courseCatalog.json. Não se liga a Course, que é a turma do semestre.
+// Carregado de prisma/data/courseCatalog.json. `Course` é a turma do semestre.
 model CatalogCourse {
   id               Int      @id @default(autoincrement())
   // Identificador estável da importação: a maioria das cadeiras não tem código no PPC
@@ -752,6 +763,7 @@ model CatalogCourse {
 
   demands    DemandCatalogCourse[]
   professors ProfessorCatalogCourse[]
+  courses    Course[]
 
   @@map("catalog_courses")
 }

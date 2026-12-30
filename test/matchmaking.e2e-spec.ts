@@ -210,7 +210,8 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
   const partnerIds: number[] = [];
   const professorIds: number[] = [];
   const mails: SendMailOptions[] = [];
-  let deadline: { semester: string; linkDeadline: Date } | undefined;
+  let deadline: { semester: string; linkDeadline: Date | null } | undefined;
+  const catalogKeys: string[] = [];
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
@@ -296,6 +297,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     });
     await db.partner.deleteMany({ where: { id: { in: partnerIds } } });
     await db.user.deleteMany({ where: { id: { in: userIds } } });
+    await db.catalogCourse.deleteMany({ where: { key: { in: catalogKeys } } });
     await app.close();
   });
 
@@ -377,22 +379,69 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     return { status: response.status, body: response.body as unknown };
   };
 
+  /** Cadeira só do ensaio, aprovada para o docente. */
+  async function approveCadeira(token: string): Promise<string> {
+    const key = `e2e-match-${randomUUID()}`;
+    catalogKeys.push(key);
+    const { sub } = app.get(JwtService).decode<{ sub: string }>(token);
+    const professor = await db.professor.findUniqueOrThrow({
+      where: { userId: Number(sub) },
+    });
+    await db.catalogCourse.create({
+      data: {
+        key,
+        name: key,
+        workloadHours: 60,
+        programs: [],
+        sourceProgram: 'CC',
+        sourcePage: 1,
+        professors: {
+          create: { professorId: professor.id, status: 'APROVADO' },
+        },
+      },
+    });
+    return key;
+  }
+
+  /**
+   * Turma com nome e competências à escolha, como as anteriores ao catálogo:
+   * criada pela API e solta da cadeira.
+   */
   async function createCourse(
     name = 'Turma do ensaio',
     change: object = {},
     as = teacher,
   ): Promise<number> {
+    const { startsAt } = await db.academicCalendar.findFirstOrThrow({
+      where: { isCurrent: true },
+    });
+    const base = Math.max(startsAt.getTime(), Date.now());
+    const day = new Date(base + 30 * 86_400_000).toISOString().slice(0, 10);
     const { status, body } = await call('post', '/disciplines', as, {
+      courseKey: await approveCadeira(as.token),
+      students: 20,
+      dates: {
+        linkDeadline: day,
+        midtermAt: day,
+        finalAt: day,
+        endsAt: day,
+      },
+    });
+    expect(status).toBe(201);
+    const id = Number((body as { id: string }).id);
+    await db.course.update({
+      where: { id },
+      data: { catalogCourseId: null },
+    });
+    const patched = await call('patch', `/disciplines/${id}`, as, {
       name,
       code: randomUUID().slice(0, 8),
       level: 'advanced',
-      students: 20,
-      teamSize: 5,
       skills: [SKILL],
       ...change,
     });
-    expect(status).toBe(201);
-    return Number((body as { id: string }).id);
+    expect(patched.status).toBe(200);
+    return id;
   }
 
   const patchCourse = async (id: number, change: object) => {
