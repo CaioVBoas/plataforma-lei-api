@@ -62,7 +62,7 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, quatro demandas publicadas (uma livre, uma com proposta esperando resposta, uma em negociação e uma com projeto registrado) e três contas, todas com a senha `Senha123!`:
+O seed cria o calendário, uma turma com datas próprias, quatro demandas publicadas (uma livre, uma com proposta esperando resposta, uma em negociação e uma com projeto registrado) e três contas, todas com a senha `Senha123!`:
 
 | Papel                            | E-mail                              |
 | -------------------------------- | ----------------------------------- |
@@ -78,13 +78,9 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{
 
 A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-> O semestre vigente vem do [calendário](#calendário-acadêmico). Se o prazo de vínculo dele já passou, propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed ou a importação de novo restaura a data do arquivo):
+> As datas da turma de demonstração são contadas de hoje ou do início do semestre, o que vier depois. Para testar a proposta, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
 >
-> ```bash
-> docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE \"isCurrent\""
-> ```
->
-> Depois, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
+> A docente só ganha as cadeiras aprovadas, necessárias para cadastrar turma nova, se o [catálogo](#catálogo-de-cadeiras) já estiver importado. Importe-o e rode o seed de novo.
 
 ### Catálogo de cadeiras
 
@@ -99,11 +95,11 @@ npm run catalog:import                                        # no host
 docker compose exec api node dist/prisma/importCourseCatalog.js   # no container, inclusive em produção
 ```
 
-O catálogo dá contexto à [triagem](#triagem). `GET /course-catalog/options` lista as cadeiras para o cadastro do docente. Ainda não se liga às turmas (`Course`).
+O catálogo dá contexto à [triagem](#triagem). `GET /course-catalog/options` lista as cadeiras para o cadastro do docente. A [turma](#turmas) é criada a partir de uma cadeira aprovada para ele.
 
 ## Calendário acadêmico
 
-Os semestres e prazos ficam em [`prisma/data/academicCalendars.json`](prisma/data/academicCalendars.json). Cada item tem `semester` (como `2027.1`), `current` e as datas `AAAA-MM-DD`, nesta ordem: `startsAt`, `linkDeadline`, `midtermAt`, `finalAt`, `endsAt`. Exatamente um item leva `"current": true`.
+Os semestres e prazos ficam em [`prisma/data/academicCalendars.json`](prisma/data/academicCalendars.json). Cada item tem `semester` (como `2027.1`), `current` e as datas `AAAA-MM-DD`, nesta ordem: `startsAt`, `linkDeadline`, `midtermAt`, `finalAt`, `endsAt`. Só `startsAt` é obrigatória: as outras quatro vêm todas ou nenhuma, e sem elas cada turma define as suas (`GET /calendar/current` as devolve como `null`). Exatamente um item leva `"current": true`.
 
 Depois de mudar o arquivo:
 
@@ -113,6 +109,15 @@ docker compose exec api node dist/src/modules/calendar/importCalendar.cli.js    
 ```
 
 A importação atualiza cada semestre pelo nome, sem duplicar, e deixa só o marcado como vigente. Um erro no arquivo diz o semestre e a data, e nada é gravado. Semestre que saiu do arquivo continua no banco. Mudar datas não altera as etapas de projetos que já existem. Na imagem, o arquivo vai junto do build: para mudar uma data em produção, gere a imagem de novo. O seed de demonstração usa o mesmo arquivo.
+
+## Turmas
+
+`POST /disciplines` recebe `courseKey` (uma cadeira aprovada para o docente), `students` e `dates` (`linkDeadline`, `midtermAt`, `finalAt` e `endsAt`, em `AAAA-MM-DD`). Nome e código vêm do catálogo, a altura vem do período mais cedo da cadeira (até o 3º, `intro`; até o 6º, `intermediate`; depois, `advanced`; sem período, `intermediate`), a equipe tem até 5 pessoas e as competências começam vazias. Cada docente tem uma turma por cadeira em cada semestre.
+
+- As datas ficam entre o início do semestre e um ano depois dele, nessa ordem. O prazo do SIGAA não pode ser anterior a hoje quando é definido ou mudado.
+- O que vale para a turma é a data dela e, sem ela, a do calendário ([`courseDates.ts`](src/modules/calendar/courseDates.ts)). Faltando alguma, propor e aceitar respondem `422`.
+- Mudar as datas da turma não altera as etapas de projetos já aceitos.
+- Turmas anteriores a este cadastro não têm cadeira: seguem com as datas do calendário, e nome e código continuam editáveis.
 
 ## Aceite dos termos
 
@@ -402,7 +407,7 @@ docker compose exec api node dist/src/cli/recalculateMatches.js  # no container
 
 Como o match funciona por dentro:
 
-- A ementa vem do catálogo, pela cadeira com o mesmo nome da turma, sem diferença de acento nem caixa. Quando o texto muda de um curso para outro, só entram os trechos comuns a todos. Sem cadeira ou sem trecho comum, valem as competências e a descrição da turma, e o motivo não pode falar em ementa.
+- A ementa vem do catálogo, pela cadeira da turma. Turma sem cadeira usa a que tem o mesmo nome, sem diferença de acento nem caixa. Quando o texto muda de um curso para outro, só entram os trechos comuns a todos. Sem cadeira ou sem trecho comum, valem as competências e a descrição da turma, e o motivo não pode falar em ementa.
 - A IA copia o assunto em que se baseou, e a API confere se ele está na ementa ou nas competências daquela turma e no motivo. Turma que não passa fica sem match.
 - O nível não vai à IA: turma abaixo do nível pedido é sempre `weak`.
 - Falha da IA volta em `failure`, com `matches` vazio.
@@ -430,7 +435,7 @@ Como o match funciona por dentro:
 | **Avise-me**               | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Quando abre um lugar, quem marcou recebe um [e-mail de aviso](#e-mails-de-aviso)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `POST /demands/:id/watch`                                                               |
 | **Proposta**               | O docente oferece uma turma para a demanda. A organização aceita ou recusa. Várias propostas convivem na mesma demanda, e um docente não vê as dos outros. Turma recusada não propõe de novo para a mesma demanda                                                                                                                                                                                                                                                                                                                                                                                                                            | `Project` com `stage` `ENVIADA`, `EM_NEGOCIACAO`, `RECUSADA` ou `DESISTIDA`             |
 | **Projeto**                | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `Project` com `stage` `REGISTRADA`                                                      |
-| **Etapas**                 | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`projects.steps.ts`](src/modules/projects/projects.steps.ts)                           |
+| **Etapas**                 | Marcos do projeto, concluídos em ordem, com prazos calculados das datas da turma a partir do aceite                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | [`projects.steps.ts`](src/modules/projects/projects.steps.ts)                           |
 | **Plano SIGAA**            | Texto da proposta de extensão, pré-preenchido no aceite. Trava quando a etapa do SIGAA é concluída                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts)        |
 | **Painel**                 | O que os dois lados combinam depois do aceite: escopo, entregáveis e datas, com histórico e pedidos de ajuste da organização                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `PanelChange`, `PanelRequest`, [`panel.service.ts`](src/modules/panel/panel.service.ts) |
 | **Co-docente**             | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `CourseProfessor`                                                                       |
