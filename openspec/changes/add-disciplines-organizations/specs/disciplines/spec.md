@@ -36,7 +36,7 @@ O sistema SHALL expor `GET /disciplines/:id`, com competências (nomes) e co-doc
 
 ### Requirement: Cadastro de disciplina
 
-O sistema SHALL expor `POST /disciplines`, criando a turma no semestre do calendário com `isCurrent = true` e vinculando as competências de forma atômica, e responder `201` com `DisciplineDto`. `semester` e `coTeachers` SHALL NOT ser aceitos no corpo. O contrato SHALL usar `level`, `students` e `projectSlots`, com `level` em `intro|intermediate|advanced`.
+O sistema SHALL expor `POST /disciplines`, criando a turma no semestre do calendário com `isCurrent = true` e vinculando as competências de forma atômica, e responder `201` com `DisciplineDto`. `semester` e `coTeachers` SHALL NOT ser aceitos no corpo. O contrato SHALL usar `level` e `students`, com `level` em `intro|intermediate|advanced`.
 
 #### Scenario: Cadastro bem-sucedido
 - **WHEN** o corpo é válido
@@ -52,7 +52,7 @@ O sistema SHALL expor `POST /disciplines`, criando a turma no semestre do calend
 
 ### Requirement: Validação de disciplina
 
-O sistema SHALL rejeitar com `400`: `name` vazio; `students < 1`; `teamSize < 1`; `teamSize > students` ("O tamanho da equipe precisa caber na turma."); `projectSlots < 1`; `skills` vazio.
+O sistema SHALL rejeitar com `400`: `name` vazio; `students < 1`; `teamSize < 1`; `teamSize > students` ("O tamanho da equipe precisa caber na turma."); `skills` vazio.
 
 #### Scenario: Equipe maior que a turma
 - **WHEN** `teamSize` é maior que `students`
@@ -68,11 +68,7 @@ O sistema SHALL rejeitar com `400`: `name` vazio; `students < 1`; `teamSize < 1`
 
 ### Requirement: Atualização de disciplina
 
-O sistema SHALL expor `PATCH /disciplines/:id` com campos parciais, revinculando as competências em transação quando `skills` vier no corpo. A validação de `teamSize` SHALL considerar os valores resultantes (enviados ou existentes). O sistema SHALL responder `409` quando `projectSlots < activeProjects` ("A disciplina já tem N projetos em curso. As vagas não podem ficar abaixo disso."). Co-docente SHALL poder editar.
-
-#### Scenario: Vagas abaixo dos projetos em curso
-- **WHEN** a disciplina tem 2 projetos ativos e `projectSlots` é `1`
-- **THEN** responde `409`
+O sistema SHALL expor `PATCH /disciplines/:id` com campos parciais, revinculando as competências em transação quando `skills` vier no corpo. A validação de `teamSize` SHALL considerar os valores resultantes (enviados ou existentes). A turma não tem limite de projetos. Co-docente SHALL poder editar.
 
 #### Scenario: Revincular competências
 - **WHEN** `skills` vem no corpo

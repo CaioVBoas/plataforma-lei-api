@@ -42,6 +42,12 @@ enum EtapaSubmissao {
   PUBLICADA
 }
 
+/// Por que a triagem devolveu a demanda para a organização.
+enum TipoRevisao {
+  PERGUNTA
+  BARRADA
+}
+
 enum AdocaoResultado {
   EM_USO
   PARCIAL
@@ -55,6 +61,47 @@ enum EtapaProjeto {
   PARCIAL
   FINAL
   ENCERRAMENTO
+}
+
+enum TipoExecucaoIa {
+  TRIAGEM
+  MATCH
+  INDICACAO
+  TRADUCAO
+}
+
+enum StatusExecucaoIa {
+  OK
+  ERRO_PROVEDOR
+  SAIDA_INVALIDA
+}
+
+/// Quanto o assunto de uma turma combina com uma demanda.
+enum ForcaMatch {
+  FORTE
+  BOA
+  FRACA
+}
+
+enum EstagioProjeto {
+  ENVIADA
+  EM_NEGOCIACAO
+  REGISTRADA
+  RECUSADA
+  DESISTIDA
+}
+
+enum ParteProjeto {
+  DOCENTE
+  ORGANIZACAO
+}
+
+enum CampoPainel {
+  ESCOPO
+  ENTREGAVEIS
+  KICKOFF
+  PARCIAL
+  FINAL
 }
 
 // ---------------------------------------------------------------------------
@@ -95,8 +142,28 @@ model User {
   partner   Partner?
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
+  emailNotices      EmailNotice[]
 
   @@map("users")
+}
+
+/// Fila de e-mails de aviso. O endereço não é guardado: sai da conta no envio.
+model EmailNotice {
+  id            Int       @id @default(autoincrement())
+  kind          String
+  userId        Int
+  payload       Json
+  dedupeKey     String    @unique
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  sentAt        DateTime?
+  failedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt, failedAt, nextAttemptAt])
+  @@map("email_notices")
 }
 
 model Professor {
@@ -116,10 +183,12 @@ model Professor {
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   courses         Course[]           @relation("MainProfessor")
   coTaughtCourses CourseProfessor[]
-  reservedDemands Demand[]           @relation("DemandReservation")
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
+  matchJobs       MatchJob[]
+  messagesWritten Project[]          @relation("MessageAuthor")
+  reasonsWritten  Project[]          @relation("EndReasonAuthor")
 
   @@map("professors")
 }
@@ -138,25 +207,29 @@ model Student {
 }
 
 model Partner {
-  id             Int          @id @default(autoincrement())
-  userId         Int?         @unique
-  name           String
-  type           TipoParceiro
-  location       String?
-  about          String?      @db.Text
-  audience       String?
-  site           String?
-  meetingCadence String?
-  onSiteVisit    String?
-  logo           String?      @db.Text
-  cover          String?      @db.Text
-  focalName      String?
-  focalRole      String?
-  phone          String?
-  channel        String?      @default("E-mail")
+  id               Int          @id @default(autoincrement())
+  userId           Int?         @unique
+  name             String
+  type             TipoParceiro
+  location         String?
+  about            String?      @db.Text
+  audience         String?
+  site             String?
+  meetingCadence   String?
+  onSiteVisit      String?
+  logo             String?      @db.Text
+  cover            String?      @db.Text
+  focalName        String?
+  focalRole        String?
+  phone            String?
+  channel          String?      @default("E-mail")
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
-  contactEmail   String?
-  tutorialSeen   Boolean      @default(false)
+  contactEmail     String?
+  tutorialSeen     Boolean      @default(false)
+  // Só quem excluiu a conta tem data; a pré-cadastrada pelo L.E.I. fica nula
+  accountDeletedAt DateTime?
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit       Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -180,7 +253,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -191,6 +263,7 @@ model Course {
   coTeachers CourseProfessor[]
   skills     CourseSkill[]
   projects   Project[]
+  matches    DemandMatch[]
 
   @@unique([professorId, code, semester])
   @@map("courses")
@@ -253,45 +326,60 @@ model CourseSkill {
 // ---------------------------------------------------------------------------
 
 model Demand {
-  id                    Int               @id @default(autoincrement())
-  partnerId             Int
-  title                 String
-  problem               String            @db.Text
-  description           String            @db.Text
-  affectedAudience      String
-  expectedOutcome       String?           @db.Text
-  location              String?
-  since                 String?
-  level                 NivelCurso        @default(INTERMEDIARIO)
-  scopeFit              ViabilidadeEscopo @default(CABE_NO_SEMESTRE)
-  scopeNote             String?           @db.Text
-  meetingCadence        String?
-  constraints           String[]
-  offers                String[]
+  id               Int               @id @default(autoincrement())
+  partnerId        Int
+  title            String
+  problem          String            @db.Text
+  description      String            @db.Text
+  affectedAudience String
+  expectedOutcome  String?           @db.Text
+  location         String?
+  since            String?
+  level            NivelCurso        @default(INTERMEDIARIO)
+  scopeFit         ViabilidadeEscopo @default(CABE_NO_SEMESTRE)
+  scopeNote        String?           @db.Text
+  meetingCadence   String?
+  constraints      String[]
+  offers           String[]
 
   // Triagem e ciclo de vida
-  stage                 EtapaSubmissao    @default(PUBLICADA)
-  submittedAt           DateTime?
-  reviewNote            String?           @db.Text
-  reviewedBy            String?
-  reviewedAt            DateTime?
-  publishedAt           DateTime?
+  stage          EtapaSubmissao @default(PUBLICADA)
+  submittedAt    DateTime?
+  reviewNote     String?        @db.Text
+  reviewKind     TipoRevisao?
+  /// Quando e a que texto a organização consentiu no último envio.
+  consentAt      DateTime?
+  consentVersion String?
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  publishedAt    DateTime?
 
-  // Reserva do Cardápio
-  reservedByProfessorId Int?
-  reservationDeadline   DateTime?
+  // Escrito pela triagem ao publicar, para o docente
+  risks       String[]
+  /// Limites que a organização contou, em texto. `constraints` guarda códigos.
+  limitations String[]
+  triageRunId Int?
+  /// "O que acontece hoje" sem as pessoas que a triagem encontrou. É o que o
+  /// match lê: `description` guarda o texto como a organização escreveu.
+  anonymousDescription String? @db.Text
 
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  reservedByProfessor Professor?         @relation("DemandReservation", fields: [reservedByProfessorId], references: [id])
-  skills              DemandSkill[]
-  references          Reference[]
-  questions           DemandQuestion[]
-  watchers            DemandWatcher[]
-  invitations         DemandInvitation[]
-  project             Project?
+  partner          Partner               @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  skills           DemandSkill[]
+  references       Reference[]
+  questions        DemandQuestion[]
+  watchers         DemandWatcher[]
+  invitations      DemandInvitation[]
+  projects         Project[]
+  triageAnswers    TriageAnswer[]
+  aiRuns           AiRun[]               @relation("AiRunsOfDemand")
+  triageRun        AiRun?                @relation("TriageDecision", fields: [triageRunId], references: [id], onDelete: SetNull)
+  triageJob        TriageJob?
+  indicatedCourses DemandCatalogCourse[]
+  matches          DemandMatch[]
+  matchJobs        MatchJob[]
 
   @@map("demands")
 }
@@ -315,6 +403,8 @@ model DemandInvitation {
   fromName    String
   message     String   @db.Text
   sentAt      DateTime @default(now())
+  /// Criada pelo match forte, sem pessoa remetente.
+  automatic   Boolean  @default(false)
 
   demand    Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
   professor Professor @relation(fields: [professorId], references: [id], onDelete: Cascade)
@@ -332,12 +422,116 @@ model DemandQuestion {
   answerText String?   @db.Text
   answeredBy String?
   answeredAt DateTime?
+  /// A resposta em linguagem técnica, só para o docente.
+  technicalText String? @db.Text
 
   demand  Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
   teacher Professor @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   author  User?     @relation("QuestionAuthor", fields: [authorId], references: [id])
 
+  technicalTextJob TechnicalTextJob?
+
   @@map("demand_questions")
+}
+
+/// Perguntas da triagem, na ordem. Sem resposta, a organização ainda não
+/// respondeu ou preferiu mudar o texto.
+model TriageAnswer {
+  id         Int       @id @default(autoincrement())
+  demandId   Int
+  question   String    @db.Text
+  askedAt    DateTime  @default(now())
+  answer     String?   @db.Text
+  answeredAt DateTime?
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@index([demandId])
+  @@map("triage_answers")
+}
+
+/// Fila da triagem. Cada envio ganha uma linha nova, que substitui a anterior:
+/// o id diz de que envio é o resultado. A linha some quando a triagem termina.
+model TriageJob {
+  id             Int       @id @default(autoincrement())
+  demandId       Int       @unique
+  /// Falhas seguidas do provedor; não têm limite.
+  failures       Int       @default(0)
+  /// Respostas que não puderam ser usadas.
+  invalidOutputs Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  /// Desistiu de tentar sozinha: alguém do L.E.I. precisa olhar.
+  flaggedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+
+  @@map("triage_jobs")
+}
+
+/// Último match calculado de cada turma com cada demanda.
+model DemandMatch {
+  demandId      Int
+  courseId      Int
+  strength      ForcaMatch
+  reason        String     @db.Text
+  promptVersion String
+  computedAt    DateTime   @default(now())
+
+  demand Demand @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([demandId, courseId])
+  @@index([courseId])
+  @@map("demand_matches")
+}
+
+/// Fila do match: uma chamada por demanda e docente. Um pedido novo troca o id
+/// da linha, que diz de que pedido é o resultado.
+model MatchJob {
+  id             Int      @id @default(autoincrement())
+  demandId       Int
+  professorId    Int
+  failures       Int      @default(0)
+  invalidOutputs Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  demand    Demand    @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  professor Professor @relation(fields: [professorId], references: [id], onDelete: Cascade)
+
+  @@unique([demandId, professorId])
+  @@map("match_jobs")
+}
+
+/// Fila da versão técnica das respostas. O id segue a regra de `MatchJob`.
+model TechnicalTextJob {
+  id             Int      @id @default(autoincrement())
+  questionId     Int      @unique
+  failures       Int      @default(0)
+  invalidOutputs Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  question DemandQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@map("technical_text_jobs")
+}
+
+/// Cadeiras que a triagem indicou para a demanda, da mais para a menos adequada.
+model DemandCatalogCourse {
+  demandId        Int
+  catalogCourseId Int
+  position        Int
+  reason          String @db.Text
+  /// Trecho da ementa ou do conteúdo que sustenta a indicação.
+  excerpt         String @db.Text
+
+  demand        Demand        @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  catalogCourse CatalogCourse @relation(fields: [catalogCourseId], references: [id], onDelete: Cascade)
+
+  @@id([demandId, catalogCourseId])
+  @@map("demand_catalog_courses")
 }
 
 model Reference {
@@ -359,26 +553,43 @@ model Reference {
 // ---------------------------------------------------------------------------
 
 model Project {
-  id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
-  courseId          Int
-  title             String
-  agreedDeliverable String?          @db.Text
-  teams             Int              @default(1)
-  sigaaCode         String?
-  outcomeSummary    String?          @db.Text
-  outcomeAdoption   AdocaoResultado?
-  startDate         DateTime?
-  endDate           DateTime?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  id                  Int              @id @default(autoincrement())
+  demandId            Int
+  courseId            Int
+  stage               EstagioProjeto   @default(ENVIADA)
+  title               String
+  message             String?          @db.VarChar(600)
+  agreedDeliverable   String?          @db.Text
+  scope               String?          @db.VarChar(2000)
+  panelVersion        Int              @default(1)
+  teams               Int              @default(1)
+  sigaaCode           String?
+  outcomeSummary      String?          @db.Text
+  outcomeAdoption     AdocaoResultado?
+  deliveryConfirmedAt DateTime?
+  deliveryComment     String?          @db.VarChar(1000)
+  startDate           DateTime?
+  endDate             DateTime?
+  endedAt             DateTime?
+  endedBy             ParteProjeto?
+  endReason           String?          @db.VarChar(500)
+  // Docente que escreveu cada texto, para a exclusão de conta apagar só os dele
+  messageAuthorId     Int?
+  endReasonAuthorId   Int?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
 
   demand           Demand             @relation(fields: [demandId], references: [id])
   course           Course             @relation(fields: [courseId], references: [id])
+  messageAuthor    Professor?         @relation("MessageAuthor", fields: [messageAuthorId], references: [id], onDelete: SetNull)
+  endReasonAuthor  Professor?         @relation("EndReasonAuthor", fields: [endReasonAuthorId], references: [id], onDelete: SetNull)
   milestones       ProjectMilestone[]
   proposalSections ProposalSection[]
   workloads        Workload[]
+  panelRequests    PanelRequest[]
+  panelChanges     PanelChange[]
 
+  @@index([demandId])
   @@map("projects")
 }
 
@@ -394,6 +605,36 @@ model ProjectMilestone {
 
   @@unique([projectId, step])
   @@map("project_milestones")
+}
+
+/// Pedido de ajuste da organização no painel da proposta.
+model PanelRequest {
+  id         Int       @id @default(autoincrement())
+  projectId  Int
+  text       String    @db.VarChar(1000)
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_requests")
+}
+
+/// Histórico do painel: um registro por campo alterado. Guarda o lado, nunca a pessoa.
+model PanelChange {
+  id        Int          @id @default(autoincrement())
+  projectId Int
+  at        DateTime
+  side      ParteProjeto
+  field     CampoPainel
+  before    String       @db.Text
+  after     String       @db.Text
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_changes")
 }
 
 model ProposalSection {
@@ -424,4 +665,68 @@ model Workload {
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@map("workloads")
+}
+
+// ---------------------------------------------------------------------------
+// Inteligência Artificial
+// ---------------------------------------------------------------------------
+
+/// Uma linha por chamada ao provedor, inclusive as que falharam.
+model AiRun {
+  id            Int              @id @default(autoincrement())
+  demandId      Int?
+  /// De quem são as turmas enviadas. Sem relação: o registro e o custo ficam
+  /// quando o cadastro do docente some.
+  professorId   Int?
+  kind          TipoExecucaoIa
+  status        StatusExecucaoIa
+  provider      String
+  model         String
+  promptVersion String
+  input         Json
+  output        Json?
+  rawOutput     String?          @db.Text
+  error         String?          @db.Text
+  inputTokens   Int?
+  outputTokens  Int?
+  costUsd       Decimal?         @db.Decimal(12, 8)
+  latencyMs     Int
+  attempt       Int
+  createdAt     DateTime         @default(now())
+
+  demand         Demand?  @relation("AiRunsOfDemand", fields: [demandId], references: [id], onDelete: Cascade)
+  decidedDemands Demand[] @relation("TriageDecision")
+
+  @@index([demandId, createdAt])
+  @@map("ai_runs")
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo de Cadeiras (PPCs dos cursos do CIn)
+// ---------------------------------------------------------------------------
+
+// Carregado de prisma/data/courseCatalog.json. Não se liga a Course, que é a turma do semestre.
+model CatalogCourse {
+  id               Int      @id @default(autoincrement())
+  // Identificador estável da importação: a maioria das cadeiras não tem código no PPC
+  key              String   @unique
+  code             String?  @unique
+  name             String
+  workloadHours    Int
+  // Nulo quando os PPCs divergem; nesse caso vale syllabusVariants
+  syllabus         String?  @db.Text
+  syllabusVariants Json?
+  // Conteúdo programático, com a mesma regra da ementa
+  content          String?  @db.Text
+  contentVariants  Json?
+  // Período, obrigatoriedade, carga, requisitos e página em cada curso
+  programs         Json
+  sourceProgram    String
+  sourcePage       Int
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  demands DemandCatalogCourse[]
+
+  @@map("catalog_courses")
 }

@@ -9,6 +9,8 @@ import {
 import { Test } from '@nestjs/testing';
 import { NivelCurso, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { MatchQueue } from '../matchmaking/matchQueue.service';
+import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { DisciplinesService } from './disciplines.service';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 
@@ -18,17 +20,38 @@ describe('DisciplinesService', () => {
   const fn = () => jest.fn<Promise<any>, [any]>();
 
   const tx = {
+    $queryRaw: fn(),
+    $executeRaw: fn(),
     skill: { upsert: fn() },
-    course: { create: fn(), update: fn() },
+    course: {
+      create: fn(),
+      update: fn(),
+      findUniqueOrThrow: fn(),
+      count: fn(),
+      delete: fn(),
+    },
+    project: { count: fn() },
+    courseProfessor: {
+      deleteMany: fn(),
+      create: fn(),
+      findMany: fn(),
+    },
+    professor: { findFirst: fn() },
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
   const prisma = {
     professor: { findUnique: fn(), findFirst: fn() },
-    course: { findFirst: fn(), findMany: fn(), findUnique: fn(), delete: fn() },
+    course: { findFirst: fn(), findMany: fn(), findUnique: fn() },
     academicCalendar: { findFirst: fn() },
-    project: { count: fn() },
-    courseProfessor: { count: fn(), create: fn(), deleteMany: fn() },
+    courseProfessor: { count: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
+  };
+
+  const matchQueue = {
+    courseChanged: fn(),
+    teacherJoined: fn(),
+    teachersLeft: fn(),
+    wake: fn(),
   };
 
   const course = (overrides: Record<string, unknown> = {}) => ({
@@ -40,7 +63,6 @@ describe('DisciplinesService', () => {
     expectedLevel: NivelCurso.INTERMEDIARIO,
     enrolledStudents: 40,
     teamSize: 5,
-    projectCapacity: 3,
     calendar: { isCurrent: true },
     skills: [{ skill: { name: 'React' } }],
     coTeachers: [
@@ -56,7 +78,6 @@ describe('DisciplinesService', () => {
     level: 'advanced',
     students: 40,
     teamSize: 5,
-    projectSlots: 3,
     skills: ['React', ' React ', 'Node'],
   };
 
@@ -71,16 +92,21 @@ describe('DisciplinesService', () => {
     prisma.professor.findUnique.mockResolvedValue({ id: 1 });
     prisma.course.findFirst.mockResolvedValue(course());
     prisma.academicCalendar.findFirst.mockResolvedValue({ semester: '2026.2' });
+    tx.$queryRaw.mockResolvedValue([{ email: 'docente@ufpe.br' }]);
     tx.skill.upsert.mockImplementation(({ where }) =>
       Promise.resolve({ id: where.name.length }),
     );
     tx.course.create.mockResolvedValue(course());
     tx.course.update.mockResolvedValue(course());
+    tx.course.findUniqueOrThrow.mockResolvedValue(course());
+    tx.courseProfessor.findMany.mockResolvedValue([]);
+    tx.professor.findFirst.mockResolvedValue({ id: 2 });
 
     const module = await Test.createTestingModule({
       providers: [
         DisciplinesService,
         { provide: PrismaService, useValue: prisma },
+        { provide: MatchQueue, useValue: matchQueue },
       ],
     }).compile();
     service = module.get(DisciplinesService);
@@ -100,7 +126,6 @@ describe('DisciplinesService', () => {
         level: 'intermediate',
         students: 40,
         teamSize: 5,
-        projectSlots: 3,
         skills: ['React'],
         coTeachers: [{ email: 'c@cin.ufpe.br', name: 'Colega' }],
         activeProjects: 2,
@@ -108,7 +133,7 @@ describe('DisciplinesService', () => {
       });
     });
 
-    it('lista principal ou co-docente e conta só projetos sem encerramento concluído', async () => {
+    it('lista principal ou co-docente e conta só projetos que ocupam a turma', async () => {
       prisma.course.findMany.mockResolvedValue([]);
 
       await service.list('7');
@@ -117,11 +142,9 @@ describe('DisciplinesService', () => {
       expect(args.where).toEqual({
         OR: [{ professorId: 1 }, { coTeachers: { some: { professorId: 1 } } }],
       });
-      expect(args.select._count.select.projects.where).toEqual({
-        milestones: {
-          none: { step: 'ENCERRAMENTO', doneAt: { not: null } },
-        },
-      });
+      expect(args.select._count.select.projects.where).toEqual(
+        COUNTING_PROJECT,
+      );
     });
 
     it('isCurrent é false quando o semestre não é o corrente', async () => {
@@ -195,17 +218,13 @@ describe('DisciplinesService', () => {
   });
 
   describe('update', () => {
-    it('recusa reduzir vagas abaixo dos projetos em curso', async () => {
-      await expect(
-        service.update('7', 10, { projectSlots: 1 }),
-      ).rejects.toThrow(
-        'A disciplina já tem 2 projetos em curso. As vagas não podem ficar abaixo disso.',
+    it('atualiza turma que já tem vários projetos em aberto', async () => {
+      prisma.course.findFirst.mockResolvedValue(
+        course({ _count: { projects: 5 } }),
       );
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
 
-    it('aceita vagas iguais aos projetos em curso', async () => {
-      await service.update('7', 10, { projectSlots: 2 });
+      await service.update('7', 10, { name: 'Novo' });
+
       expect(tx.course.update).toHaveBeenCalled();
     });
 
@@ -236,28 +255,58 @@ describe('DisciplinesService', () => {
     });
   });
 
+  describe('match', () => {
+    it('pede o cálculo da turma criada, na mesma transação', async () => {
+      await service.create('7', input);
+
+      expect(matchQueue.courseChanged).toHaveBeenCalledWith(tx, 10);
+      expect(matchQueue.wake).toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['o nome', { name: 'Outra' }],
+      ['o nível', { expectedLevel: NivelCurso.AVANCADO }],
+      ['as competências', { skills: [{ skill: { name: 'Node' } }] }],
+    ])('recalcula quando muda %s', async (_field, change) => {
+      tx.course.update.mockResolvedValue(course(change));
+
+      await service.update('7', 10, {});
+
+      expect(matchQueue.courseChanged).toHaveBeenCalledWith(tx, 10);
+    });
+
+    it('não recalcula quando só muda o que o match não lê', async () => {
+      tx.course.update.mockResolvedValue(course({ enrolledStudents: 50 }));
+
+      await service.update('7', 10, { students: 50 });
+
+      expect(matchQueue.courseChanged).not.toHaveBeenCalled();
+    });
+  });
+
   describe('remove', () => {
     it('recusa com 409 quando há qualquer projeto, inclusive encerrado', async () => {
-      prisma.project.count.mockResolvedValue(1);
+      tx.project.count.mockResolvedValue(1);
       await expect(service.remove('7', 10)).rejects.toBeInstanceOf(
         ConflictException,
       );
-      expect(prisma.course.delete).not.toHaveBeenCalled();
-      expect(prisma.project.count).toHaveBeenCalledWith({
+      expect(tx.course.delete).not.toHaveBeenCalled();
+      expect(tx.project.count).toHaveBeenCalledWith({
         where: { courseId: 10 },
       });
     });
 
     it('exclui quando não há projeto', async () => {
-      prisma.project.count.mockResolvedValue(0);
+      tx.project.count.mockResolvedValue(0);
       await service.remove('7', 10);
-      expect(prisma.course.delete).toHaveBeenCalledWith({ where: { id: 10 } });
+      expect(tx.course.delete).toHaveBeenCalledWith({ where: { id: 10 } });
     });
   });
 
   describe('inviteCoTeacher', () => {
     beforeEach(() => {
-      prisma.professor.findFirst.mockResolvedValue({ id: 2 });
+      prisma.professor.findFirst.mockResolvedValue({ id: 2, userId: 20 });
+      tx.$queryRaw.mockResolvedValue([{ email: 'colega@cin.ufpe.br' }]);
       prisma.courseProfessor.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course());
     });
@@ -266,9 +315,9 @@ describe('DisciplinesService', () => {
       await service.inviteCoTeacher('7', 10, '  Colega@CIN.UFPE.BR ');
 
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
-        user: { email: { equals: 'colega@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'colega@cin.ufpe.br' },
       });
-      expect(prisma.courseProfessor.create).toHaveBeenCalledWith({
+      expect(tx.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },
       });
     });
@@ -298,7 +347,7 @@ describe('DisciplinesService', () => {
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toThrow('Só disciplinas de 2026.2 aceitam convite.');
-      expect(prisma.courseProfessor.create).not.toHaveBeenCalled();
+      expect(tx.courseProfessor.create).not.toHaveBeenCalled();
     });
 
     it('responde 404 para e-mail sem conta de docente', async () => {
@@ -331,7 +380,7 @@ describe('DisciplinesService', () => {
     });
 
     it('traduz corrida (P2002) em 409', async () => {
-      prisma.courseProfessor.create.mockRejectedValue(uniqueViolation());
+      tx.courseProfessor.create.mockRejectedValue(uniqueViolation());
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toBeInstanceOf(ConflictException);
@@ -340,21 +389,30 @@ describe('DisciplinesService', () => {
 
   describe('removeCoTeacher', () => {
     it('normaliza o e-mail e devolve a disciplina atualizada', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course({ coTeachers: [] }));
 
       const dto = await service.removeCoTeacher('7', 10, ' C@CIN.UFPE.BR ');
 
       expect(
-        prisma.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
+        tx.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
       ).toEqual({
-        user: { email: { equals: 'c@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'c@cin.ufpe.br' },
       });
       expect(dto.coTeachers).toEqual([]);
     });
 
+    it('recusa remover o último co-docente quando o responsável já saiu', async () => {
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(1);
+      await expect(
+        service.removeCoTeacher('7', 10, 'c@cin.ufpe.br'),
+      ).rejects.toThrow(/Convide outro docente/);
+    });
+
     it('responde 404 quando o colega não está vinculado', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
       await expect(
         service.removeCoTeacher('7', 10, 'x@ufpe.br'),
       ).rejects.toBeInstanceOf(NotFoundException);
