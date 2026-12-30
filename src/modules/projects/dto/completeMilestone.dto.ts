@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsEnum,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   ValidateNested,
@@ -35,6 +36,7 @@ export class CompleteMilestoneDto {
     type: ProjectOutcomeDto,
     description: 'Resumo e adoção da solução (obrigatório na etapa `closing`)',
   })
+  @IsObject()
   @ValidateNested()
   @Type(() => ProjectOutcomeDto)
   @IsOptional()

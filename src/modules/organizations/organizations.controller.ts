@@ -46,7 +46,7 @@ export class OrganizationsController {
   @ApiOperation({
     summary: 'Perfil da organização e histórico com o CIn',
     description:
-      '`contact` só aparece quando o docente tem projeto com a organização (Regra 6).',
+      '`contact` só aparece quando a organização aceitou uma turma do docente (Regra 6): proposta enviada, recusada ou desistida não libera.',
   })
   @ApiResponse({ status: 200, type: OrganizationDetailDto })
   @ApiResponse({ status: 404, description: 'Organização não encontrada' })
