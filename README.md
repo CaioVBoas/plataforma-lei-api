@@ -62,12 +62,13 @@ As opções A e B usam a mesma porta: antes de trocar de A para B, rode `docker 
 
 ### Contas de demonstração (somente desenvolvimento)
 
-O seed cria um semestre, uma disciplina, uma demanda publicada e duas contas, ambas com a senha `Senha123!`:
+O seed cria um semestre, uma disciplina, quatro demandas publicadas (uma livre, uma com proposta esperando resposta, uma em negociação e uma com projeto registrado) e três contas, todas com a senha `Senha123!`:
 
 | Papel | E-mail |
 | --- | --- |
 | Docente | `paola.accioly@ufpe.br` |
 | Organização | `renata.vasconcelos@exemplo.org.br` |
+| Organização sem limite de turmas | `marcos.lima@exemplo.org.br` |
 
 Para entrar, use o Swagger ou:
 
@@ -77,13 +78,13 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' -d '{
 
 A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o entrypoint ignora `RUN_SEED` com um aviso, e `npx prisma db seed` falha antes de gravar. Rodar o seed de novo não duplica dados.
 
-> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: adotar uma demanda (`POST /projects/adopt`) responde `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
+> O semestre do seed é 2026.2, com prazo de vínculo em 20/11/2026, que já passou: propor uma turma (`POST /projects/proposals`) e aceitar a proposta respondem `422`. Para testar esse fluxo localmente, adie o prazo (rodar o seed de novo restaura a data original):
 >
 > ```bash
 > docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
 > ```
 >
-> Depois, como docente, reserve (`POST /demands/1/reserve`) e adote com `{"demandId":1,"courseId":1}`.
+> Depois, como docente, proponha com `{"demandId":1,"courseId":1}` e, como organização, aceite em `POST /org-portal/proposals/:id/accept`.
 
 ## Variáveis de ambiente
 
@@ -117,13 +118,13 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `npm test` | Testes unitários (Jest); não precisam de banco |
 | `npm run test:watch` | Testes unitários em modo watch |
 | `npm run test:cov` | Testes com relatório em `coverage/` |
-| `npm run test:e2e` | Teste e2e (sobe o app e chama `GET /`); precisa do `.env` com `JWT_SECRET`, não do banco |
+| `npm run test:e2e` | Sobe o app e testa contra um PostgreSQL real, com as migrations aplicadas; precisa de `DATABASE_URL` e `JWT_SECRET`. Apaga no fim só o que criou |
 | `npm run lint:check` | ESLint + Prettier, sem alterar arquivos (igual ao CI) |
 | `npm run lint` | O mesmo, corrigindo o que for possível |
 | `npm run build` | Compila para `dist/` |
 | `npm run start:prod` | Executa o que foi compilado |
 
-O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations e a construção da imagem Docker. O e2e não roda no CI.
+O [CI](.github/workflows/ci.yml) roda em PRs para `develop` e `main`, em pushes na `develop` e antes de cada deploy. Ele confere lint, testes unitários, build, migrations, e2e e a construção da imagem Docker.
 
 ### Mudando o banco
 
@@ -179,29 +180,76 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
 | `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
 | `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
-| `demands` | `/demands` | Cardápio, reserva, aviso de liberação e perguntas | `PROFESSOR` |
+| `demands` | `/demands` | Cardápio, aviso de liberação e perguntas | `PROFESSOR` |
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
-| `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
-| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
-| `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
-| `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
+| `projects` | `/projects` | Proposta e desistência do docente, plano SIGAA, equipes e etapas | `PROFESSOR` |
+| `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para o docente que teve uma turma aceita | `PROFESSOR` |
+| `orgProfile` | `/org-portal` | Conta (`/account`), limite de turmas e perfil (`/profile`) da organização | `ORGANIZATION` |
+| `panel` | `/projects/:id/panel` | Painel da proposta: escopo, entregáveis, datas, histórico e pedidos de ajuste resolvidos | `PROFESSOR` |
+| `panel` | `/org-portal/projects/:id/panel` | O mesmo painel, e a criação de pedidos de ajuste | `ORGANIZATION` |
+| `org-portal` | `/org-portal/projects`, `/org-portal/proposals` | Aceite, recusa e desistência da organização; acompanhamento dos projetos e confirmação da entrega | `ORGANIZATION` |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
-O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+Fora de produção, o código de verificação pode voltar na resposta, no campo `demoCode`.
+
+### Exclusão de conta
+
+Tudo roda em uma transação, e o token antigo deixa de valer na hora.
+
+- **Docente:** foto, telefone, e-mail, senha e nome são apagados. Turmas com co-docente, propostas, projetos e perguntas respondidas ficam, assinados como "Docente que saiu da plataforma". Na turma que fica sem ninguém, a proposta enviada ou em negociação vira `withdrawn` sem motivo, e somem as anotações e o plano que não chegou ao SIGAA. As mensagens e os motivos que o docente escreveu somem em qualquer turma, também nas que têm co-docente: `messageAuthorId` e `endReasonAuthorId` dizem de quem é cada texto. O projeto registrado continua. No registro anonimizado continuam o departamento (`department`), a pausa (`paused`) e o número de projetos por semestre (`projectsPerSemester`). Se não sobra nada disso, o cadastro inteiro é apagado.
+- **Organização:** o login, os dados do representante, a logo, a capa e os motivos que ela escreveu ao recusar ou desistir são apagados. O perfil institucional e as respostas ficam, assinadas como "Representante que saiu da plataforma". As propostas sem resposta viram `withdrawn`, com `endedBy: "organization"` e sem motivo, e o docente continua podendo abri-las. Em qualquer estágio, o projeto vai para o docente com `organizationDeparted: true`. Nenhuma demanda dela volta ao cardápio, mesmo com lugar no limite: as que não têm turma viram rascunho na hora; as que têm viram rascunho quando a última turma desiste ou encerra. `Partner.accountDeletedAt` marca essas organizações: `userId` nulo sozinho não serve, porque a pré-cadastrada pelo L.E.I. também não tem conta.
+
+Os outros textos livres (demanda, pergunta, resposta, plano registrado) não são reescritos. `Demand.reviewedBy` e `DemandInvitation.fromName` guardam só o nome, e procurar por nome atingiria homônimos: quem fizer a triagem e a indicação deve gravar também o id do autor, para a exclusão poder encontrá-lo.
+
+`withActiveAccount` recusa com `404` a escrita de uma conta excluída durante o pedido. Usam essa proteção a edição de conta e perfil, a troca de senha, o convite de co-docente, toda ação sobre proposta e projeto, criar, editar e excluir turma, perguntar, marcar o aviso, o envio de demanda e a resposta a pergunta. Salvar rascunho ainda não usa. Coluna nova com dado pessoal precisa entrar em `AccountService.deleteAccount` ou `OrgProfileService.deleteAccount`.
+
+### Da proposta ao projeto
+
+| De | Ação | Quem | Para |
+| --- | --- | --- | --- |
+| `sent` | aceitar | organização | `negotiating` |
+| `sent` | recusar | organização | `refused` |
+| `sent` | desistir | docente | `withdrawn` |
+| `negotiating` | desistir | docente ou organização | `withdrawn` |
+| `sent` | excluir a conta | organização | `withdrawn` |
+| `sent` ou `negotiating` | excluir a conta, sem co-docente na turma | docente | `withdrawn` |
+| `negotiating` | concluir a etapa `sigaa` | docente | `registered` |
+
+Nada mais muda de estágio: `registered`, `refused` e `withdrawn` não voltam. O encerramento é a etapa `closing` dentro de `registered`. A tabela está em `nextStage`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts).
+
+Toda ação que mexe num projeto trava antes a linha da organização e relê o projeto e as vagas depois da trava. Sem isso, dois aceites simultâneos passariam do limite. A ordem das travas é uma só em toda a API (conta, turmas, organizações, resto) e está escrita em [`projects.locks.ts`](src/modules/projects/projects.locks.ts); código novo que mude `stage` precisa segui-la.
+
+### Painel da proposta
+
+Existe a partir do aceite e é o mesmo para os dois lados. Os dois editam em `negotiating`; em `registered` ele vira leitura, e nos outros estágios responde `404`.
+
+- **Sem cópia de dados.** `deliverables` é o `agreedDeliverable` do projeto e as datas são o `dueAt` das etapas. Só o `scope` é novo: nasce do `scopeNote` da demanda. O prazo do SIGAA não é editável, e a data de uma etapa concluída não muda.
+- **Duas pessoas editando.** O `PATCH` manda a `version` que a pessoa leu e só os campos alterados. Versão velha responde `409` com `code: "PANEL_OUTDATED"` e não grava nada. Pedidos de ajuste não mudam a `version`.
+- **Histórico.** Cada campo alterado gera uma linha, na mesma transação. Ela guarda o lado (`teacher` ou `organization`), nunca o nome.
+- **Conta excluída.** O escopo, os entregáveis e o histórico (que não tem nomes) ficam com o projeto. Os pedidos de ajuste são texto da organização: somem quando ela exclui a conta e ficam quando quem sai é o docente.
+
+As regras de datas estão em [`panel.rules.ts`](src/modules/panel/panel.rules.ts), e a edição usa a mesma trava das propostas.
+
+### Confirmação da entrega
+
+Depois da etapa `closing`, a organização pode confirmar a entrega uma vez, em `POST /org-portal/projects/:id/confirm-delivery`, com um comentário opcional. A confirmação não trava nada: o lugar da turma já voltou no encerramento. O histórico público da organização mostra o resultado, a adoção e se a entrega foi confirmada. O comentário só vai para a organização e os docentes da turma, e continua no projeto se a conta da organização for excluída. Não se guarda quem confirmou.
 
 ## Glossário do domínio
 
 | Termo | Significado | No código |
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
+| **Limite de turmas** | Com quantas turmas a organização quer trabalhar ao mesmo tempo (1 a 50). Obrigatório no cadastro (`classLimit`); quem se cadastrou antes define uma única vez em `POST /org-portal/account/class-limit`. Depois não muda. Contam as turmas em negociação e os projetos registrados ainda não encerrados, somando todas as demandas. Sem limite definido, vale uma turma por demanda. A regra é `hasSeat`, em [`projects.rules.ts`](src/modules/projects/projects.rules.ts) | `Partner.classLimit` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas que ainda não viraram projeto, inclusive as reservadas | `GET /demands/menu` |
+| **Cardápio** | Demandas publicadas de organizações com lugar para mais uma turma. Atingido o limite, todas as demandas da organização saem; voltam quando um lugar abre | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Reserva** | Separa uma demanda para um docente por 7 dias, com até 2 reservas ativas por docente | `demands.service.ts` |
-| **Projeto** | Demanda reservada que o docente adotou em uma disciplina. Cada demanda gera no máximo um projeto | `Project` |
-| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
-| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Avise-me** | O docente marca uma demanda fora do cardápio (`full`) e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Proposta** | O docente oferece uma turma para a demanda. A organização aceita ou recusa. Várias propostas convivem na mesma demanda, e um docente não vê as dos outros. Turma recusada não propõe de novo para a mesma demanda | `Project` com `stage` `ENVIADA`, `EM_NEGOCIACAO`, `RECUSADA` ou `DESISTIDA` |
+| **Projeto** | A proposta que chegou ao registro no SIGAA. É o mesmo registro no banco, que nunca é apagado por recusa ou desistência. A disciplina não tem limite de projetos | `Project` com `stage` `REGISTRADA` |
+| **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário a partir do aceite | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
+| **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido no aceite. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
+| **Painel** | O que os dois lados combinam depois do aceite: escopo, entregáveis e datas, com histórico e pedidos de ajuste da organização | `PanelChange`, `PanelRequest`, [`panel.service.ts`](src/modules/panel/panel.service.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |
 
 O banco usa enums em português (`DOCENTE`) e a API expõe os papéis em inglês (`PROFESSOR`); a tradução fica em `src/common/mappers/`.

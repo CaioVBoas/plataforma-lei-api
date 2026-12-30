@@ -1,24 +1,19 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
+import { EtapaSubmissao, Prisma } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { toHistoryOutcome } from '../projects/projects.mapper';
+import {
+  byMostRecent,
+  CLOSED_PROJECT,
+  LINKED_PROJECT,
+} from '../projects/projects.rules';
+import { findDemandIdsWithSeat } from '../projects/projects.workflow';
 import {
   OrganizationDetailDto,
   OrganizationDto,
   OrganizationSummaryDto,
 } from './dto/organization.dto';
-
-/** Demanda no cardápio que ainda não virou projeto. */
-const OPEN_DEMAND = {
-  stage: EtapaSubmissao.PUBLICADA,
-  project: null,
-} satisfies Prisma.DemandWhereInput;
-
-const CLOSED_PROJECT = {
-  milestones: {
-    some: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
-  },
-} satisfies Prisma.ProjectWhereInput;
 
 /**
  * Seleção do perfil público. `focalName`, `focalRole`, `phone`, `channel` e o
@@ -38,12 +33,18 @@ const PUBLIC_SELECT = {
   meetingCadence: true,
   onSiteVisit: true,
   demands: {
-    where: { project: CLOSED_PROJECT },
     select: {
-      project: {
+      id: true,
+      stage: true,
+      projects: {
+        where: CLOSED_PROJECT,
         select: {
+          id: true,
+          createdAt: true,
           title: true,
           outcomeSummary: true,
+          outcomeAdoption: true,
+          deliveryConfirmedAt: true,
           course: {
             select: {
               semester: true,
@@ -65,15 +66,16 @@ export class OrganizationsService {
 
   async list(): Promise<OrganizationSummaryDto[]> {
     const partners = await this.prisma.partner.findMany({
-      select: {
-        ...PUBLIC_SELECT,
-        _count: { select: { demands: { where: OPEN_DEMAND } } },
-      },
+      select: PUBLIC_SELECT,
       orderBy: { name: 'asc' },
     });
+    const withSeat = await findDemandIdsWithSeat(this.prisma);
     return partners.map((partner) => ({
       ...this.toDto(partner),
-      openDemands: partner._count.demands,
+      openDemands: partner.demands.filter(
+        (demand) =>
+          demand.stage === EtapaSubmissao.PUBLICADA && withSeat.has(demand.id),
+      ).length,
     }));
   }
 
@@ -88,15 +90,17 @@ export class OrganizationsService {
       throw new NotFoundException('Organização não encontrada.');
     }
 
-    const [openDemands, projects] = await Promise.all([
+    const [published, projects, withSeat] = await Promise.all([
       this.prisma.demand.findMany({
-        where: { partnerId: id, ...OPEN_DEMAND },
+        where: { partnerId: id, stage: EtapaSubmissao.PUBLICADA },
         select: { id: true, title: true },
         orderBy: { id: 'asc' },
       }),
-      // Principal ou co-docente da disciplina do projeto.
+      // Principal ou co-docente da disciplina do projeto. Proposta sem aceite
+      // não é vínculo.
       this.prisma.project.findMany({
         where: {
+          ...LINKED_PROJECT,
           demand: { partnerId: id },
           course: {
             OR: [{ professorId }, { coTeachers: { some: { professorId } } }],
@@ -109,14 +113,14 @@ export class OrganizationsService {
         },
         orderBy: { id: 'asc' },
       }),
+      findDemandIdsWithSeat(this.prisma, { id }),
     ]);
 
     const detail: OrganizationDetailDto = {
       organization: this.toDto(partner),
-      openDemands: openDemands.map((demand) => ({
-        id: String(demand.id),
-        title: demand.title,
-      })),
+      openDemands: published
+        .filter((demand) => withSeat.has(demand.id))
+        .map((demand) => ({ id: String(demand.id), title: demand.title })),
       myProjects: projects.map((project) => ({
         id: String(project.id),
         title: project.title,
@@ -175,19 +179,17 @@ export class OrganizationsService {
       site: partner.site ?? '',
       meetingCadence: partner.meetingCadence ?? '',
       onSiteVisit: partner.onSiteVisit ?? '',
-      history: partner.demands.flatMap(({ project }) =>
-        project
-          ? [
-              {
-                title: project.title,
-                semester: project.course.semester,
-                disciplineName: project.course.name,
-                teacherName: project.course.professor.name,
-                result: project.outcomeSummary ?? '',
-              },
-            ]
-          : [],
-      ),
+      history: partner.demands
+        .flatMap((demand) => demand.projects)
+        .sort(byMostRecent)
+        .map((project) => ({
+          title: project.title,
+          semester: project.course.semester,
+          disciplineName: project.course.name,
+          teacherName: project.course.professor.name,
+          result: project.outcomeSummary ?? '',
+          ...toHistoryOutcome(project),
+        })),
     };
   }
 }
