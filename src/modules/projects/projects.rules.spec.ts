@@ -166,6 +166,7 @@ describe('computeMilestoneDates', () => {
   ])('conta os prazos a partir do dia de Recife, às %s', (_, now) => {
     const day = (date: string) => new Date(`${date}T00:00:00Z`);
     const dates = computeMilestoneDates(new Date(now), {
+      startsAt: day('2026-08-03'),
       linkDeadline: day('2026-09-13'),
       midtermAt: day('2026-10-09'),
       finalAt: day('2026-11-27'),
@@ -175,5 +176,19 @@ describe('computeMilestoneDates', () => {
     expect(dates.PLANO).toEqual(day('2026-08-31'));
     expect(dates.KICKOFF).toEqual(day('2026-09-03'));
     expect(dates.SIGAA).toEqual(day('2026-09-13'));
+  });
+
+  it('conta do início do semestre quando o aceite vem antes das aulas', () => {
+    const day = (date: string) => new Date(`${date}T00:00:00Z`);
+    const dates = computeMilestoneDates(new Date('2027-01-10T12:00:00Z'), {
+      startsAt: day('2027-03-01'),
+      linkDeadline: day('2027-04-10'),
+      midtermAt: day('2027-05-07'),
+      finalAt: day('2027-06-25'),
+      endsAt: day('2027-07-02'),
+    });
+
+    expect(dates.PLANO).toEqual(day('2027-03-08'));
+    expect(dates.KICKOFF).toEqual(day('2027-03-21'));
   });
 });
