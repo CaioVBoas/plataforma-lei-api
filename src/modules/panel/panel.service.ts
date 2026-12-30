@@ -12,6 +12,7 @@ import { toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { isLinked, isRegistered } from '../projects/projects.rules';
 import { lockOrganization } from '../projects/projects.locks';
+import { assertNotPaused } from '../projects/projects.workflow';
 import { PanelDto } from './dto/panel.dto';
 import { UpdatePanelDto } from './dto/updatePanel.dto';
 import {
@@ -132,6 +133,7 @@ export class PanelService {
       const { demandId } = await this.getPanel(tx, side, user, id);
       await lockOrganization(tx, demandId);
       const project = await this.getPanel(tx, side, user, id);
+      assertNotPaused(project);
       if (isRegistered(project)) {
         throw new BusinessRuleException(
           'O projeto já está registrado no SIGAA. O painel ficou só para leitura.',

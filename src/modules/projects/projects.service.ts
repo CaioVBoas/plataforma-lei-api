@@ -36,6 +36,7 @@ import {
   toEtapa,
 } from './projects.steps';
 import {
+  assertNotPaused,
   demandHasSeat,
   endingData,
   hideDemandsOfDeletedPartners,
@@ -353,11 +354,9 @@ export class ProjectsService {
       async (tx) => {
         const { demandId } = await this.getOwnedProject(tx, professor.id, id);
         await lockOrganization(tx, demandId);
-        const result = await change(
-          tx,
-          await this.getOwnedProject(tx, professor.id, id),
-          professor.id,
-        );
+        const project = await this.getOwnedProject(tx, professor.id, id);
+        assertNotPaused(project);
+        const result = await change(tx, project, professor.id);
         await hideDemandsOfDeletedPartners(tx, { id: demandId });
         return result;
       },
