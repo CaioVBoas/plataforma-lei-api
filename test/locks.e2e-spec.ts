@@ -22,6 +22,7 @@ import {
 
 /** Carga maior: LOAD_SECONDS=60 npm run test:e2e -- locks */
 const SECONDS = Number(process.env.LOAD_SECONDS ?? 5);
+const EXTRA_SECONDS = 30;
 const WORKERS = 16;
 const TEACHERS = 8;
 const ORGANIZATIONS = 4;
@@ -400,9 +401,21 @@ describe('Travas sob carga aleatória (Postgres real)', () => {
       const tally: Record<string, Record<number, number>> = {};
       const failures: unknown[] = [];
 
+      const missing = () =>
+        Object.keys(ACTIONS).filter(
+          (name) =>
+            !Object.keys(tally[name] ?? {}).some(
+              (status) => Number(status) < 300,
+            ),
+        );
       const until = Date.now() + SECONDS * 1000;
+      // Em máquina ocupada, o sorteio pode não chegar a toda ação no tempo.
+      const limit = until + EXTRA_SECONDS * 1000;
       const work = async () => {
-        while (Date.now() < until) {
+        while (
+          Date.now() < until ||
+          (missing().length > 0 && Date.now() < limit)
+        ) {
           const name = pick(DECK);
           const response = await ACTIONS[name].run();
           if (!response) continue;
@@ -417,13 +430,8 @@ describe('Travas sob carga aleatória (Postgres real)', () => {
       expect(failures).toEqual([]);
       expect((await countDeadlocks()) - before).toBe(0);
       expect(await findIncoherences()).toEqual([]);
-      for (const name of Object.keys(ACTIONS)) {
-        const succeeded = Object.keys(tally[name] ?? {}).some(
-          (status) => Number(status) < 300,
-        );
-        expect([name, succeeded]).toEqual([name, true]);
-      }
+      expect(missing()).toEqual([]);
     },
-    (SECONDS + 60) * 1000,
+    (SECONDS + EXTRA_SECONDS + 60) * 1000,
   );
 });

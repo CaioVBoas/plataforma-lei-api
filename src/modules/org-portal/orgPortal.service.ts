@@ -20,6 +20,7 @@ import {
 import { toStageFields } from '../projects/projects.stages';
 import { toAdoption, toStep } from '../projects/projects.steps';
 import {
+  assertNotPaused,
   demandHasSeat,
   endingData,
   requireNextStage,
@@ -259,6 +260,7 @@ export class OrgPortalService {
         const { demand } = await this.getOwnProject(tx, partner.id, id);
         await lockOrganization(tx, demand.id);
         const project = await this.getOwnProject(tx, partner.id, id);
+        assertNotPaused(project);
         const announce = await this.seats.track(tx, { id: partner.id });
         const changed = await tx.project.update({
           where: { id },

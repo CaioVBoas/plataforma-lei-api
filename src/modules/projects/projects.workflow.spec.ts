@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { requireOpenSemester } from './projects.workflow';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
+import { assertNotPaused, requireOpenSemester } from './projects.workflow';
 
 describe('requireOpenSemester', () => {
   const calendar = { linkDeadline: new Date('2026-11-20T00:00:00Z') };
@@ -15,5 +16,20 @@ describe('requireOpenSemester', () => {
 
   it('recusa a partir da meia-noite seguinte', async () => {
     await expect(at('2026-11-21T03:30:00Z')).rejects.toThrow(/prazo/);
+  });
+});
+
+describe('assertNotPaused', () => {
+  it('deixa mexer no projeto que não está pausado', () => {
+    expect(() => assertNotPaused({ pausedAt: null })).not.toThrow();
+  });
+
+  it('recusa com 422 o projeto pausado', () => {
+    const attempt = () => assertNotPaused({ pausedAt: new Date() });
+
+    expect(attempt).toThrow(BusinessRuleException);
+    expect(attempt).toThrow(
+      'Este projeto está pausado e não pode ser alterado.',
+    );
   });
 });

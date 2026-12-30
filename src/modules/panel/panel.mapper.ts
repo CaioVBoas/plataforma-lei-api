@@ -9,6 +9,7 @@ import { PanelField, PanelValues, STEP_OF_DATE } from './panel.rules';
 export const panelSelect = {
   stage: true,
   demandId: true,
+  pausedAt: true,
   panelVersion: true,
   scope: true,
   agreedDeliverable: true,

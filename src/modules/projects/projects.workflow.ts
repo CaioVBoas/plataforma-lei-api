@@ -30,6 +30,18 @@ const STAGE_REFUSAL: Record<EstagioProjeto, string> = {
 export const stageRefusal = (stage: EstagioProjeto) =>
   new BusinessRuleException(STAGE_REFUSAL[stage]);
 
+/**
+ * Projeto pausado (a turma ficou sem docente) só se lê. Chame depois de travar
+ * a organização e reler o projeto: quem pausa trava a mesma linha.
+ */
+export function assertNotPaused({ pausedAt }: { pausedAt: Date | null }) {
+  if (pausedAt) {
+    throw new BusinessRuleException(
+      'Este projeto está pausado e não pode ser alterado.',
+    );
+  }
+}
+
 /** `nextStage` que recusa com 422 quando a ação não vale. */
 export function requireNextStage(
   stage: EstagioProjeto,
