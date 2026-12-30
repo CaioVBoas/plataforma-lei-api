@@ -199,4 +199,21 @@ describe('MailService', () => {
     );
     expect(logged).not.toContain('senha-secreta');
   });
+
+  it('falha de envio não põe o endereço do destinatário no log', async () => {
+    sendMail.mockRejectedValue(new Error('550 maria@exemplo.org recusado'));
+    const service = build({
+      MAIL_ENABLED: 'true',
+      SMTP_HOST: 'smtp.x.com',
+      MAIL_FROM: 'a@x.com',
+    });
+
+    await service.send(mail).catch(() => undefined);
+
+    const logged = JSON.stringify(
+      (Logger.prototype.error as jest.Mock).mock.calls,
+    );
+    expect(logged).toContain('550');
+    expect(logged).not.toContain('maria');
+  });
 });

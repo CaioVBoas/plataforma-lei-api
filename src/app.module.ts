@@ -10,6 +10,7 @@ import { CalendarModule } from './modules/calendar/calendar.module';
 import { CourseCatalogModule } from './modules/courseCatalog/courseCatalog.module';
 import { DemandsModule } from './modules/demands/demands.module';
 import { DisciplinesModule } from './modules/disciplines/disciplines.module';
+import { ErrorsModule } from './modules/errors/errors.module';
 import { NoticesModule } from './modules/notices/notices.module';
 import { MailModule } from './modules/notifications/mail.module';
 import { OrgPortalModule } from './modules/org-portal/orgPortal.module';
@@ -25,6 +26,7 @@ import { TermsModule } from './modules/terms/terms.module';
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
     MailModule,
+    ErrorsModule,
     AiModule,
     NoticesModule,
     AuthModule,
