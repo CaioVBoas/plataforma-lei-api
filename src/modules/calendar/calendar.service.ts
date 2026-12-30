@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { recifeDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { SemesterCalendarDto } from './dto/semesterCalendar.dto';
 
@@ -11,14 +12,6 @@ const CALENDAR_SELECT = {
   midtermAt: true,
   finalAt: true,
 } satisfies Prisma.AcademicCalendarSelect;
-
-/** Os prazos do PLEI são contados no horário de Recife, não no do servidor. */
-const REFERENCE_TIME_ZONE = 'America/Recife';
-
-// `en-CA` formata como `YYYY-MM-DD`.
-const dayInRecife = new Intl.DateTimeFormat('en-CA', {
-  timeZone: REFERENCE_TIME_ZONE,
-});
 
 @Injectable()
 export class CalendarService {
@@ -44,7 +37,7 @@ export class CalendarService {
       linkDeadline: toDay(calendar.linkDeadline),
       midtermAt: toDay(calendar.midtermAt),
       finalAt: toDay(calendar.finalAt),
-      today: dayInRecife.format(new Date()),
+      today: recifeDay(new Date()),
     };
   }
 }

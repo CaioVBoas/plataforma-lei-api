@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Adoption } from '../../projects/projects.steps';
 
 export class OrganizationHistoryEntryDto {
   @ApiProperty({ description: 'Título do projeto.' })
@@ -17,6 +18,16 @@ export class OrganizationHistoryEntryDto {
     description: 'Texto de encerramento do projeto (vazio se não houver).',
   })
   result: string;
+
+  @ApiProperty({
+    enum: Adoption,
+    nullable: true,
+    description: 'Se a organização usa o que recebeu; `null` se não informado.',
+  })
+  outcomeAdoption: Adoption | null;
+
+  @ApiProperty({ description: 'A organização confirmou que recebeu.' })
+  deliveryConfirmed: boolean;
 }
 
 // Campos opcionais no banco são obrigatórios no contrato: saem como "" e
