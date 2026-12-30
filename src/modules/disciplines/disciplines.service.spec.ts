@@ -364,6 +364,19 @@ describe('DisciplinesService', () => {
       ).rejects.toThrow('O prazo do SIGAA não pode ser antes de hoje.');
     });
 
+    it('recusa datas em turma de semestre encerrado', async () => {
+      const closed = course();
+      tx.course.findUniqueOrThrow.mockResolvedValueOnce({
+        ...closed,
+        calendar: { ...closed.calendar, isCurrent: false },
+      });
+
+      await expect(
+        service.update('7', 10, { dates: input.dates }),
+      ).rejects.toThrow('As datas só mudam em turma do semestre vigente.');
+      expect(tx.course.update).not.toHaveBeenCalled();
+    });
+
     it('responde 404 para quem não tem acesso', async () => {
       prisma.course.findFirst.mockResolvedValue(null);
       await expect(

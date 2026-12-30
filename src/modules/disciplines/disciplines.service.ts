@@ -454,6 +454,11 @@ export class DisciplinesService {
         'Não há calendário acadêmico para o semestre da turma.',
       );
     }
+    if (!course.calendar.isCurrent) {
+      throw new BusinessRuleException(
+        'As datas só mudam em turma do semestre vigente.',
+      );
+    }
     const deadline = course.linkDeadline ?? course.calendar.linkDeadline;
     const changed = !deadline || toDay(deadline) !== dates.linkDeadline;
     this.assertDates(
