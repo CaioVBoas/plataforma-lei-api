@@ -12,6 +12,7 @@ import { MailModule } from './modules/notifications/mail.module';
 import { OrgPortalModule } from './modules/org-portal/orgPortal.module';
 import { OrgProfileModule } from './modules/orgProfile/orgProfile.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
+import { PanelModule } from './modules/panel/panel.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { SkillsModule } from './modules/skills/skills.module';
 
@@ -22,6 +23,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     MailModule,
     AuthModule,
     ProjectsModule,
+    PanelModule,
     OrgPortalModule,
     AccountModule,
     CalendarModule,

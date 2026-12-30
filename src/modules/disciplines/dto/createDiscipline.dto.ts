@@ -51,15 +51,6 @@ export class CreateDisciplineDto {
   teamSize: number;
 
   @ApiProperty({
-    minimum: 1,
-    example: 2,
-    description: 'Projetos simultâneos que a turma comporta.',
-  })
-  @IsInt()
-  @Min(1, { message: 'A disciplina precisa comportar ao menos um projeto.' })
-  projectSlots: number;
-
-  @ApiProperty({
     type: [String],
     minItems: 1,
     example: ['React', 'Design de interfaces'],
