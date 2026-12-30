@@ -48,6 +48,27 @@ describe('ClientErrorsService', () => {
     expect(record.mock.calls[0][0]).not.toMatch(/invalid|pilha-longa/);
   });
 
+  it('não deixa meio link no alerta quando a mensagem é cortada', () => {
+    service.register({
+      message: `${'x'.repeat(120)} http://site.invalid/um-caminho-bem-comprido`,
+      path: '/',
+    });
+
+    expect(record.mock.calls[0][0]).toMatch(/x \[link\]$/);
+  });
+
+  it('tira do log a query inteira, mesmo com outro endereço dentro', () => {
+    service.register({
+      message:
+        'https://a.invalid/x?volta=https://b.invalid/y&chave=segredo e /tela?chave=segredo',
+      path: '/',
+    });
+
+    const [[line]] = log.mock.calls as [string][];
+    expect(line).toContain('mensagem=https://a.invalid/x e /tela');
+    expect(line).not.toContain('segredo');
+  });
+
   it('descarta o que passa do limite e volta a registrar no minuto seguinte', () => {
     const report = () => service.register({ message: 'x', path: '/' });
 

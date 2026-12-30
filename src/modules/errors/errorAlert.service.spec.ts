@@ -41,6 +41,19 @@ describe('ErrorAlertService', () => {
     expect(text).not.toContain('inicial');
   });
 
+  it('lista os erros da API mesmo com muitos do site antes', async () => {
+    const alert = service('time@exemplo.org');
+    alert.record('inicial');
+
+    for (let i = 0; i < 12; i++) alert.record(`site ${i}`, 'site');
+    alert.record('falha da API');
+    await jest.advanceTimersByTimeAsync(ALERT_INTERVAL_MS);
+
+    const { text } = send.mock.calls[1][0];
+    expect(text).toContain('13 erros');
+    expect(text).toContain('falha da API');
+  });
+
   it('não insiste nem estoura quando o envio falha', async () => {
     send.mockRejectedValue(new Error('SMTP fora do ar'));
     const alert = service('time@exemplo.org');

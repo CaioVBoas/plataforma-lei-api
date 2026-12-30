@@ -9,6 +9,9 @@ export const CLIENT_ERRORS_PER_MINUTE = 30;
 const MINUTE_MS = 60_000;
 const ALERT_MESSAGE = 150;
 
+const withoutLinks = (text: string) =>
+  linksIn(text).reduce((line, link) => line.replace(link, '[link]'), text);
+
 @Injectable()
 export class ClientErrorsService {
   private readonly logger = new Logger(ClientErrorsService.name);
@@ -38,11 +41,12 @@ export class ClientErrorsService {
     );
 
     // O e-mail não leva endereços: qualquer um chama a rota, e um link nela
-    // chegaria clicável a quem lê o alerta.
-    const summary = linksIn(`${screen} ${text}`).reduce(
-      (line, link) => line.replace(link, '[link]'),
-      `${screen} ${text.slice(0, ALERT_MESSAGE)}`,
+    // chegaria clicável a quem lê o alerta. O corte vem depois da troca, para
+    // não sobrar meio link.
+    const [place, summary] = [screen, text].map(withoutLinks);
+    this.alert.record(
+      `${id} site ${place} ${summary.slice(0, ALERT_MESSAGE)}`,
+      'site',
     );
-    this.alert.record(`${id} site ${summary}`);
   }
 }
