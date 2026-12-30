@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import {
+  EstagioProjeto,
   EtapaSubmissao,
   EtapaProjeto,
   NivelCurso,
@@ -13,6 +14,7 @@ import {
   AdocaoResultado,
   Demand,
   Partner,
+  Prisma,
   Professor,
   Project,
   ProjectMilestone,
@@ -21,14 +23,25 @@ import {
   Reference,
   DemandQuestion,
 } from '@prisma/client';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { isDeletedEmail } from '../../common/utils/deletedAccount';
+import { parseUserId } from '../../common/utils/parseUserId';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  countsTowardLimit,
+  hasSeat,
+  isLinked,
+  PARTNER_LOAD,
+  PartnerLoad,
+  slotsLeft,
+} from '../projects/projects.rules';
+import { StageFields, toStageFields } from '../projects/projects.stages';
 import { SaveDraftDto } from './dto/saveDraft.dto';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
 export type SubmissionStage = 'draft' | 'in-review' | 'needs-changes';
-export type OrgDemandStage =
-  SubmissionStage | 'open' | 'reserved' | 'in-project' | 'done';
+export type OrgDemandStage = SubmissionStage | 'open' | 'in-project';
 
 export interface SubmissionReview {
   note: string;
@@ -75,8 +88,11 @@ export interface OrgDemandSummary {
   stage: OrgDemandStage;
   date: string;
   unanswered: number;
-  reservation?: { teacherName: string; until: string };
-  projectId?: string;
+  projectIds: string[];
+  projects: OrgProjectSummary[];
+  /** Só em demanda publicada: se ainda há lugar para mais uma turma. */
+  onMenu?: boolean;
+  proposals: OrgProposalSummary[];
   review?: SubmissionReview;
   archived?: boolean;
 }
@@ -114,8 +130,8 @@ export interface DemandView {
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
-  status: 'open' | 'reserved' | 'in-project';
-  reservation?: { teacherName: string; mine: boolean; until: string };
+  /** `full`: fora do cardápio, sem lugar para mais turmas. */
+  status: 'open' | 'full';
   watching: boolean;
   references: ReferenceData[];
   questions: QuestionView[];
@@ -132,7 +148,21 @@ export interface ProjectOutcomeView {
   adoption: 'in-use' | 'partial' | 'not-used';
 }
 
-export interface OrgProjectSummary {
+/** Proposta esperando resposta. O contato do docente só vem depois do aceite. */
+export interface OrgProposalSummary {
+  id: string;
+  demandId: string;
+  teacherName: string;
+  disciplineName: string;
+  semester: string;
+  teams: number;
+  message?: string;
+  createdAt: string;
+  /** Lugares livres antes deste aceite; ausente sem limite definido. */
+  slotsLeft?: number;
+}
+
+export interface OrgProjectSummary extends StageFields {
   id: string;
   demandId: string;
   title: string;
@@ -140,6 +170,7 @@ export interface OrgProjectSummary {
   semester: string;
   teams: number;
   teacherName: string;
+  createdAt: string;
   milestones: MilestoneView[];
   outcome?: ProjectOutcomeView;
 }
@@ -150,8 +181,40 @@ export type OrgDemandDetail =
       kind: 'published';
       stage: OrgDemandStage;
       demand: DemandView;
-      project?: OrgProjectSummary;
+      projects: OrgProjectSummary[];
+      onMenu: boolean;
+      proposals: OrgProposalSummary[];
     };
+
+/** Projetos da demanda como a organização os vê, do mais recente ao mais antigo. */
+const ORG_PROJECTS = {
+  include: {
+    milestones: { orderBy: { id: 'asc' as const } },
+    course: {
+      include: {
+        professor: { include: { user: { select: { email: true } } } },
+        coTeachers: {
+          include: { professor: true },
+          orderBy: { professorId: 'asc' as const },
+        },
+      },
+    },
+  },
+  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+} satisfies Prisma.Demand$projectsArgs;
+
+type ProposalCourse = Course & {
+  professor?: (Professor & { user?: { email: string } | null }) | null;
+  coTeachers?: { professor?: Professor | null }[];
+};
+
+/** Quem assina a proposta: se o responsável saiu, o co-docente que continua. */
+function presentingTeacherName(course?: ProposalCourse | null): string {
+  const owner = course?.professor;
+  const departed = owner?.user && isDeletedEmail(owner.user.email);
+  const colleague = course?.coTeachers?.[0]?.professor;
+  return (departed && colleague?.name) || owner?.name || '';
+}
 
 const SUBMISSION_LIMITS = {
   title: 80,
@@ -199,18 +262,15 @@ export class OrgDemandsService {
         skills: { include: { skill: true } },
         references: true,
         questions: true,
-        reservedByProfessor: true,
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        projects: ORG_PROJECTS,
       },
       orderBy: { updatedAt: 'desc' },
     });
 
-    const summaries = demands.map((demand) => this.toOrgDemandSummary(demand));
+    const partnerLoad = await this.getLoad(partner.id);
+    const summaries = demands.map((demand) =>
+      this.toOrgDemandSummary(demand, partnerLoad),
+    );
 
     return summaries.sort((a, b) => b.date.localeCompare(a.date));
   }
@@ -232,12 +292,11 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
-        project: true,
       },
     });
 
-    const mapped = demands.map((d) => this.toPublishedDemand(d));
+    const partnerLoad = await this.getLoad(partner.id);
+    const mapped = demands.map((d) => this.toPublishedDemand(d, partnerLoad));
 
     return mapped.sort((a, b) => {
       const aUnanswered = a.questions.filter(
@@ -274,13 +333,7 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
-        project: {
-          include: {
-            milestones: true,
-            course: { include: { professor: true } },
-          },
-        },
+        projects: ORG_PROJECTS,
       },
     });
 
@@ -313,14 +366,15 @@ export class OrgDemandsService {
     }
 
     // EtapaSubmissao.PUBLICADA
-    const summary = this.toOrgDemandSummary(demand);
+    const partnerLoad = await this.getLoad(partner.id);
+    const summary = this.toOrgDemandSummary(demand, partnerLoad);
     return {
       kind: 'published',
       stage: summary.stage,
-      demand: this.toPublishedDemand(demand),
-      project: demand.project
-        ? this.toOrgProjectSummary(demand.project)
-        : undefined,
+      demand: this.toPublishedDemand(demand, partnerLoad),
+      projects: summary.projects,
+      onMenu: hasSeat(partnerLoad, demand.id),
+      proposals: summary.proposals,
     };
   }
 
@@ -459,48 +513,51 @@ export class OrgDemandsService {
       }
 
       const now = new Date();
-      await this.prisma.demand.update({
-        where: { id: demandId },
-        data: {
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+        tx.demand.update({ where: { id: demandId }, data }),
+      );
     } else {
       const now = new Date();
-      const created = await this.prisma.demand.create({
-        data: {
-          partnerId: partner.id,
-          title: clean.title,
-          problem: clean.problem,
-          description: clean.description,
-          affectedAudience: clean.affectedPublic,
-          expectedOutcome: clean.expectedOutcome,
-          scopeNote: clean.expectedOutcome,
-          meetingCadence: clean.meetingCadence,
-          constraints: clean.constraints,
-          offers: clean.offers,
-          stage: EtapaSubmissao.PUBLICADA,
-          submittedAt: now,
-          publishedAt: now,
-          reviewNote: null,
-          reviewedBy: null,
-          reviewedAt: null,
-        },
-      });
+      const data = {
+        partnerId: partner.id,
+        title: clean.title,
+        problem: clean.problem,
+        description: clean.description,
+        affectedAudience: clean.affectedPublic,
+        expectedOutcome: clean.expectedOutcome,
+        scopeNote: clean.expectedOutcome,
+        meetingCadence: clean.meetingCadence,
+        constraints: clean.constraints,
+        offers: clean.offers,
+        stage: EtapaSubmissao.PUBLICADA,
+        submittedAt: now,
+        publishedAt: now,
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+      };
+      const created = await withActiveAccount(
+        this.prisma,
+        parseUserId(userId),
+        (tx) => tx.demand.create({ data }),
+      );
       demandId = created.id;
     }
 
@@ -574,16 +631,16 @@ export class OrgDemandsService {
 
     const demand = await this.prisma.demand.findFirst({
       where: { id: demandId, partnerId: partner.id },
-      include: { project: true },
     });
 
     if (!demand) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    if (demand.project) {
+    const partnerLoad = await this.getLoad(partner.id);
+    if (!hasSeat(partnerLoad, demand.id)) {
       throw new BadRequestException(
-        'A demanda virou projeto. Agora a conversa é direto com o docente.',
+        'A demanda está fora do cardápio. Com turma aceita, falem direto com o docente.',
       );
     }
 
@@ -599,14 +656,16 @@ export class OrgDemandsService {
       ? `${partner.focalName}, ${partner.name}`
       : partner.name;
 
-    await this.prisma.demandQuestion.update({
-      where: { id: questionId },
-      data: {
-        answerText: answer,
-        answeredBy,
-        answeredAt: new Date(),
-      },
-    });
+    await withActiveAccount(this.prisma, parseUserId(userId), (tx) =>
+      tx.demandQuestion.update({
+        where: { id: questionId },
+        data: {
+          answerText: answer,
+          answeredBy,
+          answeredAt: new Date(),
+        },
+      }),
+    );
 
     const updatedDemand = await this.prisma.demand.findUnique({
       where: { id: demandId },
@@ -618,17 +677,22 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
-        project: true,
       },
     });
 
-    return this.toPublishedDemand(updatedDemand!);
+    return this.toPublishedDemand(updatedDemand!, partnerLoad);
   }
 
   // ---------------------------------------------------------------------------
   // Helpers e Mapeamentos
   // ---------------------------------------------------------------------------
+
+  private async getLoad(partnerId: number): Promise<PartnerLoad> {
+    return this.prisma.partner.findUniqueOrThrow({
+      where: { id: partnerId },
+      select: PARTNER_LOAD,
+    });
+  }
 
   private cleanDraft(draft: DemandDraftDto) {
     const clean = {
@@ -750,13 +814,17 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       questions?: DemandQuestion[];
-      reservedByProfessor?: Professor | null;
-      project?: (Project & { milestones?: ProjectMilestone[] }) | null;
+      projects: (Project & {
+        milestones: ProjectMilestone[];
+        course?: (Course & { professor?: Professor | null }) | null;
+      })[];
     },
+    partnerLoad: PartnerLoad,
   ): OrgDemandSummary {
     let stage: OrgDemandStage;
     let date: string;
     let unanswered = 0;
+    let onMenu: boolean | undefined;
 
     if (demand.stage === EtapaSubmissao.RASCUNHO) {
       stage = 'draft';
@@ -773,40 +841,25 @@ export class OrgDemandsService {
         .split('T')[0];
     } else {
       // PUBLICADA
-      const project = demand.project;
-      if (project) {
-        const isDone = project.milestones?.some(
-          (m) => m.step === EtapaProjeto.ENCERRAMENTO && m.doneAt != null,
-        );
-        stage = isDone ? 'done' : 'in-project';
-        date = (project.createdAt ?? demand.publishedAt ?? demand.updatedAt)
+      const openProject = demand.projects.find(countsTowardLimit);
+      if (openProject) {
+        stage = 'in-project';
+        date = (openProject.createdAt ?? demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
-        unanswered = 0;
       } else {
-        const isReserved =
-          demand.reservedByProfessorId != null &&
-          (!demand.reservationDeadline ||
-            demand.reservationDeadline > new Date());
-        stage = isReserved ? 'reserved' : 'open';
+        stage = 'open';
         date = (demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
+      }
+      onMenu = hasSeat(partnerLoad, demand.id);
+      if (onMenu) {
         unanswered = (demand.questions ?? []).filter(
           (q) => !q.answerText || !q.answerText.trim(),
         ).length;
       }
     }
-
-    const reservation =
-      demand.reservedByProfessorId != null && demand.reservedByProfessor
-        ? {
-            teacherName: demand.reservedByProfessor.name,
-            until: demand.reservationDeadline
-              ? demand.reservationDeadline.toISOString().split('T')[0]
-              : '',
-          }
-        : undefined;
 
     const review =
       demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
@@ -819,6 +872,8 @@ export class OrgDemandsService {
           }
         : undefined;
 
+    const linked = demand.projects.filter(isLinked);
+
     return {
       id: String(demand.id),
       title: demand.title || 'Demanda sem nome',
@@ -826,8 +881,12 @@ export class OrgDemandsService {
       stage,
       date,
       unanswered,
-      reservation,
-      projectId: demand.project ? String(demand.project.id) : undefined,
+      projectIds: linked.map((project) => String(project.id)),
+      projects: linked.map((project) => this.toOrgProjectSummary(project)),
+      onMenu,
+      proposals: demand.projects
+        .filter((project) => project.stage === EstagioProjeto.ENVIADA)
+        .map((project) => this.toOrgProposalSummary(project, partnerLoad)),
       review,
     };
   }
@@ -895,9 +954,8 @@ export class OrgDemandsService {
       skills?: { skill: Skill }[];
       references?: Reference[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
-      reservedByProfessor?: Professor | null;
-      project?: Project | null;
     },
+    partnerLoad: PartnerLoad,
   ): DemandView {
     const levelMap: Record<NivelCurso, 'intro' | 'intermediate' | 'advanced'> =
       {
@@ -910,18 +968,6 @@ export class OrgDemandsService {
       [ViabilidadeEscopo.CABE_NO_SEMESTRE]: 'fits',
       [ViabilidadeEscopo.APERTADO_EXIGE_RECORTE]: 'needs-cut',
     };
-
-    let status: 'open' | 'reserved' | 'in-project';
-    if (demand.project) {
-      status = 'in-project';
-    } else if (
-      demand.reservedByProfessorId != null &&
-      (!demand.reservationDeadline || demand.reservationDeadline > new Date())
-    ) {
-      status = 'reserved';
-    } else {
-      status = 'open';
-    }
 
     return {
       id: String(demand.id),
@@ -945,17 +991,7 @@ export class OrgDemandsService {
       publishedAt: (demand.publishedAt ?? demand.createdAt)
         .toISOString()
         .split('T')[0],
-      status,
-      reservation:
-        demand.reservedByProfessorId != null && demand.reservedByProfessor
-          ? {
-              teacherName: demand.reservedByProfessor.name,
-              mine: false,
-              until: demand.reservationDeadline
-                ? demand.reservationDeadline.toISOString().split('T')[0]
-                : '',
-            }
-          : undefined,
+      status: hasSeat(partnerLoad, demand.id) ? 'open' : 'full',
       watching: false,
       references:
         demand.references?.map((r) => ({
@@ -996,6 +1032,23 @@ export class OrgDemandsService {
     };
   }
 
+  private toOrgProposalSummary(
+    project: Project & { course?: ProposalCourse | null },
+    partnerLoad: PartnerLoad,
+  ): OrgProposalSummary {
+    return {
+      id: String(project.id),
+      demandId: String(project.demandId),
+      teacherName: presentingTeacherName(project.course),
+      disciplineName: project.course?.name ?? '',
+      semester: project.course?.semester ?? '',
+      teams: project.teams,
+      ...(project.message && { message: project.message }),
+      createdAt: project.createdAt.toISOString().split('T')[0],
+      slotsLeft: slotsLeft(partnerLoad),
+    };
+  }
+
   private toOrgProjectSummary(
     project: Project & {
       milestones?: ProjectMilestone[];
@@ -1023,11 +1076,13 @@ export class OrgDemandsService {
     return {
       id: String(project.id),
       demandId: String(project.demandId),
+      ...toStageFields(project),
       title: project.title,
       disciplineName: project.course?.name ?? '',
       semester: project.course?.semester ?? '',
       teams: project.teams,
       teacherName: project.course?.professor?.name ?? '',
+      createdAt: project.createdAt.toISOString().split('T')[0],
       milestones:
         project.milestones?.map((m) => ({
           id: milestoneStepMap[m.step] ?? 'plan',
