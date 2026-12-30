@@ -19,7 +19,9 @@ describe('DisciplinesService', () => {
 
   const tx = {
     skill: { upsert: fn() },
-    course: { create: fn(), update: fn() },
+    course: { create: fn(), update: fn(), count: fn() },
+    courseProfessor: { deleteMany: fn(), create: fn() },
+    $queryRaw: fn(),
     courseSkill: { deleteMany: fn(), createMany: fn() },
   };
   const prisma = {
@@ -27,7 +29,7 @@ describe('DisciplinesService', () => {
     course: { findFirst: fn(), findMany: fn(), findUnique: fn(), delete: fn() },
     academicCalendar: { findFirst: fn() },
     project: { count: fn() },
-    courseProfessor: { count: fn(), create: fn(), deleteMany: fn() },
+    courseProfessor: { count: fn() },
     $transaction: jest.fn((cb: (t: typeof tx) => unknown) => cb(tx)),
   };
 
@@ -40,7 +42,6 @@ describe('DisciplinesService', () => {
     expectedLevel: NivelCurso.INTERMEDIARIO,
     enrolledStudents: 40,
     teamSize: 5,
-    projectCapacity: 3,
     calendar: { isCurrent: true },
     skills: [{ skill: { name: 'React' } }],
     coTeachers: [
@@ -56,7 +57,6 @@ describe('DisciplinesService', () => {
     level: 'advanced',
     students: 40,
     teamSize: 5,
-    projectSlots: 3,
     skills: ['React', ' React ', 'Node'],
   };
 
@@ -100,7 +100,6 @@ describe('DisciplinesService', () => {
         level: 'intermediate',
         students: 40,
         teamSize: 5,
-        projectSlots: 3,
         skills: ['React'],
         coTeachers: [{ email: 'c@cin.ufpe.br', name: 'Colega' }],
         activeProjects: 2,
@@ -118,8 +117,10 @@ describe('DisciplinesService', () => {
         OR: [{ professorId: 1 }, { coTeachers: { some: { professorId: 1 } } }],
       });
       expect(args.select._count.select.projects.where).toEqual({
-        milestones: {
-          none: { step: 'ENCERRAMENTO', doneAt: { not: null } },
+        NOT: {
+          milestones: {
+            some: { step: 'ENCERRAMENTO', doneAt: { not: null } },
+          },
         },
       });
     });
@@ -195,17 +196,13 @@ describe('DisciplinesService', () => {
   });
 
   describe('update', () => {
-    it('recusa reduzir vagas abaixo dos projetos em curso', async () => {
-      await expect(
-        service.update('7', 10, { projectSlots: 1 }),
-      ).rejects.toThrow(
-        'A disciplina já tem 2 projetos em curso. As vagas não podem ficar abaixo disso.',
+    it('atualiza turma que já tem vários projetos em aberto', async () => {
+      prisma.course.findFirst.mockResolvedValue(
+        course({ _count: { projects: 5 } }),
       );
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-    });
 
-    it('aceita vagas iguais aos projetos em curso', async () => {
-      await service.update('7', 10, { projectSlots: 2 });
+      await service.update('7', 10, { name: 'Novo' });
+
       expect(tx.course.update).toHaveBeenCalled();
     });
 
@@ -257,7 +254,8 @@ describe('DisciplinesService', () => {
 
   describe('inviteCoTeacher', () => {
     beforeEach(() => {
-      prisma.professor.findFirst.mockResolvedValue({ id: 2 });
+      prisma.professor.findFirst.mockResolvedValue({ id: 2, userId: 20 });
+      tx.$queryRaw.mockResolvedValue([{ email: 'colega@cin.ufpe.br' }]);
       prisma.courseProfessor.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course());
     });
@@ -266,9 +264,9 @@ describe('DisciplinesService', () => {
       await service.inviteCoTeacher('7', 10, '  Colega@CIN.UFPE.BR ');
 
       expect(prisma.professor.findFirst.mock.calls[0][0].where).toEqual({
-        user: { email: { equals: 'colega@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'colega@cin.ufpe.br' },
       });
-      expect(prisma.courseProfessor.create).toHaveBeenCalledWith({
+      expect(tx.courseProfessor.create).toHaveBeenCalledWith({
         data: { courseId: 10, professorId: 2 },
       });
     });
@@ -298,7 +296,7 @@ describe('DisciplinesService', () => {
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toThrow('Só disciplinas de 2026.2 aceitam convite.');
-      expect(prisma.courseProfessor.create).not.toHaveBeenCalled();
+      expect(tx.courseProfessor.create).not.toHaveBeenCalled();
     });
 
     it('responde 404 para e-mail sem conta de docente', async () => {
@@ -331,7 +329,7 @@ describe('DisciplinesService', () => {
     });
 
     it('traduz corrida (P2002) em 409', async () => {
-      prisma.courseProfessor.create.mockRejectedValue(uniqueViolation());
+      tx.courseProfessor.create.mockRejectedValue(uniqueViolation());
       await expect(
         service.inviteCoTeacher('7', 10, 'a@ufpe.br'),
       ).rejects.toBeInstanceOf(ConflictException);
@@ -340,21 +338,30 @@ describe('DisciplinesService', () => {
 
   describe('removeCoTeacher', () => {
     it('normaliza o e-mail e devolve a disciplina atualizada', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(0);
       prisma.course.findUnique.mockResolvedValue(course({ coTeachers: [] }));
 
       const dto = await service.removeCoTeacher('7', 10, ' C@CIN.UFPE.BR ');
 
       expect(
-        prisma.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
+        tx.courseProfessor.deleteMany.mock.calls[0][0].where.professor,
       ).toEqual({
-        user: { email: { equals: 'c@cin.ufpe.br', mode: 'insensitive' } },
+        user: { email: 'c@cin.ufpe.br' },
       });
       expect(dto.coTeachers).toEqual([]);
     });
 
+    it('recusa remover o último co-docente quando o responsável já saiu', async () => {
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 1 });
+      tx.course.count.mockResolvedValue(1);
+      await expect(
+        service.removeCoTeacher('7', 10, 'c@cin.ufpe.br'),
+      ).rejects.toThrow(/Convide outro docente/);
+    });
+
     it('responde 404 quando o colega não está vinculado', async () => {
-      prisma.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
+      tx.courseProfessor.deleteMany.mockResolvedValue({ count: 0 });
       await expect(
         service.removeCoTeacher('7', 10, 'x@ufpe.br'),
       ).rejects.toBeInstanceOf(NotFoundException);

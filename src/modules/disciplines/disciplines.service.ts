@@ -4,27 +4,21 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EtapaProjeto, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import {
   toCourseLevel,
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
+import { withActiveAccount } from '../../common/utils/activeAccount';
+import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { PrismaService } from '../../database/prisma.service';
+import { lockCourses } from '../projects/projects.release';
+import { OPEN_PROJECT } from '../projects/projects.rules';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 import { UpdateDisciplineDto } from './dto/updateDiscipline.dto';
 
 const UFPE_EMAIL = /@(cin\.)?ufpe\.br$/i;
-
-/**
- * Um projeto ocupa vaga até que exista o marco ENCERRAMENTO concluído. Contar
- * "todos os projetos" travaria as vagas de quem já encerrou.
- */
-const OCCUPIES_SLOT = {
-  milestones: {
-    none: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
-  },
-} satisfies Prisma.ProjectWhereInput;
 
 const COURSE_SELECT = {
   id: true,
@@ -35,7 +29,6 @@ const COURSE_SELECT = {
   expectedLevel: true,
   enrolledStudents: true,
   teamSize: true,
-  projectCapacity: true,
   calendar: { select: { isCurrent: true } },
   skills: { select: { skill: { select: { name: true } } } },
   coTeachers: {
@@ -43,7 +36,7 @@ const COURSE_SELECT = {
       professor: { select: { name: true, user: { select: { email: true } } } },
     },
   },
-  _count: { select: { projects: { where: OCCUPIES_SLOT } } },
+  _count: { select: { projects: { where: OPEN_PROJECT } } },
 } satisfies Prisma.CourseSelect;
 
 type CourseRow = Prisma.CourseGetPayload<{ select: typeof COURSE_SELECT }>;
@@ -100,7 +93,6 @@ export class DisciplinesService {
             expectedLevel: toNivelCurso(dto.level),
             enrolledStudents: dto.students,
             teamSize: dto.teamSize,
-            projectCapacity: dto.projectSlots,
             skills: { create: skillIds.map((skillId) => ({ skillId })) },
           },
           select: COURSE_SELECT,
@@ -127,13 +119,6 @@ export class DisciplinesService {
     const teamSize = dto.teamSize ?? current.teamSize;
     this.assertTeamFits(teamSize, students);
 
-    const activeProjects = current._count.projects;
-    if (dto.projectSlots !== undefined && dto.projectSlots < activeProjects) {
-      throw new ConflictException(
-        `A disciplina já tem ${activeProjects} projetos em curso. As vagas não podem ficar abaixo disso.`,
-      );
-    }
-
     const skillNames = dto.skills ? this.uniqueSkills(dto.skills) : undefined;
 
     try {
@@ -153,7 +138,6 @@ export class DisciplinesService {
             expectedLevel: dto.level ? toNivelCurso(dto.level) : undefined,
             enrolledStudents: dto.students,
             teamSize: dto.teamSize,
-            projectCapacity: dto.projectSlots,
           },
           select: COURSE_SELECT,
         });
@@ -213,8 +197,8 @@ export class DisciplinesService {
 
     // Sem modelo de convite pendente no schema: só entra quem já é docente.
     const colleague = await this.prisma.professor.findFirst({
-      where: { user: { email: { equals: email, mode: 'insensitive' } } },
-      select: { id: true },
+      where: { user: { email } },
+      select: { id: true, userId: true },
     });
     if (!colleague) {
       throw new NotFoundException(
@@ -235,9 +219,11 @@ export class DisciplinesService {
     }
 
     try {
-      await this.prisma.courseProfessor.create({
-        data: { courseId: id, professorId: colleague.id },
-      });
+      await withActiveAccount(this.prisma, colleague.userId, (tx) =>
+        tx.courseProfessor.create({
+          data: { courseId: id, professorId: colleague.id },
+        }),
+      );
     } catch (error) {
       // Dois convites simultâneos para o mesmo colega.
       if (this.isUniqueViolation(error)) {
@@ -257,15 +243,32 @@ export class DisciplinesService {
     await this.findAccessible(id, professorId);
 
     const email = normalizeEmail(rawEmail);
-    const { count } = await this.prisma.courseProfessor.deleteMany({
-      where: {
-        courseId: id,
-        professor: { user: { email: { equals: email, mode: 'insensitive' } } },
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // Dois co-docentes saindo juntos, ou o responsável excluindo a conta
+      // agora: sem a trava, cada um veria o outro ainda na turma.
+      await lockCourses(tx, [id]);
+      const { count } = await tx.courseProfessor.deleteMany({
+        where: {
+          courseId: id,
+          professor: { user: { email } },
+        },
+      });
+      if (count === 0) {
+        throw new NotFoundException('Este colega não está na disciplina.');
+      }
+      const leftWithoutTeacher = await tx.course.count({
+        where: {
+          id,
+          coTeachers: { none: {} },
+          professor: { user: { email: { endsWith: DELETED_EMAIL_DOMAIN } } },
+        },
+      });
+      if (leftWithoutTeacher > 0) {
+        throw new ConflictException(
+          'O docente responsável saiu da plataforma e este é o último da disciplina. Convide outro docente antes de removê-lo.',
+        );
+      }
     });
-    if (count === 0) {
-      throw new NotFoundException('Este colega não está na disciplina.');
-    }
 
     // Quem se removeu perde o acesso, então a releitura não filtra por docente.
     return this.toDto(await this.findById(id));
@@ -385,7 +388,6 @@ export class DisciplinesService {
       level: toCourseLevel(course.expectedLevel),
       students: course.enrolledStudents,
       teamSize: course.teamSize,
-      projectSlots: course.projectCapacity,
       skills: course.skills.map(({ skill }) => skill.name),
       coTeachers,
       activeProjects: course._count.projects,

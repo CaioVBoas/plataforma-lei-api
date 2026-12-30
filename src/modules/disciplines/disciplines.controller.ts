@@ -91,7 +91,7 @@ export class DisciplinesController {
   })
   @ApiResponse({
     status: 409,
-    description: 'Vagas abaixo dos projetos em curso, ou código duplicado',
+    description: 'Código já usado no semestre',
   })
   update(
     @CurrentUser() user: AuthUser,

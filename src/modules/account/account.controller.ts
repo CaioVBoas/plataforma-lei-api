@@ -75,7 +75,11 @@ export class AccountController {
 
   @Post('me/delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Excluir conta do docente autenticado' })
+  @ApiOperation({
+    summary: 'Excluir conta do docente autenticado',
+    description:
+      'Apaga os dados pessoais. Projetos no SIGAA, turmas com co-docente e perguntas respondidas ficam, sem identificar o docente.',
+  })
   @ApiResponse({ status: 204, description: 'Conta excluída' })
   deleteAccount(
     @CurrentUser() user: { userId: string },

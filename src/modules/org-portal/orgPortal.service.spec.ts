@@ -61,6 +61,22 @@ describe('OrgPortalService', () => {
     expect(result.milestones[0].step).toBe('midterm');
   });
 
+  it('não mostra o e-mail de docente que excluiu a conta', async () => {
+    const { course } = dbProject;
+    const professor = {
+      ...course.professor,
+      user: { email: 'b1f0@deleted.local' },
+    };
+    prisma.project.findFirst.mockResolvedValue({
+      ...dbProject,
+      course: { ...course, professor },
+    });
+
+    const result = await service.findOne('2', 1);
+
+    expect(result.professor.email).toBe('');
+  });
+
   it('nunca seleciona a anotação pedagógica das etapas', async () => {
     prisma.project.findMany.mockResolvedValue([dbProject]);
     await service.findAll('2');
