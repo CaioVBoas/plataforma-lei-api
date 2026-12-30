@@ -487,6 +487,10 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
   it('publicar pela triagem gera o match, sem nomes na chamada', async () => {
     const courseId = await createCourse();
     ai.people = [{ kind: 'NOME', excerpt: 'Zefa' }];
+    await db.partner.update({
+      where: { id: organization.partnerId },
+      data: { classLimit: 3 },
+    });
     const { body } = await call(
       'post',
       '/org-portal/demands/submit',
