@@ -1,0 +1,33 @@
+name: Uptime
+
+# O alerta é o e-mail do GitHub de workflow que falhou. Ver docs/deploy.md, "Erros e alertas".
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  healthcheck:
+    name: Healthcheck da API
+    if: vars.HEALTHCHECK_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Chamar o healthcheck (3 tentativas)
+        env:
+          HEALTHCHECK_URL: ${{ vars.HEALTHCHECK_URL }}
+        run: |
+          for attempt in 1 2 3; do
+            status=$(curl -sS --max-time 10 -o health.json -w '%{http_code}' "$HEALTHCHECK_URL") || status=000
+            if [ "$status" = 200 ] && grep -q '"database":"up"' health.json; then
+              echo "API no ar."
+              exit 0
+            fi
+            echo "Tentativa $attempt: status $status."
+            if [ "$attempt" -lt 3 ]; then sleep 30; fi
+          done
+          echo "::error::O healthcheck não respondeu 200 com o banco no ar."
+          exit 1
