@@ -32,9 +32,6 @@ export class DisciplineDto {
   @ApiProperty()
   teamSize: number;
 
-  @ApiProperty()
-  projectSlots: number;
-
   @ApiProperty({ type: [String], description: 'Nomes das competências.' })
   skills: string[];
 
@@ -42,7 +39,7 @@ export class DisciplineDto {
   coTeachers: CoTeacherDto[];
 
   @ApiProperty({
-    description: 'Projetos que ainda ocupam vaga (sem encerramento concluído).',
+    description: 'Projetos da turma em aberto (sem encerramento concluído).',
   })
   activeProjects: number;
 

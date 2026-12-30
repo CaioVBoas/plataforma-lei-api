@@ -57,6 +57,27 @@ enum EtapaProjeto {
   ENCERRAMENTO
 }
 
+enum EstagioProjeto {
+  ENVIADA
+  EM_NEGOCIACAO
+  REGISTRADA
+  RECUSADA
+  DESISTIDA
+}
+
+enum ParteProjeto {
+  DOCENTE
+  ORGANIZACAO
+}
+
+enum CampoPainel {
+  ESCOPO
+  ENTREGAVEIS
+  KICKOFF
+  PARCIAL
+  FINAL
+}
+
 // ---------------------------------------------------------------------------
 // Calendário Semestral Oficial
 // ---------------------------------------------------------------------------
@@ -95,8 +116,28 @@ model User {
   partner   Partner?
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
+  emailNotices      EmailNotice[]
 
   @@map("users")
+}
+
+/// Fila de e-mails de aviso. O endereço não é guardado: sai da conta no envio.
+model EmailNotice {
+  id            Int       @id @default(autoincrement())
+  kind          String
+  userId        Int
+  payload       Json
+  dedupeKey     String    @unique
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  sentAt        DateTime?
+  failedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt, failedAt, nextAttemptAt])
+  @@map("email_notices")
 }
 
 model Professor {
@@ -116,10 +157,11 @@ model Professor {
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   courses         Course[]           @relation("MainProfessor")
   coTaughtCourses CourseProfessor[]
-  reservedDemands Demand[]           @relation("DemandReservation")
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
+  messagesWritten Project[]          @relation("MessageAuthor")
+  reasonsWritten  Project[]          @relation("EndReasonAuthor")
 
   @@map("professors")
 }
@@ -157,6 +199,10 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Só quem excluiu a conta tem data; a pré-cadastrada pelo L.E.I. fica nula
+  accountDeletedAt DateTime?
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -180,7 +226,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -277,21 +322,16 @@ model Demand {
   reviewedAt            DateTime?
   publishedAt           DateTime?
 
-  // Reserva do Cardápio
-  reservedByProfessorId Int?
-  reservationDeadline   DateTime?
-
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
   partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  reservedByProfessor Professor?         @relation("DemandReservation", fields: [reservedByProfessorId], references: [id])
   skills              DemandSkill[]
   references          Reference[]
   questions           DemandQuestion[]
   watchers            DemandWatcher[]
   invitations         DemandInvitation[]
-  project             Project?
+  projects            Project[]
 
   @@map("demands")
 }
@@ -359,26 +399,43 @@ model Reference {
 // ---------------------------------------------------------------------------
 
 model Project {
-  id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
-  courseId          Int
-  title             String
-  agreedDeliverable String?          @db.Text
-  teams             Int              @default(1)
-  sigaaCode         String?
-  outcomeSummary    String?          @db.Text
-  outcomeAdoption   AdocaoResultado?
-  startDate         DateTime?
-  endDate           DateTime?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  id                  Int              @id @default(autoincrement())
+  demandId            Int
+  courseId            Int
+  stage               EstagioProjeto   @default(ENVIADA)
+  title               String
+  message             String?          @db.VarChar(600)
+  agreedDeliverable   String?          @db.Text
+  scope               String?          @db.VarChar(2000)
+  panelVersion        Int              @default(1)
+  teams               Int              @default(1)
+  sigaaCode           String?
+  outcomeSummary      String?          @db.Text
+  outcomeAdoption     AdocaoResultado?
+  deliveryConfirmedAt DateTime?
+  deliveryComment     String?          @db.VarChar(1000)
+  startDate           DateTime?
+  endDate             DateTime?
+  endedAt             DateTime?
+  endedBy             ParteProjeto?
+  endReason           String?          @db.VarChar(500)
+  // Docente que escreveu cada texto, para a exclusão de conta apagar só os dele
+  messageAuthorId     Int?
+  endReasonAuthorId   Int?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
 
   demand           Demand             @relation(fields: [demandId], references: [id])
   course           Course             @relation(fields: [courseId], references: [id])
+  messageAuthor    Professor?         @relation("MessageAuthor", fields: [messageAuthorId], references: [id], onDelete: SetNull)
+  endReasonAuthor  Professor?         @relation("EndReasonAuthor", fields: [endReasonAuthorId], references: [id], onDelete: SetNull)
   milestones       ProjectMilestone[]
   proposalSections ProposalSection[]
   workloads        Workload[]
+  panelRequests    PanelRequest[]
+  panelChanges     PanelChange[]
 
+  @@index([demandId])
   @@map("projects")
 }
 
@@ -394,6 +451,36 @@ model ProjectMilestone {
 
   @@unique([projectId, step])
   @@map("project_milestones")
+}
+
+/// Pedido de ajuste da organização no painel da proposta.
+model PanelRequest {
+  id         Int       @id @default(autoincrement())
+  projectId  Int
+  text       String    @db.VarChar(1000)
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_requests")
+}
+
+/// Histórico do painel: um registro por campo alterado. Guarda o lado, nunca a pessoa.
+model PanelChange {
+  id        Int          @id @default(autoincrement())
+  projectId Int
+  at        DateTime
+  side      ParteProjeto
+  field     CampoPainel
+  before    String       @db.Text
+  after     String       @db.Text
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("panel_changes")
 }
 
 model ProposalSection {
