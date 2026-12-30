@@ -96,7 +96,7 @@ Não há serviço externo de monitoramento: os erros ficam no log do container e
 
 Um alerta enviado pela própria API não sai quando ela cai. Por isso o workflow `.github/workflows/uptime.yml` chama o healthcheck de fora, a cada 15 minutos e sob demanda, e falha se não vier `200` com `"database":"up"` em 3 tentativas.
 
-- **Como ligar:** crie a variável de repositório `HEALTHCHECK_URL` com o endereço público do healthcheck (atrás do Nginx do site, `https://<endereço>/api/health`), `Settings > Secrets and variables > Actions > Variables`. Sem ela, o job é pulado. Teste em `Actions > Uptime > Run workflow`.
+- **Como ligar:** crie a variável de repositório `HEALTHCHECK_URL` com o endereço público do healthcheck (atrás do Nginx do site, `https://<endereço>/api/health`), em `Settings > Secrets and variables > Actions > Variables`. Sem ela, o job é pulado. Teste em `Actions > Uptime > Run workflow`.
 - **Quem recebe:** o GitHub manda o e-mail de workflow que falhou para uma pessoa, não para o time. Em execução agendada, é quem mudou o `cron` por último (ou quem reativou o workflow); em execução manual, quem a disparou. Essa pessoa precisa estar com as notificações de Actions ligadas em `Settings > Notifications`.
 - **Limites:** o agendamento só roda na branch padrão do repositório, pode atrasar em horários de pico, e o GitHub o desliga após 60 dias sem atividade em repositório público (reative em `Actions > Uptime`).
 
