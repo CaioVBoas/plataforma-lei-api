@@ -24,6 +24,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      # Alerta de erros por e-mail; vazio, fica desligado
+      ERROR_ALERT_EMAIL: ${ERROR_ALERT_EMAIL:-}
       # IA: sem AI_PROVIDER, a API sobe e a IA responde "indisponível"
       AI_PROVIDER: ${AI_PROVIDER:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

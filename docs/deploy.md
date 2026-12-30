@@ -50,7 +50,7 @@ Depois de validar o sistema, apague o banco `<nome>_antes_restore`.
 
 ## API (`/srv/plataforma-lei/api/`)
 
-- Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, as de e-mail `MAIL_ENABLED=true`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` e, opcionais, `API_PORT`, a porta em `127.0.0.1`, padrão `3000`, e as de IA descritas no [README](../README.md#variáveis-de-ambiente)); o compose define `APP_ENV=production`, que bloqueia o seed e o `EXPOSE_DEMO_CODE`. **Sem as variáveis de e-mail, ninguém consegue se cadastrar como docente ou organização nem redefinir a senha**: o código só chega por e-mail (a API avisa no log ao subir).
+- Contém apenas `docker-compose.prod.yml` e o `.env` de produção da API (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, as de e-mail `MAIL_ENABLED=true`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` e, opcionais, `ERROR_ALERT_EMAIL` (ver [Erros e alertas](#erros-e-alertas)), `API_PORT`, a porta em `127.0.0.1`, padrão `3000`, e as de IA descritas no [README](../README.md#variáveis-de-ambiente)); o compose define `APP_ENV=production`, que bloqueia o seed e o `EXPOSE_DEMO_CODE`. **Sem as variáveis de e-mail, ninguém consegue se cadastrar como docente ou organização nem redefinir a senha**: o código só chega por e-mail (a API avisa no log ao subir).
 - Atualizado automaticamente via GitHub Actions (`.github/workflows/deploy.yml`) a cada push na `main`.
 - O job de deploy só roda se a variável de repositório `DEPLOY_ENABLED` for `true` (`Settings > Secrets and variables > Actions > Variables`) e usa o environment `production`. Sem a variável, o workflow só testa e publica a imagem no GHCR.
 - **Versão deployada:** o deploy sobe a tag imutável `sha-<commit>` (nunca `latest`). Depois de saudável, grava `API_IMAGE=...` no `.env` do diretório; assim um `docker compose -f docker-compose.prod.yml up -d` manual na VM mantém a versão em produção. Uma versão que falhou nunca é gravada.
@@ -84,6 +84,21 @@ Depois, conforme a causa (não edite a migration no código: o CI barra alteraç
 - **Imagens:** após um deploy bem-sucedido, as imagens antigas deste repositório são removidas, mantendo a atual e a anterior.
 - **Visibilidade do pacote (configuração única):** a VM faz o `pull` sem login. Depois do primeiro push, torne o pacote público: *GitHub → perfil/organização → Packages → plataforma-lei-api → Package settings → Change visibility → Public* (repita para `plataforma-lei-web`). Se preferir manter privado, faça na VM um `docker login ghcr.io` único com um PAT com `read:packages`.
 - Os logs dos containers são rotacionados (`json-file`, 3 arquivos de 10 MB). O `docker-compose.db.yml` nunca é tocado pelo CD: para aplicar a rotação no banco, copie o arquivo atualizado para `/srv/plataforma-lei/db/` à mão e rode `docker compose -f docker-compose.db.yml up -d`, o que recria o container e **reinicia o banco por alguns segundos** (faça fora do horário de uso).
+
+## Erros e alertas
+
+Não há serviço externo de monitoramento: os erros ficam no log do container e chegam por e-mail.
+
+- **No log:** cada erro 5xx gera uma linha com id, método, rota, status, id do usuário, nome do erro e pilha. Os erros do site (`POST /client-errors`) entram como `Erro no site`. A resposta da API leva o id no cabeçalho `X-Error-Id`; para achar o erro: `docker logs plataforma_lei_api 2>&1 | grep <id>`.
+- **Por e-mail:** defina `ERROR_ALERT_EMAIL` no `.env` da API (exige `MAIL_ENABLED=true`) e suba o container de novo. O primeiro erro sai na hora; os seguintes se juntam num e-mail a cada 15 minutos, com a contagem. O que estiver esperando quando a API reinicia não é enviado, mas continua no log.
+
+### API fora do ar
+
+Um alerta enviado pela própria API não sai quando ela cai. Por isso o workflow `.github/workflows/uptime.yml` chama o healthcheck de fora, a cada 15 minutos e sob demanda, e falha se não vier `200` com `"database":"up"` em 3 tentativas.
+
+- **Como ligar:** crie a variável de repositório `HEALTHCHECK_URL` com o endereço público do `/health` (`Settings > Secrets and variables > Actions > Variables`). Sem ela, o job é pulado. Teste em `Actions > Uptime > Run workflow`.
+- **Quem recebe:** o GitHub manda o e-mail de workflow que falhou para uma pessoa, não para o time. Em execução agendada, é quem mudou o `cron` por último (ou quem reativou o workflow); em execução manual, quem a disparou. Essa pessoa precisa estar com as notificações de Actions ligadas em `Settings > Notifications`.
+- **Limites:** o agendamento só roda na branch padrão do repositório, pode atrasar em horários de pico, e o GitHub o desliga após 60 dias sem atividade em repositório público (reative em `Actions > Uptime`).
 
 ## Frontend (`/srv/plataforma-lei/web/`)
 
