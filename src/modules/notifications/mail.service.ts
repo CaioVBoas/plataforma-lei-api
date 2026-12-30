@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport, Transporter } from 'nodemailer';
+import { maskText } from '../../common/utils/maskText';
 import { EmailSender, SendMailOptions } from './emailSender';
 import { isMailEnabled } from './mailEnabled';
 
@@ -93,6 +94,9 @@ export class MailService implements EmailSender {
 
   private redact(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error);
-    return this.smtpPass ? message.split(this.smtpPass).join('***') : message;
+    // O servidor costuma repetir o endereço do destinatário na recusa.
+    return maskText(
+      this.smtpPass ? message.split(this.smtpPass).join('***') : message,
+    );
   }
 }
