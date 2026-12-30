@@ -99,6 +99,26 @@ describe('Cadastro da organização (Postgres real)', () => {
     return partners.map((partner) => partner.name);
   };
 
+  it.each([
+    ['name', 'O nome é obrigatório.'],
+    ['location', 'Informe onde a organização fica.'],
+    ['focalName', 'Informe seu nome.'],
+    ['focalRole', 'Informe seu cargo.'],
+  ])('responde 400 a %s só com espaços', async (field, message) => {
+    const body = form(`Em branco ${MARK}`, { [field]: '   ' });
+
+    for (const path of [
+      '/auth/register/partner/code',
+      '/auth/register/partner',
+    ]) {
+      expect(await post(path, body)).toMatchObject({
+        status: 400,
+        body: { message: [message] },
+      });
+    }
+    expect(await db.user.count({ where: { email: body.email } })).toBe(0);
+  });
+
   it('só um de três cadastros simultâneos com nomes quase iguais passa', async () => {
     const signups = [
       await prepare(`Associação Mar ${MARK}`),
