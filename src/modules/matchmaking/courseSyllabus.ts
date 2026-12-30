@@ -4,17 +4,21 @@ import { normalizeText } from '../triage/literalText';
 import { courseTexts, splitPassages } from '../triage/passages';
 
 /**
- * Trechos da ementa e do conteúdo da cadeira com o nome da turma. A turma não
- * diz de que curso é: quando o texto muda de um curso para outro, só vale o que
- * está em todos. Vazio quando não há cadeira com esse nome ou nada em comum.
+ * Trechos da ementa e do conteúdo da cadeira da turma: a de `courseKey` ou,
+ * sem ela, as que têm o nome da turma. A turma não diz de que curso é: quando o
+ * texto muda de um curso para outro, só vale o que está em todos. Vazio quando
+ * não há cadeira ou nada em comum.
  */
 export function findSyllabus(
   catalog: CatalogCourse[],
   courseName: string,
+  courseKey?: string | null,
 ): string[] {
   const wanted = normalizeText(courseName);
   const [first, ...others] = catalog
-    .filter(({ name }) => normalizeText(name) === wanted)
+    .filter(({ key, name }) =>
+      courseKey ? key === courseKey : normalizeText(name) === wanted,
+    )
     .flatMap(textsByProgram);
   if (!first) return [];
   return splitPassages(first).filter((passage) =>

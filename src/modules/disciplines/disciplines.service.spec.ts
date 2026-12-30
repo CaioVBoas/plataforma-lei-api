@@ -14,7 +14,11 @@ import { COUNTING_PROJECT } from '../projects/projects.rules';
 import { DisciplinesService } from './disciplines.service';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 
+const day = (value: string) => new Date(`${value}T00:00:00Z`);
+
 describe('DisciplinesService', () => {
+  afterEach(() => jest.useRealTimers());
+
   let service: DisciplinesService;
 
   const fn = () => jest.fn<Promise<any>, [any]>();
@@ -38,6 +42,7 @@ describe('DisciplinesService', () => {
     },
     professor: { findFirst: fn() },
     courseSkill: { deleteMany: fn(), createMany: fn() },
+    professorCatalogCourse: { findFirst: fn() },
   };
   const prisma = {
     professor: { findUnique: fn(), findFirst: fn() },
@@ -63,7 +68,19 @@ describe('DisciplinesService', () => {
     expectedLevel: NivelCurso.INTERMEDIARIO,
     enrolledStudents: 40,
     teamSize: 5,
-    calendar: { isCurrent: true },
+    linkDeadline: null,
+    midtermAt: null,
+    finalAt: null,
+    endsAt: null,
+    catalogCourse: null,
+    calendar: {
+      isCurrent: true,
+      startsAt: day('2026-08-03'),
+      linkDeadline: day('2026-09-12'),
+      midtermAt: day('2026-10-09'),
+      finalAt: day('2026-11-27'),
+      endsAt: day('2026-12-04'),
+    },
     skills: [{ skill: { name: 'React' } }],
     coTeachers: [
       { professor: { name: 'Colega', user: { email: 'c@cin.ufpe.br' } } },
@@ -73,13 +90,24 @@ describe('DisciplinesService', () => {
   });
 
   const input: CreateDisciplineDto = {
-    name: 'Extensão',
-    code: 'IF1',
-    level: 'advanced',
+    courseKey: 'extensao',
     students: 40,
-    teamSize: 5,
-    skills: ['React', ' React ', 'Node'],
+    dates: {
+      linkDeadline: '2027-04-09',
+      midtermAt: '2027-05-07',
+      finalAt: '2027-06-25',
+      endsAt: '2027-07-02',
+    },
   };
+
+  const approved = (periods: (number | null)[], code: string | null) => ({
+    catalogCourse: {
+      id: 3,
+      name: 'Extensão',
+      code,
+      programs: periods.map((period) => ({ period })),
+    },
+  });
 
   const uniqueViolation = () =>
     new Prisma.PrismaClientKnownRequestError('dup', {
@@ -88,10 +116,15 @@ describe('DisciplinesService', () => {
     });
 
   beforeEach(async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-30T12:00:00Z') });
     jest.clearAllMocks();
+    tx.professorCatalogCourse.findFirst.mockResolvedValue(approved([3], 'IF1'));
     prisma.professor.findUnique.mockResolvedValue({ id: 1 });
     prisma.course.findFirst.mockResolvedValue(course());
-    prisma.academicCalendar.findFirst.mockResolvedValue({ semester: '2026.2' });
+    prisma.academicCalendar.findFirst.mockResolvedValue({
+      semester: '2026.2',
+      startsAt: day('2026-08-03'),
+    });
     tx.$queryRaw.mockResolvedValue([{ email: 'docente@ufpe.br' }]);
     tx.skill.upsert.mockImplementation(({ where }) =>
       Promise.resolve({ id: where.name.length }),
@@ -122,6 +155,13 @@ describe('DisciplinesService', () => {
         id: '10',
         name: 'Extensão',
         code: 'IF1',
+        courseKey: null,
+        dates: {
+          linkDeadline: '2026-09-12',
+          midtermAt: '2026-10-09',
+          finalAt: '2026-11-27',
+          endsAt: '2026-12-04',
+        },
         semester: '2026.2',
         level: 'intermediate',
         students: 40,
@@ -177,29 +217,65 @@ describe('DisciplinesService', () => {
   });
 
   describe('create', () => {
-    it('usa o semestre corrente, o nível do banco e vincula competências sem repetir', async () => {
+    it('monta a turma a partir da cadeira aprovada e do semestre corrente', async () => {
       const dto = await service.create('7', input);
 
-      const data = tx.course.create.mock.calls[0][0].data;
-      expect(data.semester).toBe('2026.2');
-      expect(data.professorId).toBe(1);
-      expect(data.expectedLevel).toBe(NivelCurso.AVANCADO);
-      expect(data.skills.create).toHaveLength(2);
-      expect(tx.skill.upsert).toHaveBeenCalledTimes(2);
+      expect(
+        tx.professorCatalogCourse.findFirst.mock.calls[0][0].where,
+      ).toEqual({
+        professorId: 1,
+        status: 'APROVADO',
+        catalogCourse: { key: 'extensao' },
+      });
+      expect(tx.course.create.mock.calls[0][0].data).toEqual({
+        professorId: 1,
+        catalogCourseId: 3,
+        name: 'Extensão',
+        code: 'IF1',
+        semester: '2026.2',
+        expectedLevel: NivelCurso.INICIANTE,
+        enrolledStudents: 40,
+        teamSize: 5,
+        linkDeadline: day('2027-04-09'),
+        midtermAt: day('2027-05-07'),
+        finalAt: day('2027-06-25'),
+        endsAt: day('2027-07-02'),
+      });
+      expect(tx.skill.upsert).not.toHaveBeenCalled();
       expect(dto.id).toBe('10');
     });
 
-    it('rejeita equipe maior que a turma com 400', async () => {
-      await expect(
-        service.create('7', { ...input, teamSize: 41 }),
-      ).rejects.toThrow('O tamanho da equipe precisa caber na turma.');
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+    it('limita a equipe ao tamanho da turma', async () => {
+      await service.create('7', { ...input, students: 3 });
+
+      expect(tx.course.create.mock.calls[0][0].data.teamSize).toBe(3);
     });
 
-    it('rejeita competências só com espaços', async () => {
+    it('devolve código vazio para cadeira sem código', async () => {
+      tx.course.create.mockResolvedValue(course({ code: null }));
+
+      await expect(service.create('7', input)).resolves.toMatchObject({
+        code: '',
+      });
+    });
+
+    it('recusa com 422 a cadeira que não é uma das aprovadas', async () => {
+      tx.professorCatalogCourse.findFirst.mockResolvedValue(null);
+
+      await expect(service.create('7', input)).rejects.toThrow(
+        'Escolha uma das suas cadeiras aprovadas.',
+      );
+      expect(tx.course.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa datas inválidas antes de gravar', async () => {
       await expect(
-        service.create('7', { ...input, skills: ['  '] }),
-      ).rejects.toBeInstanceOf(BadRequestException);
+        service.create('7', {
+          ...input,
+          dates: { ...input.dates, linkDeadline: '2026-12-29' },
+        }),
+      ).rejects.toThrow('O prazo do SIGAA não pode ser antes de hoje.');
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('falha com 409 claro quando não há semestre corrente', async () => {
@@ -245,6 +321,60 @@ describe('DisciplinesService', () => {
     it('não mexe nas competências quando skills não vem', async () => {
       await service.update('7', 10, { name: 'Novo' });
       expect(tx.courseSkill.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each([{ name: 'Outro' }, { code: 'IF9' }])(
+      'recusa %j em turma com cadeira do catálogo',
+      async (change) => {
+        prisma.course.findFirst.mockResolvedValue(
+          course({ catalogCourse: { key: 'extensao' } }),
+        );
+
+        await expect(service.update('7', 10, change)).rejects.toThrow(
+          'Nome e código vêm do catálogo e não mudam.',
+        );
+        expect(tx.course.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('aceita esvaziar as competências', async () => {
+      await service.update('7', 10, { skills: [] });
+
+      expect(tx.courseSkill.deleteMany).toHaveBeenCalled();
+      expect(tx.skill.upsert).not.toHaveBeenCalled();
+    });
+
+    it('mantém o prazo já vencido quando ele não muda', async () => {
+      const dates = {
+        linkDeadline: '2026-09-12',
+        midtermAt: '2026-10-12',
+        finalAt: '2026-11-27',
+        endsAt: '2026-12-04',
+      };
+
+      await service.update('7', 10, { dates });
+
+      expect(tx.course.update.mock.calls[0][0].data).toMatchObject({
+        midtermAt: day('2026-10-12'),
+      });
+      await expect(
+        service.update('7', 10, {
+          dates: { ...dates, linkDeadline: '2026-09-13' },
+        }),
+      ).rejects.toThrow('O prazo do SIGAA não pode ser antes de hoje.');
+    });
+
+    it('recusa datas em turma de semestre encerrado', async () => {
+      const closed = course();
+      tx.course.findUniqueOrThrow.mockResolvedValueOnce({
+        ...closed,
+        calendar: { ...closed.calendar, isCurrent: false },
+      });
+
+      await expect(
+        service.update('7', 10, { dates: input.dates }),
+      ).rejects.toThrow('As datas só mudam em turma do semestre vigente.');
+      expect(tx.course.update).not.toHaveBeenCalled();
     });
 
     it('responde 404 para quem não tem acesso', async () => {

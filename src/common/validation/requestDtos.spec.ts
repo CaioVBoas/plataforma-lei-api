@@ -156,6 +156,40 @@ describe('validação dos corpos de requisição', () => {
     });
   });
 
+  describe('textos obrigatórios em RegisterPartnerDto', () => {
+    const valid = {
+      email: 'contato@ongverde.org',
+      password: 'senhaSegura123',
+      name: 'ONG Verde Recife',
+      type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+      location: 'Boa Viagem, Recife',
+      focalName: 'Ana Souza',
+      focalRole: 'Coordenadora',
+      classLimit: 3,
+    };
+    const messages = [
+      ['name', 'O nome é obrigatório.'],
+      ['location', 'Informe onde a organização fica.'],
+      ['focalName', 'Informe seu nome.'],
+      ['focalRole', 'Informe seu cargo.'],
+    ];
+
+    it.each(messages)('recusa %s só com espaços', async (field, message) => {
+      await expect(
+        errorsOf(RegisterPartnerDto, { ...valid, [field]: ' \t\n ' }),
+      ).resolves.toEqual([message]);
+    });
+
+    it('apara as pontas', () => {
+      expect(
+        plainToInstance(RegisterPartnerDto, {
+          ...valid,
+          location: '  Recife ',
+        }).location,
+      ).toBe('Recife');
+    });
+  });
+
   describe.each([
     ['RegisterPartnerDto', RegisterPartnerDto],
     ['SetClassLimitDto', SetClassLimitDto],
@@ -263,6 +297,20 @@ describe('validação dos corpos de requisição', () => {
         errorsOf(UpdateOrgProfileDto, { type: 'Órgão público' }),
       ).resolves.toContain('Tipo de parceiro inválido.');
     });
+  });
+
+  it('recusa nome do ponto focal só com espaços ao editar', async () => {
+    const [account] = await errorsOf(UpdateOrgAccountDto, { name: '   ' });
+    expect(account).toContain('Informe seu nome.');
+    const contact = { focalName: ' \t ', email: 'renata@exemplo.org.br' };
+    await expect(
+      errorsOf(UpdateOrgProfileDto, { contact }),
+    ).resolves.not.toHaveLength(0);
+    await expect(
+      errorsOf(UpdateOrgProfileDto, {
+        contact: { ...contact, focalName: 'Renata' },
+      }),
+    ).resolves.toHaveLength(0);
   });
 
   describe('UpdateOrgImagesDto', () => {

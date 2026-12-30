@@ -4,18 +4,18 @@ import { PrismaClient } from '@prisma/client';
 export const CALENDARS_FILE = 'prisma/data/academicCalendars.json';
 
 /** Na ordem em que as datas têm de acontecer dentro do semestre. */
-const DATE_FIELDS = [
-  'startsAt',
+const DEADLINE_FIELDS = [
   'linkDeadline',
   'midtermAt',
   'finalAt',
   'endsAt',
 ] as const;
 
-type DateField = (typeof DATE_FIELDS)[number];
+type DeadlineField = (typeof DEADLINE_FIELDS)[number];
 
-export type SemesterDates = Record<DateField, Date> & {
+export type SemesterDates = Record<DeadlineField, Date | null> & {
   semester: string;
+  startsAt: Date;
   isCurrent: boolean;
 };
 
@@ -55,18 +55,30 @@ function parseSemester(entry: unknown, index: number): SemesterDates {
     );
   }
 
-  const dates = {} as Record<DateField, Date>;
-  DATE_FIELDS.forEach((field, i) => {
-    dates[field] = parseDay(fields[field], `${semester}: "${field}"`);
-    const previous = DATE_FIELDS[i - 1];
-    if (previous && dates[field] < dates[previous]) {
+  const startsAt = parseDay(fields.startsAt, `${semester}: "startsAt"`);
+  // Sem nenhuma das quatro, cada turma define as suas
+  const omitted = DEADLINE_FIELDS.every((field) => fields[field] === undefined);
+  const dates = {} as Record<DeadlineField, Date | null>;
+  let previous: { field: string; date: Date } = {
+    field: 'startsAt',
+    date: startsAt,
+  };
+  for (const field of DEADLINE_FIELDS) {
+    if (omitted) {
+      dates[field] = null;
+      continue;
+    }
+    const date = parseDay(fields[field], `${semester}: "${field}"`);
+    if (date < previous.date) {
       throw new Error(
-        `${semester}: "${field}" (${String(fields[field])}) vem antes de "${previous}" (${String(fields[previous])}).`,
+        `${semester}: "${field}" (${String(fields[field])}) vem antes de "${previous.field}" (${String(fields[previous.field])}).`,
       );
     }
-  });
+    dates[field] = date;
+    previous = { field, date };
+  }
 
-  return { semester, isCurrent: fields.current === true, ...dates };
+  return { semester, isCurrent: fields.current === true, startsAt, ...dates };
 }
 
 /** Os dias são gravados à meia-noite UTC, como a API os lê. */

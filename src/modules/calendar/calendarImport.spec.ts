@@ -23,6 +23,27 @@ describe('importação do calendário acadêmico', () => {
     ).toHaveLength(1);
   });
 
+  it('tem 2027.1 como vigente, começando em 01/03/2027 e sem prazos', () => {
+    expect(readCalendars().find((calendar) => calendar.isCurrent)).toEqual({
+      semester: '2027.1',
+      isCurrent: true,
+      startsAt: new Date('2027-03-01T00:00:00Z'),
+      linkDeadline: null,
+      midtermAt: null,
+      finalAt: null,
+      endsAt: null,
+    });
+  });
+
+  it.each(['linkDeadline', 'midtermAt', 'finalAt', 'endsAt'])(
+    'recusa o semestre em que só falta "%s"',
+    (field) => {
+      expect(() => parseCalendars([semester({ [field]: undefined })])).toThrow(
+        `2030.1: "${field}" deve ser uma data`,
+      );
+    },
+  );
+
   it('grava o dia à meia-noite UTC', () => {
     const [calendar] = parseCalendars([semester()]);
 

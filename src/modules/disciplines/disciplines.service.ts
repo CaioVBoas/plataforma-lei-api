@@ -9,18 +9,30 @@ import {
   toCourseLevel,
   toNivelCurso,
 } from '../../common/mappers/courseLevel.mapper';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { DELETED_EMAIL_DOMAIN } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
+import { recifeDay, toDay } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
+import { effectiveDates } from '../calendar/courseDates';
+import { CatalogProgram } from '../courseCatalog/courseCatalog.import';
 import { MatchQueue } from '../matchmaking/matchQueue.service';
 import { lockCourses, lockMatchRequests } from '../projects/projects.locks';
 import { COUNTING_PROJECT, taughtBy } from '../projects/projects.rules';
+import {
+  CourseDays,
+  courseDatesProblem,
+  levelOfCatalogCourse,
+} from './disciplines.rules';
+import { CourseDatesDto } from './dto/courseDates.dto';
 import { CoTeacherDto, DisciplineDto } from './dto/discipline.dto';
 import { CreateDisciplineDto } from './dto/createDiscipline.dto';
 import { UpdateDisciplineDto } from './dto/updateDiscipline.dto';
 
 const UFPE_EMAIL = /@(cin\.)?ufpe\.br$/i;
+
+const DEFAULT_TEAM_SIZE = 5;
 
 const COURSE_SELECT = {
   id: true,
@@ -31,7 +43,21 @@ const COURSE_SELECT = {
   expectedLevel: true,
   enrolledStudents: true,
   teamSize: true,
-  calendar: { select: { isCurrent: true } },
+  linkDeadline: true,
+  midtermAt: true,
+  finalAt: true,
+  endsAt: true,
+  catalogCourse: { select: { key: true } },
+  calendar: {
+    select: {
+      isCurrent: true,
+      startsAt: true,
+      linkDeadline: true,
+      midtermAt: true,
+      finalAt: true,
+      endsAt: true,
+    },
+  },
   skills: { select: { skill: { select: { name: true } } } },
   coTeachers: {
     select: {
@@ -80,36 +106,54 @@ export class DisciplinesService {
     dto: CreateDisciplineDto,
   ): Promise<DisciplineDto> {
     const professorId = await this.professorIdOf(userId);
-    this.assertTeamFits(dto.teamSize, dto.students);
 
     const calendar = await this.prisma.academicCalendar.findFirst({
       where: { isCurrent: true },
-      select: { semester: true },
+      select: { semester: true, startsAt: true },
     });
     if (!calendar) {
       throw new ConflictException(
         'Não há semestre letivo corrente configurado.',
       );
     }
-
-    const skillNames = this.uniqueSkills(dto.skills);
+    this.assertDates(dto.dates, calendar.startsAt, recifeDay(new Date()));
 
     try {
       const created = await withActiveAccount(
         this.prisma,
         parseUserId(userId),
         async (tx) => {
-          const skillIds = await this.upsertSkills(tx, skillNames);
+          const approved = await tx.professorCatalogCourse.findFirst({
+            where: {
+              professorId,
+              status: SituacaoCadastro.APROVADO,
+              catalogCourse: { key: dto.courseKey },
+            },
+            select: {
+              catalogCourse: {
+                select: { id: true, name: true, code: true, programs: true },
+              },
+            },
+          });
+          if (!approved) {
+            throw new BusinessRuleException(
+              'Escolha uma das suas cadeiras aprovadas.',
+            );
+          }
+          const { id, name, code, programs } = approved.catalogCourse;
           const course = await tx.course.create({
             data: {
               professorId,
-              name: dto.name,
-              code: dto.code,
+              catalogCourseId: id,
+              name,
+              code,
               semester: calendar.semester,
-              expectedLevel: toNivelCurso(dto.level),
+              expectedLevel: levelOfCatalogCourse(
+                programs as unknown as CatalogProgram[],
+              ),
               enrolledStudents: dto.students,
-              teamSize: dto.teamSize,
-              skills: { create: skillIds.map((skillId) => ({ skillId })) },
+              teamSize: Math.min(DEFAULT_TEAM_SIZE, dto.students),
+              ...this.toDateColumns(dto.dates),
             },
             select: COURSE_SELECT,
           });
@@ -120,7 +164,10 @@ export class DisciplinesService {
       this.matchQueue.wake();
       return this.toDto(created);
     } catch (error) {
-      this.rethrowDuplicateCode(error);
+      this.rethrowDuplicate(
+        error,
+        'Você já tem uma turma desta cadeira neste semestre.',
+      );
       throw error;
     }
   }
@@ -132,6 +179,15 @@ export class DisciplinesService {
   ): Promise<DisciplineDto> {
     const professorId = await this.professorIdOf(userId);
     const current = await this.findAccessible(id, professorId);
+
+    if (
+      current.catalogCourse &&
+      (dto.name !== undefined || dto.code !== undefined)
+    ) {
+      throw new BusinessRuleException(
+        'Nome e código vêm do catálogo e não mudam.',
+      );
+    }
 
     // Valida o resultado da atualização, não só o que veio no corpo: mudar
     // apenas `students` também pode deixar a equipe maior que a turma.
@@ -152,6 +208,7 @@ export class DisciplinesService {
             where: { id },
             select: COURSE_SELECT,
           });
+          if (dto.dates) this.assertNewDates(dto.dates, before);
           if (skillNames) {
             const skillIds = await this.upsertSkills(tx, skillNames);
             await tx.courseSkill.deleteMany({ where: { courseId: id } });
@@ -167,6 +224,7 @@ export class DisciplinesService {
               expectedLevel: dto.level ? toNivelCurso(dto.level) : undefined,
               enrolledStudents: dto.students,
               teamSize: dto.teamSize,
+              ...(dto.dates && this.toDateColumns(dto.dates)),
             },
             select: COURSE_SELECT,
           });
@@ -179,7 +237,10 @@ export class DisciplinesService {
       this.matchQueue.wake();
       return this.toDto(updated);
     } catch (error) {
-      this.rethrowDuplicateCode(error);
+      this.rethrowDuplicate(
+        error,
+        'Você já tem uma turma com este código neste semestre.',
+      );
       throw error;
     }
   }
@@ -380,14 +441,44 @@ export class DisciplinesService {
     }
   }
 
-  private uniqueSkills(names: string[]): string[] {
-    const unique = [...new Set(names.map((name) => name.trim()))].filter(
-      Boolean,
-    );
-    if (unique.length === 0) {
-      throw new BadRequestException('Informe ao menos uma competência.');
+  private assertDates(dates: CourseDays, startsAt: Date, today: string | null) {
+    const problem = courseDatesProblem(dates, toDay(startsAt), today);
+    if (problem) throw new BusinessRuleException(problem);
+  }
+
+  // Turma que já passou do prazo continua editável: a regra de hoje só vale
+  // para quem muda o prazo.
+  private assertNewDates(dates: CourseDays, course: CourseRow) {
+    if (!course.calendar) {
+      throw new BusinessRuleException(
+        'Não há calendário acadêmico para o semestre da turma.',
+      );
     }
-    return unique;
+    if (!course.calendar.isCurrent) {
+      throw new BusinessRuleException(
+        'As datas só mudam em turma do semestre vigente.',
+      );
+    }
+    const deadline = course.linkDeadline ?? course.calendar.linkDeadline;
+    const changed = !deadline || toDay(deadline) !== dates.linkDeadline;
+    this.assertDates(
+      dates,
+      course.calendar.startsAt,
+      changed ? recifeDay(new Date()) : null,
+    );
+  }
+
+  private toDateColumns(dates: CourseDatesDto) {
+    return {
+      linkDeadline: new Date(dates.linkDeadline),
+      midtermAt: new Date(dates.midtermAt),
+      finalAt: new Date(dates.finalAt),
+      endsAt: new Date(dates.endsAt),
+    };
+  }
+
+  private uniqueSkills(names: string[]): string[] {
+    return [...new Set(names.map((name) => name.trim()))].filter(Boolean);
   }
 
   // O catálogo cresce com o uso: nome desconhecido vira competência nova. Em
@@ -416,11 +507,9 @@ export class DisciplinesService {
     );
   }
 
-  private rethrowDuplicateCode(error: unknown) {
+  private rethrowDuplicate(error: unknown, message: string) {
     if (this.isUniqueViolation(error)) {
-      throw new ConflictException(
-        'Você já tem uma turma com este código neste semestre.',
-      );
+      throw new ConflictException(message);
     }
   }
 
@@ -433,10 +522,18 @@ export class DisciplinesService {
         email: professor.user.email,
         name: professor.name,
       }));
+    const dates = effectiveDates(course, course.calendar);
     return {
       id: String(course.id),
       name: course.name,
-      code: course.code,
+      code: course.code ?? '',
+      courseKey: course.catalogCourse?.key ?? null,
+      dates: dates && {
+        linkDeadline: toDay(dates.linkDeadline),
+        midtermAt: toDay(dates.midtermAt),
+        finalAt: toDay(dates.finalAt),
+        endsAt: toDay(dates.endsAt),
+      },
       semester: course.semester,
       level: toCourseLevel(course.expectedLevel),
       students: course.enrolledStudents,

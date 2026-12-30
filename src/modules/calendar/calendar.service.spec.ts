@@ -82,6 +82,23 @@ describe('CalendarService', () => {
     expect(calendar.today).toBe(today);
   });
 
+  it('devolve como nulo o prazo que cada turma define', async () => {
+    prisma.academicCalendar.findFirst.mockResolvedValue({
+      ...semester,
+      endsAt: null,
+      linkDeadline: null,
+      midtermAt: null,
+      finalAt: null,
+    });
+
+    await expect(service.current()).resolves.toMatchObject({
+      endsAt: null,
+      linkDeadline: null,
+      midtermAt: null,
+      finalAt: null,
+    });
+  });
+
   it('responde 404 quando não há semestre ativo', async () => {
     prisma.academicCalendar.findFirst.mockResolvedValue(null);
 

@@ -16,6 +16,7 @@ import { withActiveAccount } from '../../common/utils/activeAccount';
 import { recifeDay, recifeTime } from '../../common/utils/recifeDay';
 import { PrismaService } from '../../database/prisma.service';
 import { visibleAutomaticInvitations } from '../matchmaking/automaticInvitations';
+import { InvitationThreshold } from '../matchmaking/invitationThreshold';
 import { menuRank, SHOWN_STRENGTH } from '../matchmaking/matchStrength';
 import { Notices } from '../notices/notices.service';
 import {
@@ -166,6 +167,7 @@ export class DemandsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notices: Notices,
+    private readonly threshold: InvitationThreshold,
   ) {}
 
   async getProfessorByUserId(
@@ -356,7 +358,12 @@ export class DemandsService {
     withSeat?: Set<number>,
   ): Promise<Set<number>> {
     if (!professor) return new Set();
-    return visibleAutomaticInvitations(this.prisma, professor.id, withSeat);
+    return visibleAutomaticInvitations(
+      this.prisma,
+      professor.id,
+      this.threshold.strengths,
+      withSeat,
+    );
   }
 
   /** A turma do docente, no semestre atual, que melhor combina. */

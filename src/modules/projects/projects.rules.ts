@@ -6,6 +6,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { recifeDay } from '../../common/utils/recifeDay';
+import { CalendarDates } from '../calendar/courseDates';
 import { STEP_ORDER, toEtapa } from './projects.steps';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -210,25 +211,22 @@ export function maxTeams(enrolledStudents: number, teamSize: number): number {
   return Math.max(1, Math.ceil(enrolledStudents / Math.max(1, teamSize)));
 }
 
-export interface CalendarDates {
-  endsAt: Date;
-  linkDeadline: Date;
-  midtermAt: Date;
-  finalAt: Date;
-}
-
 /**
- * Prazos das 6 etapas a partir do calendário semestral:
+ * Prazos das 6 etapas a partir das datas da turma:
  * plano em 7 dias (limitado ao prazo de vínculo), kickoff no ponto médio até o
- * prazo de vínculo, SIGAA no prazo de vínculo, parcial/final nas datas do
- * calendário e encerramento no fim do semestre.
+ * prazo de vínculo, SIGAA no prazo de vínculo, parcial/final nas datas da
+ * turma e encerramento no fim do semestre. Aceite antes das aulas conta do
+ * início do semestre.
  */
 export function computeMilestoneDates(
   now: Date,
-  calendar: CalendarDates,
+  calendar: CalendarDates & { startsAt: Date },
 ): Record<EtapaProjeto, Date> {
   const deadline = calendar.linkDeadline.getTime();
-  const start = Date.parse(recifeDay(now));
+  const start = Math.max(
+    Date.parse(recifeDay(now)),
+    calendar.startsAt.getTime(),
+  );
   return {
     [EtapaProjeto.PLANO]: new Date(Math.min(start + 7 * DAY_MS, deadline)),
     [EtapaProjeto.KICKOFF]: new Date(start + (deadline - start) / 2),

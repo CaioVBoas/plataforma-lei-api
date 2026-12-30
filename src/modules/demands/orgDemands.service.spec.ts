@@ -16,6 +16,7 @@ import {
   TipoParceiro,
   TipoRevisao,
 } from '@prisma/client';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { TechnicalTextQueue } from '../technicalText/technicalTextQueue.service';
 import { TriageQueue } from '../triage/triageQueue.service';
@@ -693,6 +694,7 @@ describe('OrgDemandsService', () => {
 
   describe('consentimento', () => {
     beforeEach(() => {
+      occupy(3);
       prismaMock.partner.findUnique.mockResolvedValue(mockPartner);
     });
 
@@ -736,6 +738,7 @@ describe('OrgDemandsService', () => {
 
   describe('submitForReview', () => {
     beforeEach(() => {
+      occupy(3);
       prismaMock.partner.findUnique.mockResolvedValue({
         ...mockPartner,
         meetingCadence: 'Quinzenal',
@@ -786,6 +789,29 @@ describe('OrgDemandsService', () => {
       expect(writes().at(-1)).toMatchObject({
         meetingCadence: 'Semanal, terças',
       });
+    });
+
+    it('recusa sem limite de turmas, pelo valor lido depois da trava', async () => {
+      occupy(null);
+      prismaMock.partner.findUnique.mockResolvedValue({
+        ...mockPartner,
+        classLimit: 3,
+      });
+      givenDemand();
+
+      await expect(
+        service.submitForReview('10', {
+          id: '100',
+          draft: answers,
+          consent: true,
+        }),
+      ).rejects.toThrow(
+        new BusinessRuleException(
+          'Definam com quantas turmas querem trabalhar ao mesmo tempo antes de enviar a demanda.',
+        ),
+      );
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      expect(queue.wake).not.toHaveBeenCalled();
     });
 
     it('diz quais perguntas faltam', async () => {

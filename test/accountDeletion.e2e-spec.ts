@@ -1373,7 +1373,7 @@ describe('Exclusão de conta (Postgres real)', () => {
     });
 
     it('não publica a demanda enviada durante a exclusão', async () => {
-      const org = await createOrganization();
+      const org = await createOrganization(3);
       const draft = {
         title: 'Tarde demais',
         problem: 'p',

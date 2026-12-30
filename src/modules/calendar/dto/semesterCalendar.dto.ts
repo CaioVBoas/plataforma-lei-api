@@ -9,22 +9,37 @@ export class SemesterCalendarDto {
   startsAt: string;
 
   @ApiProperty({
+    type: String,
+    nullable: true,
     example: '2026-12-04',
-    description: 'Também é o encerramento',
+    description:
+      'Também é o encerramento. Nulo, como os outros prazos, quando cada turma define o seu',
   })
-  endsAt: string;
+  endsAt: string | null;
 
   @ApiProperty({
+    type: String,
+    nullable: true,
     example: '2026-09-12',
     description: 'Depois desta data nenhuma demanda nova entra no semestre',
   })
-  linkDeadline: string;
+  linkDeadline: string | null;
 
-  @ApiProperty({ example: '2026-10-09', description: 'Entrega intermediária' })
-  midtermAt: string;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '2026-10-09',
+    description: 'Entrega intermediária',
+  })
+  midtermAt: string | null;
 
-  @ApiProperty({ example: '2026-11-27', description: 'Entrega final' })
-  finalAt: string;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '2026-11-27',
+    description: 'Entrega final',
+  })
+  finalAt: string | null;
 
   @ApiProperty({
     example: '2026-08-24',

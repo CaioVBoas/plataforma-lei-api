@@ -48,6 +48,8 @@ services:
       AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-}
       AI_PRICE_INPUT_PER_MTOK: ${AI_PRICE_INPUT_PER_MTOK:-}
       AI_PRICE_OUTPUT_PER_MTOK: ${AI_PRICE_OUTPUT_PER_MTOK:-}
+      # Indicação automática: strong (padrão) ou good
+      AUTOMATIC_INVITATION_MIN_STRENGTH: ${AUTOMATIC_INVITATION_MIN_STRENGTH:-}
       # Só local: devolve o código de verificação na resposta (ignorado com APP_ENV=production)
       EXPOSE_DEMO_CODE: ${EXPOSE_DEMO_CODE:-false}
     ports:

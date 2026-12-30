@@ -72,7 +72,11 @@ export class DisciplinesController {
   @ApiResponse({ status: 400, description: 'Dados inválidos' })
   @ApiResponse({
     status: 409,
-    description: 'Código já usado no semestre, ou sem semestre corrente',
+    description: 'Cadeira já cadastrada no semestre, ou sem semestre corrente',
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'Cadeira que não é uma das aprovadas, ou datas inválidas',
   })
   create(
     @CurrentUser() user: AuthUser,
@@ -92,6 +96,11 @@ export class DisciplinesController {
   @ApiResponse({
     status: 409,
     description: 'Código já usado no semestre',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'Datas inválidas, ou nome e código de turma que vem do catálogo',
   })
   update(
     @CurrentUser() user: AuthUser,

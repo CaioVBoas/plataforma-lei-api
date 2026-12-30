@@ -1,5 +1,4 @@
 import {
-  AcademicCalendar,
   EstagioProjeto,
   EtapaSubmissao,
   ParteProjeto,
@@ -7,6 +6,11 @@ import {
 } from '@prisma/client';
 import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { recifeDay, toDay } from '../../common/utils/recifeDay';
+import {
+  CalendarDates,
+  OptionalCalendarDates,
+  requireCourseDates,
+} from '../calendar/courseDates';
 import {
   COUNTING_PROJECT,
   LINKED_PROJECT,
@@ -190,25 +194,26 @@ export async function hideDemandsOfDeletedPartners(
   });
 }
 
-/** Calendário da turma, desde que o prazo de vínculo não tenha passado. */
+/** Datas da turma, desde que o prazo de vínculo não tenha passado. */
 export async function requireOpenSemester(
   tx: Prisma.TransactionClient,
-  semester: string,
+  course: OptionalCalendarDates & { semester: string },
   now: Date,
-): Promise<AcademicCalendar> {
+): Promise<CalendarDates & { startsAt: Date }> {
   const calendar = await tx.academicCalendar.findUnique({
-    where: { semester },
+    where: { semester: course.semester },
   });
   if (!calendar) {
     throw new BusinessRuleException(
       'Não há calendário acadêmico para o semestre da turma.',
     );
   }
+  const dates = requireCourseDates(course, calendar);
   // O dia do prazo ainda vale, até a meia-noite de Recife.
-  if (recifeDay(now) > toDay(calendar.linkDeadline)) {
+  if (recifeDay(now) > toDay(dates.linkDeadline)) {
     throw new BusinessRuleException(
       'O prazo semestral para vincular projetos já encerrou.',
     );
   }
-  return calendar;
+  return { startsAt: calendar.startsAt, ...dates };
 }

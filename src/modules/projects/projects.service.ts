@@ -103,7 +103,7 @@ export class ProjectsService {
       );
     }
 
-    await requireOpenSemester(tx, course.semester, new Date());
+    await requireOpenSemester(tx, course, new Date());
     if (!demandFitsCourseLevel(demand.level, course.expectedLevel)) {
       throw new BusinessRuleException(
         'O nível da demanda excede o nível esperado da turma.',

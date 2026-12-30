@@ -34,7 +34,7 @@ export class MatchService {
     const maskedDemand = maskDemand(demand);
     const described = courses.map((course) => ({
       ...maskCourse(course),
-      syllabus: findSyllabus(catalog, course.name),
+      syllabus: findSyllabus(catalog, course.name, course.courseKey),
     }));
     const candidates = described.filter(hasSomethingToCite);
     const withoutData = described

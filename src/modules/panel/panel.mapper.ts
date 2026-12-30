@@ -14,7 +14,21 @@ export const panelSelect = {
   agreedDeliverable: true,
   milestones: { select: { id: true, step: true, dueAt: true, doneAt: true } },
   course: {
-    select: { calendar: { select: { startsAt: true, endsAt: true } } },
+    select: {
+      linkDeadline: true,
+      midtermAt: true,
+      finalAt: true,
+      endsAt: true,
+      calendar: {
+        select: {
+          startsAt: true,
+          linkDeadline: true,
+          midtermAt: true,
+          finalAt: true,
+          endsAt: true,
+        },
+      },
+    },
   },
   panelRequests: { orderBy: { id: 'desc' } },
   panelChanges: { orderBy: { id: 'desc' } },

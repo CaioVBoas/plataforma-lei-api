@@ -1,4 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsNotEmpty,
@@ -6,11 +7,13 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { trimText } from '../../../common/utils/trimText';
 
 /** O e-mail fica de fora: é a identidade de login e não muda por aqui. */
 export class UpdateOrgAccountDto {
   @ApiPropertyOptional({ example: 'Renata Vasconcelos' })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) => trimText(value))
   @IsString()
   @IsNotEmpty({ message: 'Informe seu nome.' })
   name?: string;

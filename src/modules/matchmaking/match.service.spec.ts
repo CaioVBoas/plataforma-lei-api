@@ -125,6 +125,21 @@ describe('MatchService', () => {
     });
   });
 
+  it('usa a ementa exata da cadeira da turma, não a do nome', async () => {
+    const other = catalog.find(({ key }) => key === 'banco-de-dados')!;
+    enqueue(BY_SKILL);
+
+    await match([{ ...CHARTS, courseKey: other.key }]);
+
+    const [sent] = (
+      JSON.parse(provider.requests[0].input) as {
+        courses: { syllabus: string[] }[];
+      }
+    ).courses;
+    expect(sent.syllabus).toEqual(findSyllabus(catalog, other.name));
+    expect(sent.syllabus).not.toEqual(findSyllabus(catalog, CHARTS.name));
+  });
+
   it('manda a ementa do catálogo, e nada no lugar dela sem correspondência', async () => {
     enqueue(BY_SKILL, { ...WEB, number: 2 });
 

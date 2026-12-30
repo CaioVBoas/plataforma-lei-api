@@ -19,6 +19,8 @@ export interface MatchDemand {
 export interface MatchCourse {
   id: number;
   name: string;
+  /** Cadeira do catálogo da turma; sem ela, a ementa é procurada pelo nome. */
+  courseKey?: string | null;
   /** Texto do docente sobre a turma. Dá contexto, mas o motivo não o cita. */
   description: string | null;
   skills: string[];

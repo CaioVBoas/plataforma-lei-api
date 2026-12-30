@@ -6,7 +6,16 @@ import { toAdoption, toStep } from './projects.steps';
 /** O que se lê do projeto para o docente. A autoria dos textos é interna. */
 export const projectView = {
   include: {
-    course: true,
+    // O contrato da turma no projeto não muda: datas e cadeira saem em /disciplines
+    course: {
+      omit: {
+        catalogCourseId: true,
+        linkDeadline: true,
+        midtermAt: true,
+        finalAt: true,
+        endsAt: true,
+      },
+    },
     demand: {
       select: {
         id: true,
@@ -28,6 +37,7 @@ export type ProjectDetail = Prisma.ProjectGetPayload<typeof projectView>;
 /** Visão do docente: traduz estágio, etapa e adoção para o contrato externo. */
 export function toProjectResponse(project: ProjectDetail): ProjectDto {
   const {
+    course,
     demand: { partner, ...demand },
     milestones,
     outcomeAdoption,
@@ -54,6 +64,7 @@ export function toProjectResponse(project: ProjectDetail): ProjectDto {
       pausedAt,
     }),
     ...(partner.accountDeletedAt && { organizationDeparted: true }),
+    course: { ...course, code: course.code ?? '' },
     demand,
     milestones: milestones.map(({ step, ...milestone }) => ({
       ...milestone,
