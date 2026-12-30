@@ -86,7 +86,7 @@ export class OrgDemandsController {
   @ApiOperation({
     summary: 'Enviar demanda para triagem',
     description:
-      'Exige `description`, `affectedPublic`, `expectedOutcome`, ao menos um item em `offers` e `consent: true`, que fica gravado com data e versão do texto. Responde na hora com `stage: in-review`; a triagem roda depois e publica, pergunta ou devolve. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
+      'Exige `description`, `affectedPublic`, `expectedOutcome`, ao menos um item em `offers` e `consent: true`, que fica gravado com data e versão do texto. Responde na hora com `stage: in-review`; a triagem roda depois e publica, pergunta ou devolve. A organização precisa ter o limite de turmas definido. Repetir em até 10 minutos o envio de uma demanda nova, com as mesmas respostas, devolve a que já existe.',
   })
   @ApiResponse({ status: 201, description: 'Demanda enviada' })
   @ApiResponse({
@@ -94,6 +94,10 @@ export class OrgDemandsController {
     description: 'Falta resposta, texto inválido ou demanda já enviada',
   })
   @ApiResponse({ status: 404, description: 'Demanda não encontrada' })
+  @ApiResponse({
+    status: 422,
+    description: 'Organização ainda sem limite de turmas. Nada é gravado',
+  })
   async submitForReview(
     @CurrentUser() user: { userId: string },
     @Body() dto: SubmitDemandDto,

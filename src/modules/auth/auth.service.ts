@@ -59,7 +59,11 @@ const INVALID_CREDENTIALS = 'Credenciais inválidas.';
 const PARTNER_NAME_TAKEN =
   'Já existe um cadastro com o nome desta organização. Fale com o L.E.I.';
 
-const normalizePartnerName = (name: string) => name.trim().toLowerCase();
+const collapseSpaces = (name: string) => name.trim().replace(/\s+/g, ' ');
+
+/** Só para comparar: o nome gravado mantém acentos e maiúsculas. */
+const normalizePartnerName = (name: string) =>
+  collapseSpaces(name).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 /**
  * Seleção explícita em toda query de usuário. O `passwordHash` só entra onde é
@@ -193,7 +197,7 @@ export class AuthService {
       return tx.partner.create({
         data: {
           userId,
-          name: dto.name.trim(),
+          name: collapseSpaces(dto.name),
           type: dto.type,
           location: dto.location,
           focalName: dto.focalName,

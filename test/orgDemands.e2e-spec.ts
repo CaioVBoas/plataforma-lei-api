@@ -78,7 +78,11 @@ describe('Envio de demanda pela organização (Postgres real)', () => {
         passwordHash: 'x',
         role: PapelUsuario.PARCEIRO,
         partner: {
-          create: { name: `ONG ${email}`, type: TipoParceiro.EMPRESA },
+          create: {
+            name: `ONG ${email}`,
+            type: TipoParceiro.EMPRESA,
+            classLimit: 3,
+          },
         },
       },
       include: { partner: true },
@@ -247,6 +251,100 @@ describe('Envio de demanda pela organização (Postgres real)', () => {
         expect(await demandCount()).toBe(1);
       },
     );
+  });
+
+  describe('sem limite de turmas', () => {
+    const REFUSAL =
+      'Definam com quantas turmas querem trabalhar ao mesmo tempo antes de enviar a demanda.';
+    const setLimit = (classLimit: number | null) =>
+      db.partner.update({ where: { id: org.id }, data: { classLimit } });
+    const demands = () =>
+      db.demand.findMany({
+        where: { partnerId: org.id },
+        include: { triageJob: true },
+      });
+
+    beforeEach(() => setLimit(null));
+
+    it('recusa demanda nova sem gravar nada', async () => {
+      const { status, body } = await submit(answers);
+
+      expect(status).toBe(422);
+      expect(body.message).toBe(REFUSAL);
+      expect(await demands()).toEqual([]);
+    });
+
+    it('recusa o rascunho e o deixa como estava', async () => {
+      const demandId = await createDemand({ stage: EtapaSubmissao.RASCUNHO });
+
+      const { status } = await send('post', 'submit', {
+        id: String(demandId),
+        draft: { description: 'Outro texto.' },
+        consent: true,
+      });
+
+      expect(status).toBe(422);
+      expect(await demands()).toEqual([
+        expect.objectContaining({
+          stage: EtapaSubmissao.RASCUNHO,
+          description: answers.description,
+          consentAt: null,
+          triageJob: null,
+        }),
+      ]);
+    });
+
+    it('lê o limite gravado enquanto o envio esperava a trava', async () => {
+      await setLimit(3);
+
+      const [response] = await raceAgainst(
+        'UPDATE partners SET "classLimit" = NULL WHERE id = $1',
+        [org.id],
+        [() => submit(answers)],
+      );
+
+      expect(response.status).toBe(422);
+      expect(await demandCount()).toBe(0);
+    });
+
+    it('devolve o reenvio igual de uma demanda já aceita', async () => {
+      const sent = await createDemand({
+        stage: EtapaSubmissao.EM_TRIAGEM,
+        submittedAt: new Date(),
+      });
+
+      const { status, body } = await submit(answers);
+
+      expect(status).toBe(201);
+      expect(body.id).toBe(String(sent));
+    });
+
+    it('continua guardando rascunho', async () => {
+      const { status } = await send('post', 'draft', { draft: answers });
+
+      expect(status).toBe(201);
+    });
+
+    it('continua aceitando resposta à triagem', async () => {
+      const demandId = await createReturnedDemand();
+
+      const { status } = await send('post', `${demandId}/triage-answer`, {
+        answer: 'Trinta.',
+        consent: true,
+      });
+
+      expect(status).toBe(201);
+    });
+
+    it('não mexe na demanda já publicada', async () => {
+      const demandId = await createDemand({ stage: EtapaSubmissao.PUBLICADA });
+
+      const { status } = await request(app.getHttpServer())
+        .get(`/org-portal/demands/${demandId}`)
+        .set('Authorization', `Bearer ${org.token}`);
+
+      expect(status).toBe(200);
+    });
   });
 
   it('de duas respostas simultâneas à triagem, guarda só a primeira', async () => {

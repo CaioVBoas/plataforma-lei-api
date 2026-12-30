@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { TipoParceiro } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsEmail,
   IsEnum,
@@ -9,9 +9,11 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
+import { trimText } from '../../../common/utils/trimText';
 
 export class UpdateOrgContactDto {
   @ApiProperty({ example: 'Renata Vasconcelos' })
+  @Transform(({ value }: { value: unknown }) => trimText(value))
   @IsString()
   @IsNotEmpty({ message: 'Informe quem é o ponto focal.' })
   focalName: string;

@@ -241,6 +241,7 @@ describe('Fila da triagem (Postgres real, provedor falso)', () => {
             name: 'ONG Segredo do Nome',
             focalName: 'Contato Reservado',
             type: TipoParceiro.EMPRESA,
+            classLimit: 3,
           },
         },
       },
