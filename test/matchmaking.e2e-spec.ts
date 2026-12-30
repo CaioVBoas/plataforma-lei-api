@@ -32,6 +32,7 @@ import { MatchService } from './../src/modules/matchmaking/match.service';
 import { Notices } from './../src/modules/notices/notices.service';
 import { MatchStrength } from './../src/modules/matchmaking/match.types';
 import { visibleAutomaticInvitations } from './../src/modules/matchmaking/automaticInvitations';
+import { InvitationThreshold } from './../src/modules/matchmaking/invitationThreshold';
 import {
   MatchQueue,
   requestMatchJobs,
@@ -307,6 +308,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       app.get(MatchService),
       service,
       app.get(Notices),
+      app.get(InvitationThreshold),
       new AiQuota(),
     );
 
@@ -1079,7 +1081,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     const all = (await automaticInvitationsOf(teacher.id)).map(({ id }) => id);
 
     const visible = await db.$transaction((tx) =>
-      visibleAutomaticInvitations(tx, teacher.id),
+      visibleAutomaticInvitations(tx, teacher.id, [ForcaMatch.FORTE]),
     );
 
     expect([...visible]).toEqual(all.slice(0, 3));
@@ -1111,7 +1113,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
     });
 
     const visible = await db.$transaction((tx) =>
-      visibleAutomaticInvitations(tx, teacher.id),
+      visibleAutomaticInvitations(tx, teacher.id, [ForcaMatch.FORTE]),
     );
 
     expect(visible.size).toBe(0);
@@ -1515,6 +1517,7 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         app.get(MatchService),
         app.get(AiService),
         app.get(Notices),
+        app.get(InvitationThreshold),
         quota,
       );
 
@@ -1804,7 +1807,9 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
         expect(await invitedIds(teacher.id)).toEqual(
           [ids[0], ids[1], ids[2], ids[3], theirs].sort((a, b) => a - b),
         );
-        const open = await visibleAutomaticInvitations(db, teacher.id);
+        const open = await visibleAutomaticInvitations(db, teacher.id, [
+          ForcaMatch.FORTE,
+        ]);
         expect(open.size).toBe(3);
         await db.demand.delete({ where: { id: theirs } }).catch(() => {});
         await db.project.deleteMany({
@@ -1825,9 +1830,9 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
           [() => queue.runPending(), () => propose(demandId, courseId)],
         );
 
-        expect(await visibleAutomaticInvitations(db, teacher.id)).toEqual(
-          new Set(),
-        );
+        expect(
+          await visibleAutomaticInvitations(db, teacher.id, [ForcaMatch.FORTE]),
+        ).toEqual(new Set());
         const [mine] = await menu();
         expect(mine.invitation).toBeUndefined();
       });
@@ -2110,6 +2115,100 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
       expect(await invited()).toEqual(ids.slice(0, 3));
     }, 30_000);
 
+    describe('limiar do match', () => {
+      let replaced: { restore(): void } | undefined;
+
+      const acceptFrom = (strength: 'strong' | 'good') => {
+        replaced?.restore();
+        replaced = jest.replaceProperty(
+          app.get(InvitationThreshold),
+          'strengths',
+          strength === 'good'
+            ? [ForcaMatch.FORTE, ForcaMatch.BOA]
+            : [ForcaMatch.FORTE],
+        );
+      };
+
+      afterEach(() => {
+        replaced?.restore();
+        replaced = undefined;
+      });
+
+      const matchOf = (
+        demandId: number,
+        courseId: number,
+        strength: ForcaMatch,
+        reason: string,
+      ) =>
+        db.demandMatch.create({
+          data: {
+            demandId,
+            courseId,
+            strength,
+            reason,
+            promptVersion: 'ensaio',
+          },
+        });
+
+      const refill = () =>
+        db.$transaction((tx) => queue.refill(tx, [teacher.id]));
+
+      it('por padrão o match bom não gera indicação', async () => {
+        ai.strengths = { 'Turma do ensaio': 'good' };
+        await publishDirect(1);
+        await createCourse();
+
+        await queue.runPending();
+
+        expect(app.get(InvitationThreshold).strengths).toEqual([
+          ForcaMatch.FORTE,
+        ]);
+        expect(await invitedIds(teacher.id)).toEqual([]);
+      });
+
+      it('com good indica o match bom, que some com strong e volta com good', async () => {
+        acceptFrom('good');
+        ai.strengths = { 'Turma do ensaio': 'good' };
+        const demandId = await publishDirect(1);
+        await createCourse();
+
+        await queue.runPending();
+
+        expect(await invited()).toEqual([demandId]);
+        acceptFrom('strong');
+        expect(await invited()).toEqual([]);
+        acceptFrom('good');
+        expect(await invited()).toEqual([demandId]);
+      });
+
+      it('com good os fortes ocupam as vagas antes dos bons, mesmo mais antigos', async () => {
+        acceptFrom('good');
+        const ids: number[] = [];
+        for (let age = 1; age <= 5; age++) ids.push(await publishDirect(age));
+        const first = await createCourse();
+        const second = await createCourse('Outra turma');
+        await db.matchJob.deleteMany();
+        await matchOf(ids[0], first, ForcaMatch.BOA, 'Motivo bom.');
+        await matchOf(ids[0], second, ForcaMatch.FORTE, 'Motivo forte.');
+        await matchOf(ids[1], first, ForcaMatch.FORTE, 'Motivo forte.');
+        for (const demandId of ids.slice(2)) {
+          await matchOf(demandId, first, ForcaMatch.BOA, 'Motivo bom.');
+        }
+
+        await refill();
+        await refill();
+
+        const invitations = await automaticInvitationsOf(teacher.id);
+        expect(
+          invitations.map(({ demandId, message }) => [demandId, message]),
+        ).toEqual([
+          [ids[1], 'Motivo forte.'],
+          [ids[0], 'Motivo forte.'],
+          [ids[4], 'Motivo bom.'],
+        ]);
+      });
+    });
+
     describe('e-mail da indicação', () => {
       const SUBJECT = 'Uma demanda combina com a sua turma';
 
@@ -2180,6 +2279,26 @@ describe('Match e indicação (Postgres real, provedor falso)', () => {
 
         expect(mails).toEqual([]);
         expect(await noticesOfTeacher()).toEqual([]);
+      });
+
+      it('com good, o match refeito como bom ainda é avisado', async () => {
+        const replaced = jest.replaceProperty(
+          app.get(InvitationThreshold),
+          'strengths',
+          [ForcaMatch.FORTE, ForcaMatch.BOA],
+        );
+        try {
+          await publishDirect(1);
+          const courseId = await createCourse();
+          await queue.runPending();
+          ai.strengths = { 'Turma do ensaio': 'good' };
+          await patchCourse(courseId, { skills: ['Banco de dados'] });
+          await queue.runPending();
+
+          expect((await send()).map((mail) => mail.subject)).toEqual([SUBJECT]);
+        } finally {
+          replaced.restore();
+        }
       });
 
       it('match que não fica pronto não segura o aviso para sempre', async () => {

@@ -14,7 +14,8 @@ import {
   lockOrganization,
 } from '../projects/projects.locks';
 import { demandHasSeat } from '../projects/projects.workflow';
-import { inviteStrongMatches } from './automaticInvitations';
+import { inviteMatches } from './automaticInvitations';
+import { InvitationThreshold } from './invitationThreshold';
 import { MatchService } from './match.service';
 import { MATCH_PROMPT_VERSION } from './match.prompt';
 import { CourseMatch, MatchCourse, MatchDemand } from './match.types';
@@ -49,6 +50,7 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     private readonly matchService: MatchService,
     private readonly ai: AiService,
     private readonly notices: Notices,
+    private readonly threshold: InvitationThreshold,
     quota: AiQuota,
   ) {
     super(prisma, Prisma.raw('match_jobs'), quota);
@@ -109,7 +111,12 @@ export class MatchQueue extends AiJobQueue<MatchJob> {
     tx: Prisma.TransactionClient,
     professorIds: number[],
   ): Promise<void> {
-    await inviteStrongMatches(tx, professorIds, this.notices);
+    await inviteMatches(
+      tx,
+      professorIds,
+      this.threshold.strengths,
+      this.notices,
+    );
   }
 
   /** Na transação que cria a proposta da turma ou apaga a turma. */
