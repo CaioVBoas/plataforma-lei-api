@@ -299,6 +299,20 @@ describe('validação dos corpos de requisição', () => {
     });
   });
 
+  it('recusa nome do ponto focal só com espaços ao editar', async () => {
+    const [account] = await errorsOf(UpdateOrgAccountDto, { name: '   ' });
+    expect(account).toContain('Informe seu nome.');
+    const contact = { focalName: ' \t ', email: 'renata@exemplo.org.br' };
+    await expect(
+      errorsOf(UpdateOrgProfileDto, { contact }),
+    ).resolves.not.toHaveLength(0);
+    await expect(
+      errorsOf(UpdateOrgProfileDto, {
+        contact: { ...contact, focalName: 'Renata' },
+      }),
+    ).resolves.toHaveLength(0);
+  });
+
   describe('UpdateOrgImagesDto', () => {
     it('aceita remover o logo e trocar a capa', async () => {
       await expect(
