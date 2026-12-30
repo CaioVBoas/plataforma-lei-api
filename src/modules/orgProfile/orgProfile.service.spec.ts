@@ -313,7 +313,10 @@ describe('OrgProfileService', () => {
         cover: null,
       });
       expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 3 } });
-      expect(authService.discardCodes).toHaveBeenCalledWith(LOGIN_EMAIL);
+      expect(authService.discardCodes).toHaveBeenCalledWith(
+        prisma,
+        LOGIN_EMAIL,
+      );
     });
 
     it('tira o nome do representante das respostas, mantendo a organização', async () => {

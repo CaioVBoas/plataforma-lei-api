@@ -9,14 +9,17 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PapelUsuario, Prisma, TipoParceiro } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { fakeVerificationCodes } from '../../../test/support/fakeVerificationCodes';
 import { Role } from '../../common/enums/role.enum';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailSender, SendMailOptions } from '../notifications/emailSender';
 import { TERMS_VERSION } from '../terms/terms';
 import { AuthService } from './auth.service';
+import { VerificationCodesService } from './verificationCodes.service';
 
 describe('AuthService', () => {
   let service: AuthService;
+  let codes: VerificationCodesService;
 
   // Mocks tipados: sem isso, `mock.calls[0][0]` volta como `any` e as
   // asserções deixam de ser verificadas pelo compilador.
@@ -43,7 +46,12 @@ describe('AuthService', () => {
     $executeRaw: jest.fn<Promise<number>, [TemplateStringsArray, string]>(),
   };
 
+  let table: ReturnType<typeof fakeVerificationCodes>;
+
   const prisma = {
+    get verificationCode() {
+      return table;
+    },
     user: {
       findUnique: jest.fn<Promise<unknown>, [FindUniqueCall]>(),
       updateMany: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
@@ -65,7 +73,11 @@ describe('AuthService', () => {
 
   // Variáveis de ambiente que o service lê; cada teste ajusta o que precisa.
   let env: Record<string, string>;
-  const config = { get: jest.fn((key: string) => env[key]) };
+  const config = {
+    get: jest.fn((key: string) =>
+      key === 'JWT_SECRET' ? 'segredo-de-teste' : env[key],
+    ),
+  };
 
   // O código que o usuário leria no último e-mail enviado.
   const emailedCode = () => {
@@ -73,20 +85,19 @@ describe('AuthService', () => {
     return /\b\d{6}\b/.exec(message?.text ?? '')?.[0] ?? '';
   };
 
-  // Planta um código pendente no service, como se tivesse sido pedido antes.
-  const seedCode = (
+  // Planta um código pendente, como se tivesse sido pedido antes.
+  const seedCode = async (
     purpose: 'cadastro' | 'senha',
     role: 'docente' | 'organizacao',
     email: string,
     code = '123456',
   ) => {
-    const now = Date.now();
-    service['codes'].set(`${purpose}:${role}:${email.trim().toLowerCase()}`, {
+    await codes.issue(purpose, role, email, () => Promise.resolve());
+    const address = email.trim().toLowerCase();
+    table.rows.at(-1)!.codeHash = codes['hash'](
+      { purpose, role, email: address },
       code,
-      sentAt: now,
-      expiresAt: now + 10 * 60 * 1000,
-      attempts: 0,
-    });
+    );
   };
 
   const uniqueViolation = (target: string[]) =>
@@ -105,10 +116,12 @@ describe('AuthService', () => {
     jwt.sign.mockReturnValue('token-assinado');
     emailSender.send.mockResolvedValue(undefined);
     env = {};
+    table = fakeVerificationCodes();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
+        VerificationCodesService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwt },
         { provide: EmailSender, useValue: emailSender },
@@ -117,6 +130,7 @@ describe('AuthService', () => {
     }).compile();
 
     service = module.get<AuthService>(AuthService);
+    codes = module.get(VerificationCodesService);
   });
 
   describe('registerStudent', () => {
@@ -235,8 +249,8 @@ describe('AuthService', () => {
       code: '123456',
     };
 
-    beforeEach(() => {
-      seedCode('cadastro', 'docente', dto.email);
+    beforeEach(async () => {
+      await seedCode('cadastro', 'docente', dto.email);
       tx.user.create.mockResolvedValue({
         id: 2,
         email: dto.email,
@@ -357,8 +371,8 @@ describe('AuthService', () => {
       code: '123456',
     };
 
-    beforeEach(() => {
-      seedCode('cadastro', 'organizacao', dto.email);
+    beforeEach(async () => {
+      await seedCode('cadastro', 'organizacao', dto.email);
       tx.user.create.mockResolvedValue({
         id: 3,
         email: dto.email,
@@ -534,7 +548,7 @@ describe('AuthService', () => {
     ] as const)(
       'é gravado junto da conta de %s, na mesma transação',
       async (role, register) => {
-        seedCode('cadastro', role, base.email);
+        await seedCode('cadastro', role, base.email);
 
         await register();
 
@@ -545,7 +559,7 @@ describe('AuthService', () => {
     );
 
     it('versão vencida não gasta o código', async () => {
-      seedCode('cadastro', 'docente', base.email);
+      await seedCode('cadastro', 'docente', base.email);
 
       await expect(
         service.registerProfessor({
@@ -822,18 +836,6 @@ describe('AuthService', () => {
       });
 
       expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
-    });
-
-    it('discardCodes apaga só os códigos do e-mail informado', () => {
-      seedCode('senha', 'docente', 'paola.accioly@ufpe.br');
-      seedCode('cadastro', 'organizacao', 'paola.accioly@ufpe.br');
-      seedCode('senha', 'docente', 'outra@ufpe.br');
-
-      service.discardCodes('Paola.Accioly@ufpe.br');
-
-      expect([...service['codes'].keys()]).toEqual([
-        'senha:docente:outra@ufpe.br',
-      ]);
     });
 
     describe('demoCode na resposta', () => {

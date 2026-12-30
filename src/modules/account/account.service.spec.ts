@@ -337,7 +337,7 @@ describe('AccountService', () => {
     it('descarta os códigos de verificação do e-mail excluído', async () => {
       await service.deleteAccount('4', { typedEmail });
 
-      expect(authService.discardCodes).toHaveBeenCalledWith(typedEmail);
+      expect(authService.discardCodes).toHaveBeenCalledWith(prisma, typedEmail);
     });
 
     it('não mexe em nada quando o e-mail digitado não confere', async () => {

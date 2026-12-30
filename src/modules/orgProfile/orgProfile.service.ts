@@ -265,9 +265,8 @@ export class OrgProfileService {
       await this.matchQueue.erasePartner(tx, partner.id);
       await announce(`account-${partner.id}`);
       await tx.user.delete({ where: { id } });
+      await this.authService.discardCodes(tx, email);
     });
-
-    this.authService.discardCodes(email);
   }
 
   private async getPartner(userId: string): Promise<OrgRecord> {
