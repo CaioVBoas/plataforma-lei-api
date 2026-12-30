@@ -4,6 +4,8 @@ import { validate } from 'class-validator';
 import { UpdateAccountDto } from '../../modules/account/dto/updateAccount.dto';
 import { RegisterPartnerDto } from '../../modules/auth/dto/registerPartner.dto';
 import { RegisterProfessorDto } from '../../modules/auth/dto/registerProfessor.dto';
+import { SetClassLimitDto } from '../../modules/orgProfile/dto/setClassLimit.dto';
+import { UpdateOrgAccountDto } from '../../modules/orgProfile/dto/updateOrgAccount.dto';
 import { UpdateOrgImagesDto } from '../../modules/orgProfile/dto/updateOrgImages.dto';
 import { UpdateOrgProfileDto } from '../../modules/orgProfile/dto/updateOrgProfile.dto';
 
@@ -75,6 +77,7 @@ describe('validação dos corpos de requisição', () => {
       location: 'Boa Viagem, Recife',
       focalName: 'Ana Souza',
       focalRole: 'Coordenadora',
+      classLimit: 3,
     };
 
     it('aceita o cadastro completo, com e-mail de qualquer domínio', async () => {
@@ -89,6 +92,57 @@ describe('validação dos corpos de requisição', () => {
       await expect(
         errorsOf(RegisterPartnerDto, { ...valid, [field]: '' }),
       ).resolves.toContain(message);
+    });
+  });
+
+  describe.each([
+    ['RegisterPartnerDto', RegisterPartnerDto],
+    ['SetClassLimitDto', SetClassLimitDto],
+  ])('limite de turmas em %s', (_, dto) => {
+    const limitErrors = async (classLimit: unknown) => {
+      const body =
+        dto === SetClassLimitDto
+          ? { classLimit }
+          : {
+              email: 'contato@ongverde.org',
+              password: 'senhaSegura123',
+              name: 'ONG Verde Recife',
+              type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+              location: 'Boa Viagem, Recife',
+              focalName: 'Ana Souza',
+              focalRole: 'Coordenadora',
+              classLimit,
+            };
+      return errorsOf<object>(dto, body);
+    };
+
+    it.each([1, 50])('aceita %i', async (value) => {
+      await expect(limitErrors(value)).resolves.toEqual([]);
+    });
+
+    it.each([
+      ['ausente', undefined],
+      ['nulo', null],
+      ['zero', 0],
+      ['negativo', -1],
+      ['decimal', 2.5],
+      ['acima de 50', 51],
+      ['em texto', '3'],
+    ])('recusa valor %s com uma mensagem só', async (_, value) => {
+      await expect(limitErrors(value)).resolves.toEqual([
+        'Informe com quantas turmas a organização quer trabalhar ao mesmo tempo.',
+      ]);
+    });
+  });
+
+  describe.each([
+    ['UpdateOrgAccountDto', UpdateOrgAccountDto],
+    ['UpdateOrgProfileDto', UpdateOrgProfileDto],
+  ])('%s', (_, dto) => {
+    it('não aceita o limite de turmas', async () => {
+      await expect(errorsOf<object>(dto, { classLimit: 3 })).resolves.toEqual([
+        'property classLimit should not exist',
+      ]);
     });
   });
 
