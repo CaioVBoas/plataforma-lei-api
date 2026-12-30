@@ -14,6 +14,7 @@ import {
 } from '../terms/terms';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { VerificationCodesService } from './verificationCodes.service';
 
 const professor = {
   email: 'joao@cin.ufpe.br',
@@ -48,6 +49,7 @@ describe('aceite dos termos nas rotas de cadastro', () => {
       controllers: [AuthController, TermsController],
       providers: [
         AuthService,
+        VerificationCodesService,
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: {} },
         { provide: EmailSender, useValue: { send: jest.fn() } },

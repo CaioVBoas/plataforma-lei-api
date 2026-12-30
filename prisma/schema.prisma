@@ -186,6 +186,22 @@ model TermsAcceptance {
   @@map("terms_acceptances")
 }
 
+/// Código pendente de cadastro ou de senha. Do código fica só o HMAC.
+model VerificationCode {
+  id        Int      @id @default(autoincrement())
+  purpose   String
+  role      String
+  email     String
+  codeHash  String
+  sentAt    DateTime
+  expiresAt DateTime
+  attempts  Int      @default(0)
+
+  @@unique([purpose, role, email])
+  @@index([expiresAt])
+  @@map("verification_codes")
+}
+
 model Professor {
   id                  Int      @id @default(autoincrement())
   userId              Int      @unique

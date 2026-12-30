@@ -8,7 +8,6 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PapelUsuario, Prisma, SituacaoCadastro } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { randomInt } from 'node:crypto';
 import { Role } from '../../common/enums/role.enum';
 import { toPapelUsuario, toRole } from '../../common/mappers/role.mapper';
 import { toSignupStatus } from '../../common/mappers/signupStatus.mapper';
@@ -33,21 +32,14 @@ import {
   UFPE_EMAIL_PATTERN,
 } from './dto/registerProfessor.dto';
 import { RegisterStudentDto } from './dto/registerStudent.dto';
+import {
+  CODE_RESEND_SECONDS,
+  CODE_TTL_MS,
+  CodePurpose,
+  VerificationCodesService,
+} from './verificationCodes.service';
 
 export { SALT_ROUNDS };
-
-export const CODE_RESEND_SECONDS = 30;
-const CODE_TTL_MS = 10 * 60 * 1000;
-const MAX_ATTEMPTS = 5;
-
-type CodePurpose = 'cadastro' | 'senha';
-
-interface PendingCode {
-  code: string;
-  sentAt: number;
-  expiresAt: number;
-  attempts: number;
-}
 
 /**
  * Mensagem única para e-mail inexistente e senha incorreta: revelar qual dos
@@ -86,13 +78,12 @@ type UserWithProfiles = {
 
 @Injectable()
 export class AuthService {
-  private readonly codes = new Map<string, PendingCode>();
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly emailSender: EmailSender,
     private readonly config: ConfigService,
+    private readonly codes: VerificationCodesService,
   ) {}
 
   async requestProfessorSignupCode(
@@ -149,7 +140,7 @@ export class AuthService {
   async registerProfessor(dto: RegisterProfessorDto): Promise<AuthResponseDto> {
     assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
-    this.verifyCode(
+    await this.codes.consume(
       'cadastro',
       'docente',
       dto.email,
@@ -178,7 +169,7 @@ export class AuthService {
   async registerPartner(dto: RegisterPartnerDto): Promise<AuthResponseDto> {
     assertCurrentTerms(dto.acceptedTermsVersion);
     checkPasswordRules(dto.password);
-    this.verifyCode(
+    await this.codes.consume(
       'cadastro',
       'organizacao',
       dto.email,
@@ -241,7 +232,7 @@ export class AuthService {
     if (dto.password !== dto.confirm) {
       throw new BadRequestException('As duas senhas não são iguais.');
     }
-    this.verifyCode('senha', dto.role, dto.email, dto.code);
+    await this.codes.consume('senha', dto.role, dto.email, dto.code);
 
     const email = dto.email.trim().toLowerCase();
     const expectedRole =
@@ -269,12 +260,8 @@ export class AuthService {
     }
   }
 
-  /** Conta excluída não deixa o e-mail preso na memória até a API reiniciar. */
-  discardCodes(email: string): void {
-    for (const role of ['docente', 'organizacao'] as const) {
-      this.codes.delete(this.codeKey('cadastro', role, email));
-      this.codes.delete(this.codeKey('senha', role, email));
-    }
+  discardCodes(tx: Prisma.TransactionClient, email: string): Promise<void> {
+    return this.codes.discard(tx, email);
   }
 
   /**
@@ -294,52 +281,22 @@ export class AuthService {
     }
   }
 
-  private codeKey(
-    purpose: CodePurpose,
-    role: AccessRoleParam,
-    email: string,
-  ): string {
-    return `${purpose}:${role}:${email.trim().toLowerCase()}`;
-  }
-
   private async sendCode(
     purpose: CodePurpose,
     role: AccessRoleParam,
     email: string,
   ): Promise<CodeSentDto> {
-    const key = this.codeKey(purpose, role, email);
-    const now = Date.now();
-    const pending = this.codes.get(key);
-    if (pending && now - pending.sentAt < CODE_RESEND_SECONDS * 1000) {
-      const waitSeconds = Math.ceil(
-        (CODE_RESEND_SECONDS * 1000 - (now - pending.sentAt)) / 1000,
-      );
-      throw new BadRequestException(
-        `Espere ${waitSeconds} segundos para pedir outro código.`,
-      );
-    }
-    // O código é um segredo: `Math.random()` é previsível, `randomInt` não.
-    const code = String(randomInt(100000, 1000000));
-    this.codes.set(key, {
-      code,
-      sentAt: now,
-      expiresAt: now + CODE_TTL_MS,
-      attempts: 0,
-    });
     const sentTo = email.trim();
-    const message = renderVerificationCode({
-      code,
-      purpose,
-      expiresInMinutes: CODE_TTL_MS / 60_000,
-    });
-    try {
-      await this.emailSender.send({ to: sentTo, ...message });
-    } catch (error) {
-      // Sem e-mail entregue, o código não serve a ninguém; apagar evita
-      // prender o usuário na espera de reenvio sem ele ter recebido nada.
-      this.codes.delete(key);
-      throw error;
-    }
+    const code = await this.codes.issue(purpose, role, email, (code) =>
+      this.emailSender.send({
+        to: sentTo,
+        ...renderVerificationCode({
+          code,
+          purpose,
+          expiresInMinutes: CODE_TTL_MS / 60_000,
+        }),
+      }),
+    );
     return {
       sentTo,
       ...(this.exposeDemoCode() ? { demoCode: code } : {}),
@@ -372,36 +329,6 @@ export class AuthService {
       );
     }
     return code;
-  }
-
-  private verifyCode(
-    purpose: CodePurpose,
-    role: AccessRoleParam,
-    email: string,
-    code: string,
-  ): void {
-    const key = this.codeKey(purpose, role, email);
-    const pending = this.codes.get(key);
-    if (!pending) {
-      throw new BadRequestException('Peça um código primeiro.');
-    }
-    if (Date.now() > pending.expiresAt) {
-      throw new BadRequestException(
-        'O código venceu. Toque em "Enviar outro código".',
-      );
-    }
-    pending.attempts += 1;
-    if (pending.attempts > MAX_ATTEMPTS) {
-      throw new BadRequestException(
-        'Muitas tentativas. Toque em "Enviar outro código".',
-      );
-    }
-    if (code.replace(/\D/g, '') !== pending.code) {
-      throw new BadRequestException(
-        'Código incorreto. Confira os 6 números no e-mail.',
-      );
-    }
-    this.codes.delete(key);
   }
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {

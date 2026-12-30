@@ -233,7 +233,7 @@ export class AccountService {
   async deleteAccount(userId: string, dto: DeleteAccountDto): Promise<void> {
     const id = parseUserId(userId);
 
-    const email = await withActiveAccount(this.prisma, id, async (tx) => {
+    await withActiveAccount(this.prisma, id, async (tx) => {
       // Lido com a conta travada: fora daqui, ela poderia sumir entre a
       // consulta do docente e a do usuário.
       const professor = await tx.professor.findUnique({
@@ -268,10 +268,8 @@ export class AccountService {
       }
       // Depois da anonimização: quem saiu não entra na fila nem é indicado.
       await announce(`account-${professor.id}`);
-      return professor.user.email;
+      await this.authService.discardCodes(tx, professor.user.email);
     });
-
-    this.authService.discardCodes(email);
   }
 
   /**
