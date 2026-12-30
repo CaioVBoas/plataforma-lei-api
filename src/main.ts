@@ -3,6 +3,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { corsOptions } from './common/utils/corsOptions';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
@@ -11,16 +12,8 @@ async function bootstrap() {
   // 100kb barraria a capa de 1600×480 com 413.
   app.useBodyParser('json', { limit: '5mb' });
 
-  // Configuração do CORS para o Vite Frontend (suporta múltiplas origens separadas por vírgula)
-  const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
-
-  app.enableCors({
-    origin: allowedOrigins,
-    credentials: true,
-  });
+  // Configuração do CORS para o Vite Frontend
+  app.enableCors(corsOptions(process.env.FRONTEND_URL));
 
   // Validação Global de Payloads HTTP
   app.useGlobalPipes(
