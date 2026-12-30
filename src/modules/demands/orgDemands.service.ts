@@ -25,6 +25,7 @@ import {
   DemandQuestion,
   TriageAnswer,
 } from '@prisma/client';
+import { BusinessRuleException } from '../../common/exceptions/businessRule.exception';
 import { withActiveAccount } from '../../common/utils/activeAccount';
 import { isDeletedEmail } from '../../common/utils/deletedAccount';
 import { parseUserId } from '../../common/utils/parseUserId';
@@ -249,6 +250,9 @@ const SUBMISSION_LIMITS = {
   answer: 1000,
 } as const;
 
+const CLASS_LIMIT_REQUIRED =
+  'Definam com quantas turmas querem trabalhar ao mesmo tempo antes de enviar a demanda.';
+
 /** Dentro deste prazo, um envio igual é o mesmo envio. */
 const RESEND_WINDOW_MS = 10 * 60 * 1000;
 
@@ -464,6 +468,7 @@ export class OrgDemandsService {
           }
         }
         const demandId = await this.writeDraft(tx, partner, dto.id, draft);
+        await this.requireClassLimit(tx, partner);
         await this.recordSubmission(tx, demandId);
         await this.startTriage(tx, demandId, partner);
         return this.loadSubmission(tx, demandId, partner);
@@ -724,6 +729,20 @@ export class OrgDemandsService {
       draft.references,
     );
     return demandId;
+  }
+
+  /** Lido depois da trava da organização: o `partner` do pedido é anterior. */
+  private async requireClassLimit(
+    tx: Prisma.TransactionClient,
+    partner: Partner,
+  ): Promise<void> {
+    const { classLimit } = await tx.partner.findUniqueOrThrow({
+      where: { id: partner.id },
+      select: { classLimit: true },
+    });
+    if (classLimit === null) {
+      throw new BusinessRuleException(CLASS_LIMIT_REQUIRED);
+    }
   }
 
   /** Envio repetido de uma demanda nova, por clique duplo ou nova tentativa. */
