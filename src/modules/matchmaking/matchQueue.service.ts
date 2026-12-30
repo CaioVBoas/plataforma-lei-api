@@ -500,12 +500,16 @@ async function currentCourses(
 ): Promise<MatchCourse[]> {
   const courses = await prisma.course.findMany({
     where: currentCoursesOf(professorId),
-    include: { skills: { include: { skill: true } } },
+    include: {
+      skills: { include: { skill: true } },
+      catalogCourse: { select: { key: true } },
+    },
     orderBy: { id: 'asc' },
   });
   return courses.map((course) => ({
     id: course.id,
     name: course.name,
+    courseKey: course.catalogCourse?.key ?? null,
     description: course.syllabus,
     skills: course.skills.map(({ skill }) => skill.name).sort(),
     level: course.expectedLevel,
