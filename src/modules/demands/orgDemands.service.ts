@@ -27,8 +27,7 @@ import { SaveDraftDto } from './dto/saveDraft.dto';
 import { DemandDraftDto } from './dto/demandDraft.dto';
 
 export type SubmissionStage = 'draft' | 'in-review' | 'needs-changes';
-export type OrgDemandStage =
-  SubmissionStage | 'open' | 'reserved' | 'in-project' | 'done';
+export type OrgDemandStage = SubmissionStage | 'open' | 'in-project' | 'done';
 
 export interface SubmissionReview {
   note: string;
@@ -75,7 +74,6 @@ export interface OrgDemandSummary {
   stage: OrgDemandStage;
   date: string;
   unanswered: number;
-  reservation?: { teacherName: string; until: string };
   projectId?: string;
   review?: SubmissionReview;
   archived?: boolean;
@@ -114,8 +112,7 @@ export interface DemandView {
   meetingCadence: string;
   offers: string[];
   publishedAt: string;
-  status: 'open' | 'reserved' | 'in-project';
-  reservation?: { teacherName: string; mine: boolean; until: string };
+  status: 'open' | 'in-project';
   watching: boolean;
   references: ReferenceData[];
   questions: QuestionView[];
@@ -199,7 +196,6 @@ export class OrgDemandsService {
         skills: { include: { skill: true } },
         references: true,
         questions: true,
-        reservedByProfessor: true,
         project: {
           include: {
             milestones: true,
@@ -232,7 +228,6 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
         project: true,
       },
     });
@@ -274,7 +269,6 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
         project: {
           include: {
             milestones: true,
@@ -618,7 +612,6 @@ export class OrgDemandsService {
           include: { teacher: true },
           orderBy: { askedAt: 'asc' },
         },
-        reservedByProfessor: true,
         project: true,
       },
     });
@@ -750,7 +743,6 @@ export class OrgDemandsService {
     demand: Demand & {
       skills?: { skill: Skill }[];
       questions?: DemandQuestion[];
-      reservedByProfessor?: Professor | null;
       project?: (Project & { milestones?: ProjectMilestone[] }) | null;
     },
   ): OrgDemandSummary {
@@ -784,11 +776,7 @@ export class OrgDemandsService {
           .split('T')[0];
         unanswered = 0;
       } else {
-        const isReserved =
-          demand.reservedByProfessorId != null &&
-          (!demand.reservationDeadline ||
-            demand.reservationDeadline > new Date());
-        stage = isReserved ? 'reserved' : 'open';
+        stage = 'open';
         date = (demand.publishedAt ?? demand.updatedAt)
           .toISOString()
           .split('T')[0];
@@ -797,16 +785,6 @@ export class OrgDemandsService {
         ).length;
       }
     }
-
-    const reservation =
-      demand.reservedByProfessorId != null && demand.reservedByProfessor
-        ? {
-            teacherName: demand.reservedByProfessor.name,
-            until: demand.reservationDeadline
-              ? demand.reservationDeadline.toISOString().split('T')[0]
-              : '',
-          }
-        : undefined;
 
     const review =
       demand.stage === EtapaSubmissao.AJUSTE_PEDIDO && demand.reviewNote
@@ -826,7 +804,6 @@ export class OrgDemandsService {
       stage,
       date,
       unanswered,
-      reservation,
       projectId: demand.project ? String(demand.project.id) : undefined,
       review,
     };
@@ -895,7 +872,6 @@ export class OrgDemandsService {
       skills?: { skill: Skill }[];
       references?: Reference[];
       questions?: (DemandQuestion & { teacher?: Professor | null })[];
-      reservedByProfessor?: Professor | null;
       project?: Project | null;
     },
   ): DemandView {
@@ -910,18 +886,6 @@ export class OrgDemandsService {
       [ViabilidadeEscopo.CABE_NO_SEMESTRE]: 'fits',
       [ViabilidadeEscopo.APERTADO_EXIGE_RECORTE]: 'needs-cut',
     };
-
-    let status: 'open' | 'reserved' | 'in-project';
-    if (demand.project) {
-      status = 'in-project';
-    } else if (
-      demand.reservedByProfessorId != null &&
-      (!demand.reservationDeadline || demand.reservationDeadline > new Date())
-    ) {
-      status = 'reserved';
-    } else {
-      status = 'open';
-    }
 
     return {
       id: String(demand.id),
@@ -945,17 +909,7 @@ export class OrgDemandsService {
       publishedAt: (demand.publishedAt ?? demand.createdAt)
         .toISOString()
         .split('T')[0],
-      status,
-      reservation:
-        demand.reservedByProfessorId != null && demand.reservedByProfessor
-          ? {
-              teacherName: demand.reservedByProfessor.name,
-              mine: false,
-              until: demand.reservationDeadline
-                ? demand.reservationDeadline.toISOString().split('T')[0]
-                : '',
-            }
-          : undefined,
+      status: demand.project ? 'in-project' : 'open',
       watching: false,
       references:
         demand.references?.map((r) => ({

@@ -84,12 +84,33 @@ async function main() {
           phone: '(81) 3878-1000',
           channel: 'E-mail institucional',
           tutorialSeen: false,
+          classLimit: 3,
         },
       },
     },
     include: { partner: true },
   });
   console.log('Parceiro criado:', partnerUser.partner?.name);
+
+  // Sem limite de turmas, como quem se cadastrou antes de o campo existir.
+  await prisma.user.upsert({
+    where: { email: 'marcos.lima@exemplo.org.br' },
+    update: {},
+    create: {
+      email: 'marcos.lima@exemplo.org.br',
+      passwordHash: defaultPasswordHash,
+      role: PapelUsuario.PARCEIRO,
+      partner: {
+        create: {
+          name: 'Associação Horta do Bairro',
+          type: TipoParceiro.ORGANIZACAO_SOCIAL_ONG,
+          location: 'Várzea, Recife',
+          focalName: 'Marcos Lima',
+          focalRole: 'Coordenador',
+        },
+      },
+    },
+  });
 
   // 5. Competências Básicas
   const skillNames = [
