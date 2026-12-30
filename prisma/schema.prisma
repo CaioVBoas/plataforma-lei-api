@@ -95,8 +95,22 @@ model User {
   partner   Partner?
 
   authoredQuestions DemandQuestion[] @relation("QuestionAuthor")
+  termsAcceptances  TermsAcceptance[]
 
   @@map("users")
+}
+
+/// Que versão dos termos a pessoa aceitou, e quando.
+model TermsAcceptance {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  version    String
+  acceptedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, version])
+  @@map("terms_acceptances")
 }
 
 model Professor {
@@ -116,7 +130,6 @@ model Professor {
   user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   courses         Course[]           @relation("MainProfessor")
   coTaughtCourses CourseProfessor[]
-  reservedDemands Demand[]           @relation("DemandReservation")
   watchedDemands  DemandWatcher[]
   invitations     DemandInvitation[]
   questionsAsked  DemandQuestion[]
@@ -157,6 +170,8 @@ model Partner {
   // E-mail do ponto focal; nulo quando é o mesmo do login (User.email)
   contactEmail   String?
   tutorialSeen   Boolean      @default(false)
+  // Turmas simultâneas; nulo enquanto uma organização antiga não respondeu
+  classLimit     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -180,7 +195,6 @@ model Course {
   enrolledStudents Int
   teamSize         Int        @default(5)
   expectedLevel    NivelCurso @default(INTERMEDIARIO)
-  projectCapacity  Int        @default(1)
   syllabus         String?    @db.Text
   acceptsDemands   Boolean    @default(true)
   createdAt        DateTime   @default(now())
@@ -277,21 +291,16 @@ model Demand {
   reviewedAt            DateTime?
   publishedAt           DateTime?
 
-  // Reserva do Cardápio
-  reservedByProfessorId Int?
-  reservationDeadline   DateTime?
-
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
   partner             Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
-  reservedByProfessor Professor?         @relation("DemandReservation", fields: [reservedByProfessorId], references: [id])
   skills              DemandSkill[]
   references          Reference[]
   questions           DemandQuestion[]
   watchers            DemandWatcher[]
   invitations         DemandInvitation[]
-  project             Project?
+  projects            Project[]
 
   @@map("demands")
 }
@@ -360,7 +369,7 @@ model Reference {
 
 model Project {
   id                Int              @id @default(autoincrement())
-  demandId          Int              @unique
+  demandId          Int
   courseId          Int
   title             String
   agreedDeliverable String?          @db.Text
@@ -379,6 +388,7 @@ model Project {
   proposalSections ProposalSection[]
   workloads        Workload[]
 
+  @@index([demandId])
   @@map("projects")
 }
 

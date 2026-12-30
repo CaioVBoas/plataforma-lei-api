@@ -26,36 +26,25 @@ export class DemandsController {
   constructor(private readonly demandsService: DemandsService) {}
 
   @Get('menu')
-  @ApiOperation({ summary: 'Listar demandas publicadas no cardápio' })
+  @ApiOperation({
+    summary: 'Listar demandas publicadas no cardápio',
+    description: 'Ficam de fora as que têm projeto em aberto.',
+  })
   async getMenu(@CurrentUser() user: { userId: string }): Promise<DemandDto[]> {
     return this.demandsService.getMenu(user.userId);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Obter detalhes de uma demanda do cardápio' })
+  @ApiOperation({
+    summary: 'Obter detalhes de uma demanda do cardápio',
+    description:
+      '`projectId` é o projeto mais recente do próprio docente nesta demanda.',
+  })
   async getDemand(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() user: { userId: string },
   ): Promise<DemandDetailDto> {
     return this.demandsService.getDemand(id, user.userId);
-  }
-
-  @Post(':id/reserve')
-  @ApiOperation({ summary: 'Reservar demanda no cardápio' })
-  async reserve(
-    @Param('id', ParseIntPipe) id: number,
-    @CurrentUser() user: { userId: string },
-  ): Promise<DemandDto> {
-    return this.demandsService.reserveDemand(id, user.userId);
-  }
-
-  @Post(':id/release')
-  @ApiOperation({ summary: 'Liberar reserva de uma demanda' })
-  async release(
-    @Param('id', ParseIntPipe) id: number,
-    @CurrentUser() user: { userId: string },
-  ): Promise<DemandDto> {
-    return this.demandsService.releaseReservation(id, user.userId);
   }
 
   @Post(':id/watch')

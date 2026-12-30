@@ -14,6 +14,7 @@ import { OrgProfileModule } from './modules/orgProfile/orgProfile.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { SkillsModule } from './modules/skills/skills.module';
+import { TermsModule } from './modules/terms/terms.module';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     SkillsModule,
     OrganizationsModule,
     DemandsModule,
+    TermsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
