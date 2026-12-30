@@ -12,6 +12,7 @@ import {
   ViabilidadeEscopo,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { CLOSED_PROJECT } from '../projects/projects.rules';
 import {
   CourseLevelDto,
   DemandConstraintDto,
@@ -25,7 +26,6 @@ import {
   OrganizationRefDto,
   QuestionReplyDto,
   ReferenceDto,
-  ReservationDto,
   ScopeFitDto,
 } from './types';
 
@@ -64,6 +64,7 @@ export const DEMAND_INCLUDE = {
   partner: {
     include: {
       demands: {
+        where: { project: CLOSED_PROJECT },
         include: {
           project: {
             include: {
@@ -79,7 +80,6 @@ export const DEMAND_INCLUDE = {
       },
     },
   },
-  reservedByProfessor: true,
   skills: {
     include: {
       skill: true,
@@ -128,20 +128,6 @@ export type ProfessorWithUser = Prisma.ProfessorGetPayload<{
 export class DemandsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async expirePastReservations(): Promise<void> {
-    const now = new Date();
-    await this.prisma.demand.updateMany({
-      where: {
-        reservedByProfessorId: { not: null },
-        reservationDeadline: { lt: now },
-      },
-      data: {
-        reservedByProfessorId: null,
-        reservationDeadline: null,
-      },
-    });
-  }
-
   async getProfessorByUserId(
     userId: string | number,
   ): Promise<ProfessorWithUser | null> {
@@ -164,7 +150,6 @@ export class DemandsService {
   }
 
   async getMenu(userId?: string): Promise<DemandDto[]> {
-    await this.expirePastReservations();
     const currentProfessor = userId
       ? await this.getProfessorByUserId(userId)
       : null;
@@ -182,7 +167,6 @@ export class DemandsService {
   }
 
   async getDemand(id: number, userId?: string): Promise<DemandDetailDto> {
-    await this.expirePastReservations();
     const currentProfessor = userId
       ? await this.getProfessorByUserId(userId)
       : null;
@@ -196,175 +180,60 @@ export class DemandsService {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    const mappedDemand = this.mapDemand(demand, currentProfessor);
-    const mappedOrg = this.mapOrganization(demand.partner);
-
-    let projectId: string | undefined = undefined;
-    if (demand.project) {
-      const isMine =
-        currentProfessor &&
-        (demand.project.course?.professorId === currentProfessor.id ||
-          demand.project.course?.coTeachers?.some(
-            (ct) => ct.professorId === currentProfessor.id,
-          ));
-
-      if (isMine) {
-        projectId = String(demand.project.id);
-      } else {
-        throw new NotFoundException(
-          'Esta demanda já foi levada para a disciplina de outro docente.',
-        );
-      }
-    }
-
+    const isMine = Boolean(
+      demand.project &&
+      currentProfessor &&
+      this.teaches(demand.project.course, currentProfessor.id),
+    );
     return {
-      demand: mappedDemand,
-      organization: mappedOrg,
-      ...(projectId ? { projectId } : {}),
+      demand: this.mapDemand(demand, currentProfessor),
+      organization: this.mapOrganization(demand.partner),
+      ...(isMine ? { projectId: String(demand.project?.id) } : {}),
     };
-  }
-
-  async reserveDemand(id: number, userId: string): Promise<DemandDto> {
-    const professor = await this.requireProfessor(userId);
-    await this.expirePastReservations();
-
-    const demand = await this.prisma.demand.findUnique({
-      where: { id },
-      include: { project: true },
-    });
-
-    if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
-      throw new NotFoundException('Demanda não encontrada.');
-    }
-
-    if (demand.project || demand.reservedByProfessorId) {
-      throw new BadRequestException(
-        'Esta demanda não está mais livre no cardápio.',
-      );
-    }
-
-    const activeReservationsCount = await this.prisma.demand.count({
-      where: {
-        reservedByProfessorId: professor.id,
-        stage: EtapaSubmissao.PUBLICADA,
-        project: null,
-        reservationDeadline: { gte: new Date() },
-      },
-    });
-
-    if (activeReservationsCount >= 2) {
-      throw new BadRequestException(
-        'Você já tem 2 reservas ativas. Libere uma ou leve alguma para a disciplina antes de reservar outra.',
-      );
-    }
-
-    const reservationDeadline = new Date();
-    reservationDeadline.setDate(reservationDeadline.getDate() + 7);
-
-    await this.prisma.demandWatcher.deleteMany({
-      where: {
-        demandId: demand.id,
-        professorId: professor.id,
-      },
-    });
-
-    await this.prisma.demand.update({
-      where: { id: demand.id },
-      data: {
-        reservedByProfessorId: professor.id,
-        reservationDeadline,
-      },
-    });
-
-    const updated = await this.prisma.demand.findUnique({
-      where: { id: demand.id },
-      include: DEMAND_INCLUDE,
-    });
-
-    return this.mapDemand(updated as DemandWithRelations, professor);
-  }
-
-  async releaseReservation(id: number, userId: string): Promise<DemandDto> {
-    const professor = await this.requireProfessor(userId);
-    await this.expirePastReservations();
-
-    const demand = await this.prisma.demand.findUnique({
-      where: { id },
-    });
-
-    if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
-      throw new NotFoundException('Demanda não encontrada.');
-    }
-
-    if (demand.reservedByProfessorId !== professor.id) {
-      throw new BadRequestException('Esta reserva não é sua.');
-    }
-
-    await this.prisma.demand.update({
-      where: { id: demand.id },
-      data: {
-        reservedByProfessorId: null,
-        reservationDeadline: null,
-      },
-    });
-
-    const updated = await this.prisma.demand.findUnique({
-      where: { id: demand.id },
-      include: DEMAND_INCLUDE,
-    });
-
-    return this.mapDemand(updated as DemandWithRelations, professor);
   }
 
   async toggleWatch(id: number, userId: string): Promise<DemandDto> {
     const professor = await this.requireProfessor(userId);
-    await this.expirePastReservations();
 
     const demand = await this.prisma.demand.findUnique({
       where: { id },
-      include: { project: true },
+      include: {
+        project: { include: { course: { include: { coTeachers: true } } } },
+      },
     });
 
     if (!demand || demand.stage !== EtapaSubmissao.PUBLICADA) {
       throw new NotFoundException('Demanda não encontrada.');
     }
 
-    const isReservedByAnother =
-      !demand.project &&
-      demand.reservedByProfessorId &&
-      demand.reservedByProfessorId !== professor.id;
-
-    if (!isReservedByAnother) {
-      throw new BadRequestException(
-        'O aviso vale só para demandas reservadas por outro docente.',
-      );
-    }
-
-    const existing = await this.prisma.demandWatcher.findUnique({
-      where: {
-        demandId_professorId: {
-          demandId: demand.id,
-          professorId: professor.id,
-        },
+    const key = {
+      demandId_professorId: {
+        demandId: demand.id,
+        professorId: professor.id,
       },
+    };
+    const existing = await this.prisma.demandWatcher.findUnique({
+      where: key,
     });
 
+    // Desmarcar vale em qualquer situação, para o aviso não ficar preso.
     if (existing) {
-      await this.prisma.demandWatcher.delete({
-        where: {
-          demandId_professorId: {
-            demandId: demand.id,
-            professorId: professor.id,
-          },
-        },
+      await this.prisma.demandWatcher.deleteMany({
+        where: { demandId: demand.id, professorId: professor.id },
+      });
+    } else if (
+      demand.project &&
+      !this.teaches(demand.project.course, professor.id)
+    ) {
+      // Num clique duplo, a segunda marcação não pode virar erro.
+      await this.prisma.demandWatcher.createMany({
+        data: [{ demandId: demand.id, professorId: professor.id }],
+        skipDuplicates: true,
       });
     } else {
-      await this.prisma.demandWatcher.create({
-        data: {
-          demandId: demand.id,
-          professorId: professor.id,
-        },
-      });
+      throw new BadRequestException(
+        'O aviso vale só para demandas que estão em projeto de outra disciplina.',
+      );
     }
 
     const updated = await this.prisma.demand.findUnique({
@@ -426,34 +295,21 @@ export class DemandsService {
     return this.mapDemand(updated as DemandWithRelations, professor);
   }
 
+  private teaches(
+    course: { professorId: number; coTeachers: { professorId: number }[] },
+    professorId: number,
+  ): boolean {
+    return (
+      course.professorId === professorId ||
+      course.coTeachers.some((ct) => ct.professorId === professorId)
+    );
+  }
+
   mapDemand(
     demand: DemandWithRelations,
     currentProfessor: ProfessorWithUser | null,
   ): DemandDto {
-    const isExpired =
-      demand.reservationDeadline && demand.reservationDeadline < new Date();
-    const reservedByProfessorId = isExpired
-      ? null
-      : demand.reservedByProfessorId;
-    const reservationDeadline = isExpired ? null : demand.reservationDeadline;
-
-    let status: DemandStatusDto = 'open';
-    if (demand.project) {
-      status = 'in-project';
-    } else if (reservedByProfessorId && reservationDeadline) {
-      status = 'reserved';
-    }
-
-    let reservation: ReservationDto | undefined = undefined;
-    if (status === 'reserved' && reservationDeadline) {
-      reservation = {
-        teacherName: demand.reservedByProfessor?.name || '',
-        mine: Boolean(
-          currentProfessor && reservedByProfessorId === currentProfessor.id,
-        ),
-        until: toIsoDate(reservationDeadline),
-      };
-    }
+    const status: DemandStatusDto = demand.project ? 'in-project' : 'open';
 
     const watching = Boolean(
       currentProfessor &&
@@ -547,9 +403,6 @@ export class DemandsService {
       questions,
     };
 
-    if (reservation) {
-      mapped.reservation = reservation;
-    }
     if (invitation) {
       mapped.invitation = invitation;
     }

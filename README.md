@@ -83,7 +83,7 @@ A senha é pública, então o seed é bloqueado quando `APP_ENV=production`: o e
 > docker compose exec postgres psql -U postgres -d plataforma_lei_db -c "UPDATE academic_calendars SET \"linkDeadline\" = now() + interval '30 days' WHERE semester = '2026.2'"
 > ```
 >
-> Depois, como docente, reserve (`POST /demands/1/reserve`) e adote com `{"demandId":1,"courseId":1}`.
+> Depois, como docente, adote com `{"demandId":1,"courseId":1}`.
 
 ## Variáveis de ambiente
 
@@ -103,6 +103,12 @@ O `.env.example` já traz valores que funcionam localmente. Nunca faça commit d
 | `SMTP_USER` / `SMTP_PASS` | Login no SMTP (`SMTP_PASS` é obrigatória se houver `SMTP_USER`) | Não | sem login |
 | `MAIL_FROM` | Remetente dos e-mails | Com `MAIL_ENABLED=true` | `no-reply@localhost` no modo log |
 | `EXPOSE_DEMO_CODE` | `true` devolve o código de verificação na resposta, para testar sem e-mail | Não. Ignorada com `APP_ENV=production` | `true` no `.env.example`; `false` no compose local |
+| `AI_PROVIDER` | Provedor de IA: `gemini` ou `fake` (simulado, sem rede) | Não: vazia, a API sobe e a IA fica indisponível. `fake` é recusado com `APP_ENV=production` | vazia |
+| `GEMINI_API_KEY` | Chave do Google AI Studio | Com `AI_PROVIDER=gemini` | nenhum |
+| `AI_MODEL` | Modelo do provedor | Não. Prefira uma versão fixa: um apelido `-latest` troca de modelo sozinho | `gemini-3.5-flash-lite` |
+| `AI_BASE_URL` | Endereço da API do provedor | Não | o oficial do Gemini (`.../v1beta`) |
+| `AI_TIMEOUT_MS` | Prazo de cada tentativa, em milissegundos | Não | `30000` |
+| `AI_PRICE_INPUT_PER_MTOK` / `AI_PRICE_OUTPUT_PER_MTOK` | Preço em dólares por milhão de tokens, para calcular o custo registrado | Não. Sem as duas, o custo fica nulo | sem valor |
 | `POSTGRES_USER` | Usuário do container do banco | Não | `postgres` |
 | `POSTGRES_PASSWORD` | Senha do container do banco | Só em produção | `postgres` no compose local |
 | `POSTGRES_DB` | Nome do banco | Não | `plataforma_lei_db` |
@@ -154,6 +160,7 @@ O script usa bancos próprios (`cimig_zero` e `cimig_upgrade`) e não toca no se
 - **Prisma 7 + PostgreSQL 16**: schema, migrations e acesso ao banco
 - **Passport JWT + bcryptjs**: login por token Bearer (validade de 1 dia) e hash de senha
 - **class-validator**: validação dos DTOs; campos desconhecidos são recusados
+- **zod**: formato da resposta da IA; o mesmo schema gera o JSON Schema enviado ao provedor, valida a resposta e dá o tipo do resultado
 - **Swagger**: documentação gerada a partir dos controllers
 - **Jest, ESLint e Prettier**: testes e estilo
 
@@ -162,6 +169,7 @@ prisma/          schema, migrations e seed
 scripts/         checagem de migrations do CI
 src/
   main.ts        CORS, validação global e Swagger
+  cli/           comandos para o time
   common/        o que os módulos compartilham: decorators, mappers, exceções, validações
   database/      PrismaService
   modules/       um diretório por módulo de negócio
@@ -179,16 +187,34 @@ Papéis (`Role`): `PROFESSOR` (docente), `ORGANIZATION` (parceiro) e `STUDENT` (
 | `calendar` | `/calendar` | Semestre atual e seus prazos | Qualquer papel, com login |
 | `skills` | `/skills` | Catálogo de competências | Qualquer papel, com login |
 | `disciplines` | `/disciplines` | Turmas do docente e co-docentes | `PROFESSOR` |
-| `demands` | `/demands` | Cardápio, reserva, aviso de liberação e perguntas | `PROFESSOR` |
+| `demands` | `/demands` | Cardápio, aviso de liberação e perguntas | `PROFESSOR` |
 | `demands` | `/org-portal/demands` | Rascunho, envio e respostas da organização | `ORGANIZATION` |
 | `projects` | `/projects` | Adoção e desistência da demanda, plano SIGAA, equipes e etapas | `PROFESSOR` |
 | `organizations` | `/organizations` | Catálogo de parceiros; o contato só aparece para quem tem projeto com a organização | `PROFESSOR` |
 | `orgProfile` | `/org-portal` | Conta (`/account`) e perfil (`/profile`) da organização | `ORGANIZATION` |
 | `org-portal` | `/org-portal/projects` | Acompanhamento dos projetos pela organização | `ORGANIZATION` |
+| `ai` | nenhum | Chamada ao provedor de IA e registro de cada tentativa | Só outros módulos |
 
 `GET /` e `GET /health` são públicos e ficam em `src/app.controller.ts`. O acesso é controlado por `JwtAuthGuard` e `RolesGuard`, com `@Roles(...)` no controller. Regra de negócio violada em `projects` responde `422` (`BusinessRuleException`).
 
 O código de verificação ainda não é enviado por e-mail: ele volta na resposta, no campo `demoCode`.
+
+### Inteligência artificial
+
+Os módulos chamam `AiService.run` com o tipo da decisão, a versão e o texto do prompt, a entrada e um schema zod. O serviço valida a resposta, repete até três vezes em falha passageira ou resposta inválida e devolve `{ ok: true, data }` ou `{ ok: false, reason }`. Nenhum outro módulo conhece o provedor. A triagem ainda não usa este serviço.
+
+- Cada tentativa vira uma linha em `ai_runs`, inclusive as que falham. Se a linha não puder ser gravada, o resultado é descartado (`REGISTRO_FALHOU`).
+- `input` é gravado e enviado ao provedor: nunca inclua nome, e-mail ou telefone de contato. O texto da organização vai em `input`, nunca em `system`.
+- Mude `prompt.version` sempre que mudar o texto do prompt. O texto não é gravado, só a versão.
+- O Gemini ignora parte do JSON Schema, como `minLength` e `maxLength`. Quem garante essas regras é a validação na API.
+- **No plano gratuito do Gemini, use só demandas fictícias**: o Google pode usar os textos para melhorar os produtos dele.
+
+Para ver o que a IA respondeu sobre uma demanda (não há rota para isso):
+
+```bash
+npm run ai:runs -- 12                                    # na sua máquina
+docker compose exec api node dist/src/cli/aiRuns.js 12   # no container
+```
 
 ## Glossário do domínio
 
@@ -196,10 +222,10 @@ O código de verificação ainda não é enviado por e-mail: ele volta na respos
 | --- | --- | --- |
 | **Organização / Parceiro** | Quem traz a demanda: ONG, órgão público, unidade da UFPE, empresa ou outro | `Partner` |
 | **Demanda** | Problema real descrito pela organização. Pode ser rascunho, estar em triagem, ter ajuste pedido ou estar publicada. Hoje o envio publica direto: a triagem ainda não tem endpoint | `Demand`, `EtapaSubmissao` |
-| **Cardápio** | Demandas publicadas que ainda não viraram projeto, inclusive as reservadas | `GET /demands/menu` |
+| **Cardápio** | Demandas publicadas que ainda não viraram projeto | `GET /demands/menu` |
 | **Match Maker** | Sugere demandas para uma turma, comparando competências e nível. **Não está nesta API**: a lógica fica em `src/domain/matching.ts`, no plataforma-lei-web | (frontend) |
-| **Reserva** | Separa uma demanda para um docente por 7 dias, com até 2 reservas ativas por docente | `demands.service.ts` |
-| **Projeto** | Demanda reservada que o docente adotou em uma disciplina. Cada demanda gera no máximo um projeto | `Project` |
+| **Avise-me** | O docente marca uma demanda que está em projeto de outra disciplina e pode desmarcar a qualquer momento. Ainda não há envio de aviso quando ela volta ao cardápio | `POST /demands/:id/watch` |
+| **Projeto** | Demanda publicada que o docente levou para uma disciplina. Cada demanda gera no máximo um projeto; se dois docentes tentarem ao mesmo tempo, o segundo recebe `422`. Desistir antes do SIGAA devolve a demanda ao cardápio | `Project` |
 | **Etapas** | Marcos do projeto, concluídos em ordem, com prazos calculados do calendário | [`projects.steps.ts`](src/modules/projects/projects.steps.ts) |
 | **Plano SIGAA** | Texto da proposta de extensão, pré-preenchido na adoção. Trava quando a etapa do SIGAA é concluída | `ProposalSection`, [`projects.rules.ts`](src/modules/projects/projects.rules.ts) |
 | **Co-docente** | Docente já cadastrado que divide a disciplina e seus projetos. Só o responsável pode excluir a disciplina | `CourseProfessor` |

@@ -4,6 +4,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './database/prisma.module';
 import { AccountModule } from './modules/account/account.module';
+import { AiModule } from './modules/ai/ai.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CalendarModule } from './modules/calendar/calendar.module';
 import { DemandsModule } from './modules/demands/demands.module';
@@ -20,6 +21,7 @@ import { SkillsModule } from './modules/skills/skills.module';
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
     MailModule,
+    AiModule,
     AuthModule,
     ProjectsModule,
     OrgPortalModule,

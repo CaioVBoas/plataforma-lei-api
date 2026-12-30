@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EtapaProjeto, EtapaSubmissao, Prisma } from '@prisma/client';
+import { EtapaSubmissao, Prisma } from '@prisma/client';
 import { toPartnerTypeLabel } from '../../common/mappers/partnerType.mapper';
 import { PrismaService } from '../../database/prisma.service';
+import { CLOSED_PROJECT } from '../projects/projects.rules';
 import {
   OrganizationDetailDto,
   OrganizationDto,
@@ -13,12 +14,6 @@ const OPEN_DEMAND = {
   stage: EtapaSubmissao.PUBLICADA,
   project: null,
 } satisfies Prisma.DemandWhereInput;
-
-const CLOSED_PROJECT = {
-  milestones: {
-    some: { step: EtapaProjeto.ENCERRAMENTO, doneAt: { not: null } },
-  },
-} satisfies Prisma.ProjectWhereInput;
 
 /**
  * Seleção do perfil público. `focalName`, `focalRole`, `phone`, `channel` e o
